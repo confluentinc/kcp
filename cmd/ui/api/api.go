@@ -68,7 +68,7 @@ func NewUI(reportService ReportService, targetInfraHCLService hcl.TargetInfraGen
 		if !hasSources && hasSchemaRegistries {
 			slog.Warn("No cluster sources found — run kcp discover (MSK) or kcp scan clusters (OSK) to populate", "path", opts.StateFile)
 		} else if !hasSources && !hasSchemaRegistries {
-			return nil, fmt.Errorf("state file %q contains no sources or schema registries — run kcp discover (MSK) or kcp scan clusters (OSK) to populate it", opts.StateFile)
+			slog.Warn("State file contains no sources or schema registries in the expected format — run kcp discover (MSK) or kcp scan clusters (OSK) to recreate it", "path", opts.StateFile)
 		}
 	}
 

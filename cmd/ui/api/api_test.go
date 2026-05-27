@@ -232,7 +232,7 @@ func TestNewUI_PreloadStateFile_FileNotFound(t *testing.T) {
 	}
 }
 
-func TestNewUI_PreloadStateFile_NoSourcesNoSchema_ReturnsError(t *testing.T) {
+func TestNewUI_PreloadStateFile_NoSourcesNoSchema_WarnsButLoads(t *testing.T) {
 	tmpFile, err := os.CreateTemp("", "kcp-state-*.json")
 	if err != nil {
 		t.Fatalf("failed to create temp file: %v", err)
@@ -244,9 +244,17 @@ func TestNewUI_PreloadStateFile_NoSourcesNoSchema_ReturnsError(t *testing.T) {
 		t.Fatalf("failed to write state file: %v", err)
 	}
 
-	_, err = NewUI(&mockReportService{}, nil, nil, nil, UICmdOpts{StateFile: tmpFile.Name()})
-	if err == nil {
-		t.Error("expected error for state file with no sources and no schema registries, got nil")
+	ui, err := NewUI(&mockReportService{}, nil, nil, nil, UICmdOpts{StateFile: tmpFile.Name()})
+	if err != nil {
+		t.Fatalf("expected no error (warn only), got: %v", err)
+	}
+
+	ui.statesMutex.RLock()
+	_, loaded := ui.states["default"]
+	ui.statesMutex.RUnlock()
+
+	if !loaded {
+		t.Error("expected state to be loaded despite no sources — UI should start with a warning")
 	}
 }
 

@@ -152,7 +152,7 @@ func NewStateFromBytes(data []byte) (*State, error) {
 			if version == "" {
 				version = "an older version"
 			}
-			return nil, fmt.Errorf("state file uses a legacy format (created with KCP version %s) — please recreate it using kcp discover or kcp scan clusters with the current version of KCP", version)
+			slog.Warn("state file was created with a different version of KCP and may not contain all expected data — please recreate it using kcp discover or kcp scan clusters", "file_version", version, "running_version", build_info.Version)
 		}
 	}
 
