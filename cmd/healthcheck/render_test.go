@@ -126,6 +126,58 @@ func TestRenderClusterHealthcheck_TopicsAndAcls(t *testing.T) {
 	}
 }
 
+func TestRenderClusterHealthcheck_FindingsSection(t *testing.T) {
+	// One RF=1 topic should produce a single critical finding rendered in
+	// the markdown. We assert both the section header and the table row.
+	topics := []types.TopicDetails{
+		{Name: "risky", Partitions: 3, ReplicationFactor: 1},
+	}
+	info := buildKafkaAdminInfo(topics, nil, []string{"broker1:9092"}, "cluster-1", "")
+	cluster := makeCluster("findings", info, []string{"broker1:9092"})
+
+	out := RenderClusterHealthcheck(cluster, fixedTime).String()
+
+	wantContains := []string{
+		"## Findings",
+		"**Total:** 1",
+		"data-loss.rf-1",
+		"Topic `risky` has replication factor 1",
+	}
+	for _, want := range wantContains {
+		if !strings.Contains(out, want) {
+			t.Errorf("expected output to contain %q\n---\n%s", want, out)
+		}
+	}
+}
+
+func TestRenderClusterHealthcheck_FindingsSectionEmpty(t *testing.T) {
+	// A healthy cluster (RF=3, sensible minISR, unclean disabled) should
+	// render the friendly "no findings" message rather than an empty
+	// table. Crucially the message should be honest about what it
+	// covered.
+	rf3 := "2"
+	disabled := "false"
+	topics := []types.TopicDetails{
+		{
+			Name:              "healthy",
+			Partitions:        3,
+			ReplicationFactor: 3,
+			Configurations: map[string]*string{
+				"min.insync.replicas":            &rf3,
+				"unclean.leader.election.enable": &disabled,
+			},
+		},
+	}
+	info := buildKafkaAdminInfo(topics, nil, []string{"broker1:9092"}, "cluster-1", "")
+	cluster := makeCluster("healthy", info, []string{"broker1:9092"})
+
+	out := RenderClusterHealthcheck(cluster, fixedTime).String()
+
+	if !strings.Contains(out, "_No static data-loss findings._") {
+		t.Errorf("expected friendly no-findings message, got:\n%s", out)
+	}
+}
+
 func TestRenderClusterHealthcheck_IsDeterministic(t *testing.T) {
 	// Same input twice should produce identical output (no map iteration leak).
 	topics := []types.TopicDetails{

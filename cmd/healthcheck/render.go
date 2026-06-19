@@ -39,6 +39,10 @@ func RenderClusterHealthcheck(cluster sources.ClusterScanResult, timestamp time.
 		m.AddList(info.DiscoveredBrokers)
 	}
 
+	// --- Findings ---
+	m.AddHeading("Findings", 2)
+	renderFindingsSection(m, EvaluateFindings(info))
+
 	// --- Topics ---
 	m.AddHeading("Topics", 2)
 	renderTopicsSection(m, info)
@@ -48,6 +52,45 @@ func RenderClusterHealthcheck(cluster sources.ClusterScanResult, timestamp time.
 	renderAclsSection(m, info)
 
 	return m
+}
+
+// renderFindingsSection writes the static-rule findings into the
+// markdown report. It produces a short headline (counts by severity)
+// followed by a table with one row per finding. When no findings are
+// present we emit a positive note rather than an empty table — but the
+// reader should know that this only covers the static rules that have
+// been implemented (RF / minISR / unclean leader). Live runtime checks
+// and consumer-health checks are not yet evaluated.
+func renderFindingsSection(m *markdown.Markdown, findings []Finding) {
+	if len(findings) == 0 {
+		m.AddParagraph("_No static data-loss findings._ (Only RF, minISR, and unclean-leader configuration are evaluated today — live runtime and consumer-health checks are not yet implemented.)")
+		return
+	}
+
+	counts := map[Severity]int{}
+	for _, f := range findings {
+		counts[f.Severity]++
+	}
+
+	m.AddParagraph(fmt.Sprintf(
+		"**Total:** %d (%s critical: %d · %s warning: %d · %s info: %d)",
+		len(findings),
+		severityIcon(SeverityCritical), counts[SeverityCritical],
+		severityIcon(SeverityWarning), counts[SeverityWarning],
+		severityIcon(SeverityInfo), counts[SeverityInfo],
+	))
+
+	headers := []string{"Severity", "ID", "Finding", "Detail"}
+	rows := make([][]string, 0, len(findings))
+	for _, f := range findings {
+		rows = append(rows, []string{
+			fmt.Sprintf("%s %s", severityIcon(f.Severity), strings.ToUpper(string(f.Severity))),
+			f.ID,
+			f.Title,
+			f.Detail,
+		})
+	}
+	m.AddTable(headers, rows)
 }
 
 // describeAuth produces a short human-readable auth descriptor from the
