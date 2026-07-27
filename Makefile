@@ -77,7 +77,7 @@ pre-commit-install: ## Install git pre-commit hooks
 # Tests
 # ==============================================================================
 
-.PHONY: test-go test-tf-validation test-playwright test-go-coverage test-go-coverage-ui test-migration test-migration-setup test-migration-teardown test-osk-scan test-kafka-connect test-schema-registry
+.PHONY: test-go test-tf-validation test-playwright test-go-coverage test-go-coverage-ui test-migration test-migration-setup test-migration-teardown test-realinfra test-osk-scan test-kafka-connect test-schema-registry
 
 test-go: build-frontend ## Run Go unit tests (excludes Terraform validation; see test-tf-validation)
 	go test $(GOTEST_FLAGS) ./...
@@ -110,6 +110,9 @@ test-migration-setup: ## Set up Minikube + CFK infrastructure for migration E2E
 
 test-migration-teardown: ## Tear down migration E2E infrastructure
 	@bash integration-tests/migration/testdata/teardown.sh
+
+test-realinfra: ## Run migration E2E against real infra via migration-tooling's auth-matrix harness (needs AWS SSO + kube contexts; see integration-tests/realinfra)
+	go test -v -tags=realinfra -timeout 40m ./integration-tests/realinfra/...
 
 test-osk-scan: build ## Run OSK scan tests (all auth methods, JMX, Prometheus)
 	@bash integration-tests/osk-scan/setup.sh

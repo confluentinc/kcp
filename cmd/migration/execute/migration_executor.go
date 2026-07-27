@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -157,7 +158,19 @@ func (m *MigrationExecutor) createSourceOffset(_ context.Context) (*offset.Servi
 		clusterAuth.AuthMethod.UnauthenticatedPlaintext = &types.UnauthenticatedPlaintextConfig{Use: true}
 	}
 
-	opts := []client.AdminOption{client.AdminOptionForAuth(authType, clusterAuth)}
+	// SPIKE HACK — DO NOT MERGE. Revert before committing.
+	// AdminOptionForAuthMethod hardcodes SASL/PLAIN sources to SASL_PLAINTEXT
+	// (WithSASLPlainAuthNoTLS), so kcp cannot reach a TLS-secured PLAIN listener —
+	// including any Confluent Cloud cluster. Needed for the CC-to-CC perf spike;
+	// the real fix (likely a distinct --use-sasl-plain-tls auth type, mirroring the
+	// unauthenticated-tls/plaintext pair) is with the team.
+	authOpt := client.AdminOptionForAuth(authType, clusterAuth)
+	if authType == types.AuthTypeSASLPlain && os.Getenv("KCP_SPIKE_SASL_PLAIN_TLS") == "true" {
+		slog.Warn("⚠️ SPIKE HACK active: forcing SASL_SSL for SASL/PLAIN source (KCP_SPIKE_SASL_PLAIN_TLS)")
+		authOpt = client.WithSASLPlainAuth(m.opts.SaslPlainUsername, m.opts.SaslPlainPassword)
+	}
+
+	opts := []client.AdminOption{authOpt}
 	if m.opts.InsecureSkipTLSVerify {
 		opts = append(opts, client.WithInsecureSkipVerify())
 	}
