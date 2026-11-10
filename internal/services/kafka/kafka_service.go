@@ -1,6 +1,7 @@
 package kafka
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -74,10 +75,16 @@ func (ks *KafkaService) ScanKafkaResources(clusterType kafkatypes.ClusterType) (
 
 	if !ks.skipACLs {
 		acls, err := ks.scanKafkaAcls()
-		if err != nil {
+		switch {
+		case err == nil:
+			kafkaAdminClientInformation.Acls = acls
+		case errors.Is(err, sarama.ErrClusterAuthorizationFailed), errors.Is(err, sarama.ErrTopicAuthorizationFailed):
+			// Degrade, don't abort: leave Acls nil (null = not scanned) so it is
+			// distinguishable from an empty list (cluster has no ACLs).
+			slog.Warn("not authorized to describe ACLs; recording acls as not scanned (null). Grant DESCRIBE on the CLUSTER resource to the scanning principal", "error", err)
+		default:
 			return nil, err
 		}
-		kafkaAdminClientInformation.Acls = acls
 	}
 
 	if !ks.skipConsumerGroups && ks.groupScanner != nil {
@@ -146,11 +153,11 @@ func (ks *KafkaService) scanKafkaAcls() ([]types.Acls, error) {
 
 	acls, err := ks.client.ListAcls()
 	if err != nil {
-		return nil, fmt.Errorf("failed to list acls: %v", err)
+		return nil, fmt.Errorf("failed to list acls: %w", err)
 	}
 
 	// Flatten the ACLs for easier processing.
-	var flattenedAcls []types.Acls
+	flattenedAcls := []types.Acls{}
 	for _, resourceAcl := range acls {
 		for _, acl := range resourceAcl.Acls {
 			flattenedAcl := types.Acls{

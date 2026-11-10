@@ -1313,3 +1313,55 @@ func TestClusterID_RecoversWhenTheControllerResetsItsConnection(t *testing.T) {
 	require.True(t, ok, "the read after the reset needed a retry")
 	assert.Equal(t, int64(2), attempts.AsInt64())
 }
+
+func TestKafkaAdminClient_ListAcls_SurfacesResponseError(t *testing.T) {
+	cfg := sarama.NewConfig()
+	cfg.Version = sarama.V2_6_0_0
+	cfg.ApiVersionsRequest = false
+
+	seed := sarama.NewMockBroker(t, 1)
+	defer seed.Close()
+
+	md := &sarama.MetadataResponse{
+		Version:      sarama.NewMetadataRequest(cfg.Version, nil).Version,
+		ControllerID: 1,
+	}
+	md.AddBroker(seed.Addr(), 1)
+
+	tests := []struct {
+		name    string
+		rsp     *sarama.DescribeAclsResponse
+		wantErr error
+	}{
+		{
+			name:    "authorization failure is returned",
+			rsp:     &sarama.DescribeAclsResponse{Version: 1, Err: sarama.ErrClusterAuthorizationFailed},
+			wantErr: sarama.ErrClusterAuthorizationFailed,
+		},
+		{
+			name: "no error and no ACLs returns empty",
+			rsp:  &sarama.DescribeAclsResponse{Version: 1},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			seed.SetHandlerByMap(map[string]sarama.MockResponse{
+				"MetadataRequest":     sarama.NewMockWrapper(md),
+				"DescribeAclsRequest": sarama.NewMockWrapper(tt.rsp),
+			})
+			admin, err := sarama.NewClusterAdmin([]string{seed.Addr()}, cfg)
+			require.NoError(t, err)
+			defer func() { _ = admin.Close() }()
+
+			k := &KafkaAdminClient{admin: admin, saramaConfig: cfg}
+			got, err := k.ListAcls()
+			if tt.wantErr != nil {
+				require.Error(t, err)
+				assert.ErrorIs(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Empty(t, got)
+		})
+	}
+}
