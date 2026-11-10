@@ -120,7 +120,7 @@ type stepResult struct {
 	ExitCode   int      `json:"exit_code"` // -1 = skipped
 	DurationMs int64    `json:"duration_ms"`
 	LogTail    string   `json:"log_tail"`
-	Warnings   []string `json:"warnings,omitempty"` // WARN/ERROR lines kcp wrote to kcp.log during this step
+	Warnings   []string `json:"warnings,omitempty"` // last WARN/ERROR lines kcp wrote to kcp.log during this step
 }
 
 type result struct {
@@ -719,7 +719,7 @@ func fileExists(p string) bool {
 	return err == nil
 }
 
-// warnLines returns up to max scrubbed WARN/ERROR lines written to the log file after offset off.
+// warnLines returns the last max scrubbed WARN/ERROR lines written to the log file after offset off.
 func warnLines(path string, off int64, max int, scrub scrubber) []string {
 	f, err := os.Open(path)
 	if err != nil {
@@ -737,18 +737,22 @@ func warnLines(path string, off int64, max int, scrub scrubber) []string {
 	if err != nil {
 		return nil
 	}
+	// Keep the last max matches: the errors that ended a failed step are at the end of the log.
 	var out []string
 	for _, l := range strings.Split(string(b), "\n") {
 		if strings.Contains(l, " WARN ") || strings.Contains(l, " ERROR ") {
-			l = scrub.apply(l) // before truncation, so a secret cannot be cut in half
-			if len(l) > maxWarnLineLen {
-				l = l[:maxWarnLineLen]
+			if len(out) == max {
+				out = out[1:]
 			}
 			out = append(out, l)
-			if len(out) == max {
-				break
-			}
 		}
+	}
+	for i, l := range out {
+		l = scrub.apply(l) // before truncation, so a secret cannot be cut in half
+		if len(l) > maxWarnLineLen {
+			l = l[:maxWarnLineLen]
+		}
+		out[i] = l
 	}
 	return out
 }
