@@ -73,7 +73,7 @@ make build-lambda-scanner VERSION=v1.2.3   # dist/kcp-lambda-scanner-linux-arm64
 ## Response
 
 `steps[]` (`step`, `args` with passwords redacted, `exit_code` (-1 = skipped), `duration_ms`,
-`log_tail`, `warnings` = WARN/ERROR lines from `kcp.log`), `duration_ms`, `error`, `state_bytes`,
+`log_tail`, `warnings` = the last 40 WARN/ERROR lines from `kcp.log`), `duration_ms`, `error`, `state_bytes`,
 and the state as either `state` (raw JSON, up to 3 MiB) or `state_gzip_b64` (gzip + base64).
 `credentials_yaml` is returned when `discover` ran, with usernames, passwords and client keys
 blanked (keep your own copy of any secrets you supplied); TLS `client_key` (like `ca_cert` and
