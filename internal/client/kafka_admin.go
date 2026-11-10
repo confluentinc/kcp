@@ -565,9 +565,34 @@ func (k *KafkaAdminClient) ListAcls() ([]sarama.ResourceAcls, error) {
 		PermissionType:            sarama.AclPermissionAny,
 	}
 
-	result, err := k.admin.ListAcls(aclFilter)
+	// sarama's ClusterAdmin.ListAcls ignores the response-level error code, so an
+	// authorization failure looks like "no ACLs". Replicate its request here and
+	// surface rsp.Err instead.
+	request := &sarama.DescribeAclsRequest{AclFilter: aclFilter}
+	if k.saramaConfig != nil && k.saramaConfig.Version.IsAtLeast(sarama.V2_0_0_0) {
+		request.Version = 1
+	}
+
+	controller, err := k.admin.Controller()
 	if err != nil {
 		return nil, fmt.Errorf("failed to list ACLs: %w", err)
+	}
+
+	rsp, err := controller.DescribeAcls(request)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list ACLs: %w", err)
+	}
+
+	if rsp.Err != sarama.ErrNoError {
+		if rsp.ErrMsg != nil && *rsp.ErrMsg != "" {
+			return nil, fmt.Errorf("failed to list ACLs: %w: %s", rsp.Err, *rsp.ErrMsg)
+		}
+		return nil, fmt.Errorf("failed to list ACLs: %w", rsp.Err)
+	}
+
+	result := make([]sarama.ResourceAcls, 0, len(rsp.ResourceAcls))
+	for _, a := range rsp.ResourceAcls {
+		result = append(result, *a)
 	}
 
 	return result, nil
