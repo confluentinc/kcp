@@ -83,6 +83,8 @@ create_connector() {
 echo "Generating mTLS certificates..."
 bash generate-certs.sh
 
+bash ../scripts/fetch-jolokia-agent.sh
+
 echo "Starting Connect env (broker + 4 Connect workers)..."
 docker compose up -d
 
