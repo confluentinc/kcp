@@ -150,14 +150,6 @@ func TestCheckPreconditions_RefusesBidirectionalLink(t *testing.T) {
 	}
 }
 
-func TestCheckPreconditions_RefusesUnhealthyLink(t *testing.T) {
-	in := ReconcileInput{Type: TypeDynamic, Route: "migration-route", TargetDomain: "cc"}
-	res, _, ok := CheckPreconditions(in, dynGateway(), LinkFacts{Error: "AUTHENTICATION_ERROR"}, ClusterIDs{})
-	if ok || !hasFailedCheck(res, LinkHealthyCheckName) {
-		t.Fatalf("ok = %v, want refused on %q: %+v", ok, LinkHealthyCheckName, res)
-	}
-}
-
 // A link whose configs don't report link.mode is not evidence of a
 // bidirectional link, so the existing paths pass it.
 func TestCheckPreconditions_AbsentLinkModeIsOneWay(t *testing.T) {
@@ -166,11 +158,7 @@ func TestCheckPreconditions_AbsentLinkModeIsOneWay(t *testing.T) {
 	if !ok {
 		t.Fatalf("want ok, got %+v", res)
 	}
-	seen := map[string]bool{}
-	for _, r := range res {
-		seen[r.Name] = r.OK
-	}
-	if !seen[LinkOneWayCheckName] || !seen[LinkHealthyCheckName] {
-		t.Errorf("want both link checks reported as passing, got %+v", res)
+	if !hasPassedCheck(res, LinkOneWayCheckName) {
+		t.Errorf("want the one-way check reported as passing, got %+v", res)
 	}
 }

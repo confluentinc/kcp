@@ -228,11 +228,3 @@ func TestCheckStaticPreconditions_RefusesBidirectionalLink(t *testing.T) {
 		t.Fatalf("ok = %v, want refused on %q: %+v", ok, LinkOneWayCheckName, res)
 	}
 }
-
-func TestCheckStaticPreconditions_RefusesUnhealthyLink(t *testing.T) {
-	in := ReconcileInput{Type: TypeStatic, Route: "migration-route", TargetDomain: "cc"}
-	res, _, ok := CheckStaticPreconditions(in, staticGateway(), LinkFacts{Error: "SOURCE_UNREACHABLE"}, nil, "", ClusterIDs{})
-	if ok || !hasFailedCheck(res, LinkHealthyCheckName) {
-		t.Fatalf("ok = %v, want refused on %q: %+v", ok, LinkHealthyCheckName, res)
-	}
-}

@@ -147,6 +147,8 @@ func reconcileConvert(in ReconcileInput, gw *GatewayConfig, sourceTopics, target
 	if report.Refused() {
 		return refused()
 	}
+	// Every link topic is promoted by now, so nothing depends on the link.
+	applyLinkHealth(&report, link.Error, false)
 
 	fence, err := base.Clone()
 	if err != nil {

@@ -156,7 +156,7 @@ func CheckPreconditions(in ReconcileInput, gw *GatewayConfig, link LinkFacts, id
 			fmt.Sprintf("%s cannot pause consumer offset sync: a dynamic route requires it to be disabled, so there is nothing to pause (the pause is only available on staticMigration)", in.Type.sectionKey())))
 	}
 
-	res = append(res, checkLinkOneWay(link.Mode), checkLinkHealthy(link.Error))
+	res = append(res, checkLinkOneWay(link.Mode))
 
 	// Cluster identity: the clusters we read must be the migration's real source
 	// and destination. An empty id (destination omits source_cluster_id, or the

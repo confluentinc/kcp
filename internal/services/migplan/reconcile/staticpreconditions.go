@@ -95,7 +95,7 @@ func CheckStaticPreconditions(in ReconcileInput, gw *GatewayConfig, link LinkFac
 		res = append(res, pass("staged auth secrets exist"))
 	}
 
-	res = append(res, checkLinkOneWay(link.Mode), checkLinkHealthy(link.Error))
+	res = append(res, checkLinkOneWay(link.Mode))
 	res = checkClusterIdentities(res, in, ids)
 
 	ok := true

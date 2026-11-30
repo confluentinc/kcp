@@ -71,6 +71,8 @@ func reconcileDynamic(in ReconcileInput, gw *GatewayConfig, sourceTopics, target
 	// shadow theirs. Advisory only — we never remove the operator's condition.
 	report.Warnings = append(report.Warnings, shadowWarnings(toMigrate, view.Conditions)...)
 
+	applyLinkHealth(&report, link.Error, stillNeedsLink(report))
+
 	// Refusal gate: any failed precondition or fail-fast topic means we emit no
 	// artifacts at all (all-or-nothing).
 	if report.Refused() {
@@ -208,6 +210,8 @@ func reconcileStatic(in ReconcileInput, gw *GatewayConfig, sourceTopics, targetT
 	// only the refusal/no-op gate and the promote set change here.
 	promote := topicsOf(report.Migratable, report.AwaitStopped)
 	toMigrate := topicsOf(report.Migratable, report.AwaitStopped, report.SwitchOnly)
+
+	applyLinkHealth(&report, link.Error, stillNeedsLink(report))
 
 	if report.Refused() {
 		return &Plan{Report: report, Mode: ModeStatic}

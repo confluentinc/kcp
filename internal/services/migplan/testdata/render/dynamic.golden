@@ -8,10 +8,10 @@ Route checks
   [OK] consumer offset sync disabled on link
   [OK] offset-sync pause not requested
   [OK] cluster link is not bidirectional
-  [OK] cluster link reports no error
   [OK] source cluster matches the cluster link
   [OK] target cluster matches the manifest
   [OK] gateway routing patterns compile
+  [OK] cluster link reports no error
 
 Topics · 1 requested
   + orders  ready
