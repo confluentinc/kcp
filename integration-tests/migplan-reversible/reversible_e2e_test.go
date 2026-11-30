@@ -96,8 +96,8 @@ func TestReversibleRefusesEmptySelectionLive(t *testing.T) {
 
 func TestReversibleRefusesSwappedDomainsLive(t *testing.T) {
 	g := loadManifest(t, func(g *manifest.GatewayMigration) {
-		r := &g.Spec.ReversibleStaticMigration.Route
-		r.SourceStreamingDomain, r.TargetStreamingDomain = "cc", "cp"
+		d := g.Spec.ReversibleStaticMigration.Route.StreamingDomains
+		d[0].ClusterID, d[1].ClusterID = d[1].ClusterID, d[0].ClusterID
 	})
 	res, _ := reconcileWith(t, g, "testdata/gateway-bound-cp.yaml")
 	requireRefusedWith(t, res, "swapped")

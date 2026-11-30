@@ -891,8 +891,11 @@ var reversibleDocBase = strings.NewReplacer(
 const reversibleBlock = `  reversibleStaticMigration:
     route:
       name: migration-route
-      sourceStreamingDomain: cp
-      targetStreamingDomain: cc
+      streamingDomains:
+        - name: cp
+          clusterId: src-cluster
+        - name: cc
+          clusterId: lkc-abc123
     writableOn: cc
     topicGroup:
       - topics:
@@ -952,26 +955,44 @@ func TestGateway_SourceFieldsOnlyWithReversibleStatic(t *testing.T) {
 	}
 }
 
-func TestReversibleStatic_WritableOnMustNameADomain(t *testing.T) {
-	requireErrContains(t, reversibleWith(t, "    writableOn: cc\n", "    writableOn: \"\"\n").Validate(),
-		"spec.reversibleStaticMigration.writableOn: must not be empty")
-	requireErrContains(t, reversibleWith(t, "    writableOn: cc\n", "    writableOn: x\n").Validate(),
-		`spec.reversibleStaticMigration.writableOn: "x" is neither route.sourceStreamingDomain ("cp") nor route.targetStreamingDomain ("cc")`)
-}
-
-func TestReversibleStatic_RouteFields(t *testing.T) {
-	for _, tc := range []struct{ old, field string }{
-		{"      name: migration-route\n", "name"},
-		{"      sourceStreamingDomain: cp\n", "sourceStreamingDomain"},
-		{"      targetStreamingDomain: cc\n", "targetStreamingDomain"},
+func TestReversibleStatic_RouteValidation(t *testing.T) {
+	const (
+		ccEntry  = "        - name: cc\n          clusterId: lkc-abc123\n"
+		ccIDLine = "          clusterId: lkc-abc123\n"
+		p        = "spec.reversibleStaticMigration."
+	)
+	for _, tc := range []struct{ name, old, new, want string }{
+		{"route name", "      name: migration-route\n", "", p + "route.name: must not be empty"},
+		{"one entry", ccEntry, "", p + "route.streamingDomains: must have exactly two entries (got 1)"},
+		{"blank entry name", "        - name: cc\n", "        - name: \"\"\n", p + "route.streamingDomains[1].name: must not be empty"},
+		{"blank entry clusterId", ccIDLine, "          clusterId: \"\"\n", p + "route.streamingDomains[1].clusterId: must not be empty"},
+		{"duplicate names", "        - name: cc\n", "        - name: cp\n", p + `route.streamingDomains: names must differ (both "cp")`},
+		{"duplicate clusterIds", ccIDLine, "          clusterId: src-cluster\n", p + `route.streamingDomains: clusterIds must differ (both "src-cluster")`},
+		{"unpinned clusterId", ccIDLine, "          clusterId: other\n", p + `route.streamingDomains[1].clusterId: "other" is neither spec.source.clusterId ("src-cluster") nor spec.target.clusterId ("lkc-abc123")`},
+		{"blank writableOn", "    writableOn: cc\n", "    writableOn: \"\"\n", p + "writableOn: must not be empty"},
+		{"unknown writableOn", "    writableOn: cc\n", "    writableOn: x\n", p + `writableOn: "x" is not the name of a route.streamingDomains entry (cp, cc)`},
 	} {
-		t.Run(tc.field, func(t *testing.T) {
-			requireErrContains(t, reversibleWith(t, tc.old, "").Validate(),
-				"spec.reversibleStaticMigration.route."+tc.field+": must not be empty")
+		t.Run(tc.name, func(t *testing.T) {
+			requireErrContains(t, reversibleWith(t, tc.old, tc.new).Validate(), tc.want)
 		})
 	}
-	requireErrContains(t, reversibleWith(t, "      sourceStreamingDomain: cp\n", "      sourceStreamingDomain: cc\n").Validate(),
-		`spec.reversibleStaticMigration.route: sourceStreamingDomain and targetStreamingDomain must differ (both "cc")`)
+}
+
+func TestReversibleStatic_RejectsOldDomainFields(t *testing.T) {
+	const entries = "      streamingDomains:\n        - name: cp\n          clusterId: src-cluster\n        - name: cc\n          clusterId: lkc-abc123\n"
+	require.Contains(t, validReversibleDoc, entries)
+	_, err := ParseGatewayMigration([]byte(strings.Replace(validReversibleDoc, entries,
+		"      sourceStreamingDomain: cp\n      targetStreamingDomain: cc\n", 1)))
+	require.ErrorContains(t, err, "sourceStreamingDomain")
+}
+
+func TestReversibleStatic_DeclaredRouteIsWritableOn(t *testing.T) {
+	g := parseGateway(t, validReversibleDoc)
+	assert.Equal(t, RouteRef{Name: "migration-route", TargetStreamingDomain: "cc"}, g.Spec.DeclaredRoute())
+
+	back := reversibleWith(t, "    writableOn: cc\n", "    writableOn: cp\n")
+	require.Empty(t, back.Validate())
+	assert.Equal(t, RouteRef{Name: "migration-route", TargetStreamingDomain: "cp"}, back.Spec.DeclaredRoute())
 }
 
 func TestReversibleStatic_RejectsStaticOnlyFields(t *testing.T) {

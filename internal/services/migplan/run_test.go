@@ -486,7 +486,7 @@ func reversibleGM(t *testing.T) *manifest.GatewayMigration {
 		LinkCredentials:       write("link.yaml", "api_key: TGT_KEY\napi_secret: TGT_SECRET\n"),
 		SourceLinkCredentials: write("source-link.yaml", "api_key: SRC_KEY\napi_secret: SRC_SECRET\n")}
 	g.Spec.ReversibleStaticMigration = &manifest.ReversibleStaticMigration{
-		Route:      manifest.ReversibleRouteRef{Name: "migration-route", SourceStreamingDomain: "cp", TargetStreamingDomain: "cc"},
+		Route:      manifest.ReversibleRouteRef{Name: "migration-route", StreamingDomains: []manifest.ReversibleStreamingDomain{{Name: "cp", ClusterID: "src-id"}, {Name: "cc", ClusterID: "tgt-id"}}},
 		WritableOn: "cc",
 		TopicGroup: []manifest.TopicGroupEntry{{Topics: strs("a", "b"), TopicPatterns: strs(`rev\..*`)}},
 	}
@@ -507,6 +507,26 @@ func TestBuildReversibleInput_FromManifest(t *testing.T) {
 		SourceClusterID: "src-id",
 		TargetClusterID: "tgt-id",
 	}, in)
+}
+
+func TestBuildReversibleInput_EntryOrderIsIrrelevant(t *testing.T) {
+	g := reversibleGM(t)
+	r := &g.Spec.ReversibleStaticMigration.Route
+	r.StreamingDomains[0], r.StreamingDomains[1] = r.StreamingDomains[1], r.StreamingDomains[0]
+	in, err := buildReversibleInput(g)
+	require.NoError(t, err)
+	assert.Equal(t, "cp", in.SourceDomain)
+	assert.Equal(t, "cc", in.TargetDomain)
+}
+
+func TestBuildReversibleInput_RollbackKeepsDomains(t *testing.T) {
+	g := reversibleGM(t)
+	g.Spec.ReversibleStaticMigration.WritableOn = "cp"
+	in, err := buildReversibleInput(g)
+	require.NoError(t, err)
+	assert.Equal(t, "cp", in.SourceDomain)
+	assert.Equal(t, "cc", in.TargetDomain)
+	assert.Equal(t, "cp", in.WritableOn)
 }
 
 func TestBuildReversibleInput_NeedsOneTopicGroup(t *testing.T) {

@@ -454,8 +454,8 @@ func buildReversibleInput(g *manifest.GatewayMigration) (reconcile.ReversibleInp
 	in := reconcile.ReversibleInput{
 		Route:           m.Route.Name,
 		LinkName:        g.Spec.ClusterLink.Name,
-		SourceDomain:    m.Route.SourceStreamingDomain,
-		TargetDomain:    m.Route.TargetStreamingDomain,
+		SourceDomain:    m.Route.DomainFor(g.Spec.Source.ClusterID),
+		TargetDomain:    m.Route.DomainFor(g.Spec.Target.ClusterID),
 		WritableOn:      m.WritableOn,
 		SourceClusterID: g.Spec.Source.ClusterID,
 		TargetClusterID: g.Spec.Target.ClusterID,

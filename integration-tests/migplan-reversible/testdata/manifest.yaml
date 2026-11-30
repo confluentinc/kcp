@@ -36,8 +36,11 @@ spec:
   reversibleStaticMigration:
     route:
       name: migration-route
-      sourceStreamingDomain: cp
-      targetStreamingDomain: cc
+      streamingDomains:
+        - name: cp
+          clusterId: 6ub6fPVJRzKjE4i-REkq-A
+        - name: cc
+          clusterId: LKsbYRvfTM-TVXKjdjgdxA
     writableOn: cc
     topicGroup:
       - topics:

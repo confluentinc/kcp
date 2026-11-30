@@ -854,7 +854,7 @@ func gatewayOf(t *testing.T, mt manifest.MigrationType) *manifest.GatewayMigrati
 		g.Spec.DynamicToStaticConversion = &manifest.DynamicToStaticConversion{Route: route}
 	case manifest.MigrationTypeReversibleStatic:
 		g.Spec.ReversibleStaticMigration = &manifest.ReversibleStaticMigration{
-			Route:      manifest.ReversibleRouteRef{Name: "migration-route", SourceStreamingDomain: "cp", TargetStreamingDomain: "cc"},
+			Route:      manifest.ReversibleRouteRef{Name: "migration-route", StreamingDomains: []manifest.ReversibleStreamingDomain{{Name: "cp", ClusterID: "src-cluster"}, {Name: "cc", ClusterID: "tgt-cluster"}}},
 			WritableOn: "cc",
 			TopicGroup: tg,
 		}
@@ -1048,8 +1048,11 @@ spec:
   reversibleStaticMigration:
     route:
       name: migration-route
-      sourceStreamingDomain: cp
-      targetStreamingDomain: cc
+      streamingDomains:
+        - name: cp
+          clusterId: src-cluster
+        - name: cc
+          clusterId: tgt-cluster
     writableOn: cc
     topicGroup:
       - topics: [rev.a]

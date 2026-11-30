@@ -185,14 +185,31 @@ type DynamicToStaticConversion struct {
 	Policies DynamicToStaticPolicies `yaml:"policies,omitempty" json:"policies,omitempty"`
 }
 
+// ReversibleStreamingDomain pins a gateway streaming domain to the cluster it
+// reaches, by spec.source's or spec.target's clusterId.
+type ReversibleStreamingDomain struct {
+	Name      string `yaml:"name" json:"name"`
+	ClusterID string `yaml:"clusterId" json:"clusterId"`
+}
+
 // ReversibleRouteRef names the static route a reversible migration flips, and
-// the streaming domain of each cluster: sourceStreamingDomain is spec.source's,
-// targetStreamingDomain spec.target's. kcp cannot verify that mapping from the
-// Gateway CR, so the reconcile checks catch a swap from the live mirror rows.
+// pins each of its two streaming domains to a cluster, in any order. The pins
+// carry no direction, so a flip back changes only writableOn. kcp cannot verify
+// a pin against the Gateway CR; the reconcile checks catch a swapped pair from
+// the live mirror rows only while the route is unfenced.
 type ReversibleRouteRef struct {
-	Name                  string `yaml:"name" json:"name"`
-	SourceStreamingDomain string `yaml:"sourceStreamingDomain" json:"sourceStreamingDomain"`
-	TargetStreamingDomain string `yaml:"targetStreamingDomain" json:"targetStreamingDomain"`
+	Name             string                      `yaml:"name" json:"name"`
+	StreamingDomains []ReversibleStreamingDomain `yaml:"streamingDomains" json:"streamingDomains"`
+}
+
+// DomainFor returns the name of the entry pinned to clusterID, "" when none is.
+func (r ReversibleRouteRef) DomainFor(clusterID string) string {
+	for _, d := range r.StreamingDomains {
+		if d.ClusterID == clusterID {
+			return d.Name
+		}
+	}
+	return ""
 }
 
 // ReversibleStaticPolicies are the execute-time knobs of a reversible static
@@ -251,7 +268,8 @@ func (s GatewaySpec) MigrationType() MigrationType {
 }
 
 // DeclaredRoute returns the declared section's route, or the zero RouteRef. For
-// a reversible migration it is the route and its target-side domain.
+// a reversible migration it is the route and the domain it ends up bound to,
+// writableOn.
 func (s GatewaySpec) DeclaredRoute() RouteRef {
 	switch s.MigrationType() {
 	case MigrationTypeStatic:
@@ -261,8 +279,8 @@ func (s GatewaySpec) DeclaredRoute() RouteRef {
 	case MigrationTypeDynamicToStatic:
 		return s.DynamicToStaticConversion.Route
 	case MigrationTypeReversibleStatic:
-		r := s.ReversibleStaticMigration.Route
-		return RouteRef{Name: r.Name, TargetStreamingDomain: r.TargetStreamingDomain}
+		m := s.ReversibleStaticMigration
+		return RouteRef{Name: m.Route.Name, TargetStreamingDomain: m.WritableOn}
 	}
 	return RouteRef{}
 }
@@ -475,32 +493,53 @@ func validateRouteRef(path string, r RouteRef) []error {
 	return errs
 }
 
-func validateReversibleRouteRef(path string, r ReversibleRouteRef) []error {
+func validateReversibleRoute(path string, r ReversibleRouteRef, sourceID, targetID string) []error {
 	var errs []error
-	for _, f := range []struct{ name, value string }{
-		{"name", r.Name},
-		{"sourceStreamingDomain", r.SourceStreamingDomain},
-		{"targetStreamingDomain", r.TargetStreamingDomain},
-	} {
-		if blank(f.value) {
-			errs = append(errs, fmt.Errorf("%s.%s: must not be empty", path, f.name))
-		}
+	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
+	if blank(r.Name) {
+		add("%s.name: must not be empty", path)
 	}
-	if !blank(r.SourceStreamingDomain) && r.SourceStreamingDomain == r.TargetStreamingDomain {
-		errs = append(errs, fmt.Errorf("%s: sourceStreamingDomain and targetStreamingDomain must differ (both %q)", path, r.SourceStreamingDomain))
+	domains := path + ".streamingDomains"
+	if len(r.StreamingDomains) != 2 {
+		add("%s: must have exactly two entries (got %d)", domains, len(r.StreamingDomains))
+	}
+	names, ids := map[string]bool{}, map[string]bool{}
+	for i, d := range r.StreamingDomains {
+		entry := fmt.Sprintf("%s[%d]", domains, i)
+		switch {
+		case blank(d.Name):
+			add("%s.name: must not be empty", entry)
+		case names[d.Name]:
+			add("%s: names must differ (both %q)", domains, d.Name)
+		}
+		names[d.Name] = true
+		switch {
+		case blank(d.ClusterID):
+			add("%s.clusterId: must not be empty", entry)
+		case ids[d.ClusterID]:
+			add("%s: clusterIds must differ (both %q)", domains, d.ClusterID)
+		case d.ClusterID != sourceID && d.ClusterID != targetID:
+			add("%s.clusterId: %q is neither spec.source.clusterId (%q) nor spec.target.clusterId (%q)", entry, d.ClusterID, sourceID, targetID)
+		}
+		ids[d.ClusterID] = true
 	}
 	return errs
 }
 
 func validateWritableOn(path string, m *ReversibleStaticMigration) []error {
-	switch r := m.Route; {
-	case blank(m.WritableOn):
+	if blank(m.WritableOn) {
 		return []error{fmt.Errorf("%s: must not be empty", path)}
-	case m.WritableOn != r.SourceStreamingDomain && m.WritableOn != r.TargetStreamingDomain:
-		return []error{fmt.Errorf("%s: %q is neither route.sourceStreamingDomain (%q) nor route.targetStreamingDomain (%q)",
-			path, m.WritableOn, r.SourceStreamingDomain, r.TargetStreamingDomain)}
 	}
-	return nil
+	var names []string
+	for _, d := range m.Route.StreamingDomains {
+		if d.Name == m.WritableOn {
+			return nil
+		}
+		if !blank(d.Name) {
+			names = append(names, d.Name)
+		}
+	}
+	return []error{fmt.Errorf("%s: %q is not the name of a route.streamingDomains entry (%s)", path, m.WritableOn, strings.Join(names, ", "))}
 }
 
 // validateTopicGroup applies the structural rules for a migration's topic
@@ -590,7 +629,7 @@ func (s GatewaySpec) validateSection() []error {
 	case MigrationTypeReversibleStatic:
 		p := "spec." + SectionReversibleStaticMigration
 		m := s.ReversibleStaticMigration
-		errs = append(errs, validateReversibleRouteRef(p+".route", m.Route)...)
+		errs = append(errs, validateReversibleRoute(p+".route", m.Route, s.Source.ClusterID, s.Target.ClusterID)...)
 		errs = append(errs, validateWritableOn(p+".writableOn", m)...)
 		errs = append(errs, validateTopicGroup(p+".topicGroup", m.TopicGroup)...)
 		errs = append(errs, m.Policies.Validate(p+".policies")...)
