@@ -172,7 +172,18 @@ func TestGenerateGateway_SectionsAreObjectsWithTheirOwnFields(t *testing.T) {
 	require.NotEmpty(t, rev["description"])
 	require.ElementsMatch(t, []any{"route", "writableOn", "topicGroup"}, requiredOf(rev))
 	revRoute := props(t, rev)["route"].(map[string]any)
-	require.ElementsMatch(t, []any{"name", "sourceStreamingDomain", "targetStreamingDomain"}, requiredOf(revRoute))
+	require.ElementsMatch(t, []any{"name", "streamingDomains"}, requiredOf(revRoute))
+	require.NotContains(t, props(t, revRoute), "sourceStreamingDomain")
+	require.NotContains(t, props(t, revRoute), "targetStreamingDomain")
+	domains := props(t, revRoute)["streamingDomains"].(map[string]any)
+	require.EqualValues(t, 2, domains["minItems"])
+	require.EqualValues(t, 2, domains["maxItems"])
+	require.NotEmpty(t, domains["description"])
+	entry := domains["items"].(map[string]any)
+	require.ElementsMatch(t, []any{"name", "clusterId"}, requiredOf(entry))
+	for _, f := range []string{"name", "clusterId"} {
+		require.NotEmpty(t, props(t, entry)[f].(map[string]any)["description"], "streamingDomains[].%s must carry a description", f)
+	}
 	require.NotContains(t, props(t, rev), "consumerOffsetSync")
 
 	// At least one of topics/topicPatterns (not expressible on the struct).

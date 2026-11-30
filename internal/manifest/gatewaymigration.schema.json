@@ -494,26 +494,44 @@
                   "type": "string",
                   "description": "The spec.routes[].name of the static route to fence and switch. Must exist in the initial CR, and carry no fence other than kcp's own."
                 },
-                "sourceStreamingDomain": {
-                  "type": "string",
-                  "description": "Name of the streaming domain, declared in the initial CR's spec.streamingDomains, whose cluster is spec.source. The route must carry pre-staged auth for it."
-                },
-                "targetStreamingDomain": {
-                  "type": "string",
-                  "description": "Name of the streaming domain, declared in the initial CR's spec.streamingDomains, whose cluster is spec.target. The route must carry pre-staged auth for it."
+                "streamingDomains": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "description": "Name of a streaming domain declared in the initial CR's spec.streamingDomains. The route must carry pre-staged auth for it."
+                      },
+                      "clusterId": {
+                        "type": "string",
+                        "description": "The cluster this domain reaches: spec.source.clusterId or spec.target.clusterId."
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "clusterId"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "description": "Exactly two entries, in any order: each pins a streaming domain to the cluster it reaches. One entry's clusterId must be spec.source.clusterId and the other's spec.target.clusterId. kcp cannot verify the pairing against the Gateway CR, so it must be right; it never changes on a rollback.",
+                  "minItems": 2,
+                  "maxItems": 2
                 }
               },
-              "description": "Names the static route on the live Gateway CR to move, and the streaming domain of each cluster.",
+              "description": "Names the static route on the live Gateway CR to move, and which cluster each of its two streaming domains reaches.",
               "required": [
                 "name",
-                "sourceStreamingDomain",
-                "targetStreamingDomain"
+                "streamingDomains"
               ],
               "additionalProperties": false
             },
             "writableOn": {
               "type": "string",
-              "description": "The streaming domain (route.sourceStreamingDomain or route.targetStreamingDomain) whose cluster the selected topics must be writable on, and the route bound to, when the run ends. Set it to the other domain to flip back."
+              "description": "The name of the route.streamingDomains entry whose cluster the selected topics must be writable on, and the route bound to, when the run ends. Set it to the other entry's name to flip back; nothing else changes."
             },
             "topicGroup": {
               "type": [

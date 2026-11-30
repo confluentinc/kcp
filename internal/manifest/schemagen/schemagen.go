@@ -126,7 +126,11 @@ func GenerateGateway() ([]byte, error) {
 		sec.Properties["route"].Required = []string{"name", "targetStreamingDomain"}
 	}
 	revRoute := rev.Properties["route"]
-	revRoute.Required = []string{"name", "sourceStreamingDomain", "targetStreamingDomain"}
+	revRoute.Required = []string{"name", "streamingDomains"}
+	revDomains := revRoute.Properties["streamingDomains"]
+	two := 2
+	revDomains.MinItems, revDomains.MaxItems = &two, &two
+	revDomains.Items.Required = []string{"name", "clusterId"}
 	static.Required = []string{"route", "topicGroup"}
 	dynamic.Required = []string{"route", "topicGroup"}
 	conv.Required = []string{"route"}
@@ -197,16 +201,17 @@ func GenerateGateway() ([]byte, error) {
 		gateway.Properties["kubeconfig"]: "Path to the Kubernetes config file to use for the migration. A leading ~/ is expanded.",
 		gateway.Properties["cr-name"]:    "NAME of the initial gateway custom resource in Kubernetes. Read live from the cluster on every run — this is an object name, not a file path.",
 
-		static:                       "Declares a static (all-at-once) migration: every selected topic cuts over together across a static route. The live route must be static. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion or reversibleStaticMigration is required.",
-		dynamic:                      "Declares a dynamic (topic-based) migration: topics cut over incrementally across a dynamic route, promoting mirror topics at zero lag. The live route must be dynamic. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion or reversibleStaticMigration is required.",
-		rev:                          "Declares a reversible static migration: topics and their clients move across a static route by reversing each mirror on a bidirectional cluster link instead of promoting it, so every topic stays mirrored back and the move can be undone. The live route must be static, and the cluster link must be bidirectional with consumer offset sync on and the single * LOCAL_MIRROR group filter on both copies. Not yet executable: kcp migration cutover execute --dry-run prints the plan. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion or reversibleStaticMigration is required.",
-		rev.Properties["writableOn"]: "The streaming domain (route.sourceStreamingDomain or route.targetStreamingDomain) whose cluster the selected topics must be writable on, and the route bound to, when the run ends. Set it to the other domain to flip back.",
-		revRoute:                     "Names the static route on the live Gateway CR to move, and the streaming domain of each cluster.",
-		revRoute.Properties["name"]:  "The spec.routes[].name of the static route to fence and switch. Must exist in the initial CR, and carry no fence other than kcp's own.",
-		revRoute.Properties["sourceStreamingDomain"]: "Name of the streaming domain, declared in the initial CR's spec.streamingDomains, whose cluster is spec.source. The route must carry pre-staged auth for it.",
-		revRoute.Properties["targetStreamingDomain"]: "Name of the streaming domain, declared in the initial CR's spec.streamingDomains, whose cluster is spec.target. The route must carry pre-staged auth for it.",
-		rev.Properties["topicGroup"]:                 "The topic selection that moves on this route. Exactly one entry today. It must cover every mirror topic on the cluster link, on either cluster, or the run is refused.",
-		conv:                                         "Declares a dynamic-to-static route conversion: after every topic on the cluster link has been migrated, convert the dynamic route to a static route bound to route.targetStreamingDomain, carrying consumer-group offsets across. The cluster link is the scope, with no topic selection: every mirror topic on the link must be promoted and routed to the target, and every source consumer group must have committed only on link topics, or the run is refused. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion or reversibleStaticMigration is required.",
+		static:                                   "Declares a static (all-at-once) migration: every selected topic cuts over together across a static route. The live route must be static. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion or reversibleStaticMigration is required.",
+		dynamic:                                  "Declares a dynamic (topic-based) migration: topics cut over incrementally across a dynamic route, promoting mirror topics at zero lag. The live route must be dynamic. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion or reversibleStaticMigration is required.",
+		rev:                                      "Declares a reversible static migration: topics and their clients move across a static route by reversing each mirror on a bidirectional cluster link instead of promoting it, so every topic stays mirrored back and the move can be undone. The live route must be static, and the cluster link must be bidirectional with consumer offset sync on and the single * LOCAL_MIRROR group filter on both copies. Not yet executable: kcp migration cutover execute --dry-run prints the plan. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion or reversibleStaticMigration is required.",
+		rev.Properties["writableOn"]:             "The name of the route.streamingDomains entry whose cluster the selected topics must be writable on, and the route bound to, when the run ends. Set it to the other entry's name to flip back; nothing else changes.",
+		revRoute:                                 "Names the static route on the live Gateway CR to move, and which cluster each of its two streaming domains reaches.",
+		revRoute.Properties["name"]:              "The spec.routes[].name of the static route to fence and switch. Must exist in the initial CR, and carry no fence other than kcp's own.",
+		revDomains:                               "Exactly two entries, in any order: each pins a streaming domain to the cluster it reaches. One entry's clusterId must be spec.source.clusterId and the other's spec.target.clusterId. kcp cannot verify the pairing against the Gateway CR, so it must be right; it never changes on a rollback.",
+		revDomains.Items.Properties["name"]:      "Name of a streaming domain declared in the initial CR's spec.streamingDomains. The route must carry pre-staged auth for it.",
+		revDomains.Items.Properties["clusterId"]: "The cluster this domain reaches: spec.source.clusterId or spec.target.clusterId.",
+		rev.Properties["topicGroup"]:             "The topic selection that moves on this route. Exactly one entry today. It must cover every mirror topic on the cluster link, on either cluster, or the run is refused.",
+		conv:                                     "Declares a dynamic-to-static route conversion: after every topic on the cluster link has been migrated, convert the dynamic route to a static route bound to route.targetStreamingDomain, carrying consumer-group offsets across. The cluster link is the scope, with no topic selection: every mirror topic on the link must be promoted and routed to the target, and every source consumer group must have committed only on link topics, or the run is refused. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion or reversibleStaticMigration is required.",
 	}
 	for _, sec := range []*jsonschema.Schema{static, dynamic, conv} {
 		route := sec.Properties["route"]
