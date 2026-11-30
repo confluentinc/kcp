@@ -135,7 +135,7 @@ func checkSelectionCoversLink(selected []string, link map[string]struct{}) Preco
 // mirror side, only reversible topics fit where the clients are. Unfenced on
 // the writable side, only reversed topics fit, and they are unchanged. Outside a
 // flip the clients are always on the writable copy, so a misfit there most
-// likely means the two domain names are swapped.
+// likely means the route.streamingDomains entries' clusterIds are swapped.
 func placeTopics(in ReversibleInput, s Sides, f ReversibleFacts, topics []string) ([]TopicVerdict, PreconditionResult) {
 	wRows, mRows := f.Link(s.Writable).Rows, f.Link(s.Mirror).Rows
 	onW, onM := toSet(f.Topics(s.Writable)), toSet(f.Topics(s.Mirror))
@@ -175,6 +175,6 @@ func placeTopics(in ReversibleInput, s Sides, f ReversibleFacts, topics []string
 		return verdicts, pass(rsClientsCheckName)
 	}
 	return verdicts, fail(rsClientsCheckName, fmt.Sprintf(
-		"topic(s) %s are not writable on %s, where the unfenced route sends clients. Outside a flip the clients are always on the writable copy, so route.sourceStreamingDomain and route.targetStreamingDomain may be swapped — check that each names the cluster in spec.source and spec.target",
+		"topic(s) %s are not writable on %s, where the unfenced route sends clients. Outside a flip the clients are always on the writable copy, so the route.streamingDomains entries may be swapped — check that each entry's clusterId is the cluster that domain reaches",
 		joinCapped(misplaced, 20), boundLabel))
 }

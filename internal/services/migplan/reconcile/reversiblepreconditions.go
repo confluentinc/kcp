@@ -61,7 +61,7 @@ func checkReversibleRoute(in ReversibleInput, f ReversibleFacts) []PreconditionR
 	case bound == "":
 		res = append(res, fail(rsBoundDomainCheckName, fmt.Sprintf("route %q has no streamingDomain binding", rc.Name)))
 	case bound != in.SourceDomain && bound != in.TargetDomain:
-		res = append(res, fail(rsBoundDomainCheckName, fmt.Sprintf("route %q is bound to %q, which is neither route.sourceStreamingDomain (%q) nor route.targetStreamingDomain (%q)",
+		res = append(res, fail(rsBoundDomainCheckName, fmt.Sprintf("route %q is bound to %q, which is neither route.streamingDomains entry (%q or %q)",
 			rc.Name, bound, in.SourceDomain, in.TargetDomain)))
 	default:
 		res = append(res, pass(rsBoundDomainCheckName))

@@ -154,6 +154,17 @@ func TestReconcileReversibleStatic_LinkRefusalHasNoTopics(t *testing.T) {
 	}
 }
 
+func TestReconcileReversibleStatic_WritableOnNamesNoEntry(t *testing.T) {
+	p := ReconcileReversibleStatic(reversibleInput("x"), withGroups(neverReversedFacts(), nil))
+	r, ok := findCheck(p.Report.Preconditions, "writable side resolves")
+	if !ok || r.OK {
+		t.Fatalf("want a failed writable side check, got %+v", p.Report.Preconditions)
+	}
+	if want := `writableOn "x" names neither route.streamingDomains entry ("cp" or "cc")`; r.Detail != want {
+		t.Errorf("detail = %q, want %q", r.Detail, want)
+	}
+}
+
 func TestReconcileReversibleStatic_RefusalHasNoArtifactsOrReversal(t *testing.T) {
 	f := withGroups(neverReversedFacts(), map[string][]string{"g1": {"a"}})
 	f.Groups.EnteredStates["g1"] = "Stable"

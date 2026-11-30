@@ -23,7 +23,7 @@ func reconcileReversible(in ReversibleInput, f ReversibleFacts) *Plan {
 	sides, resolved := ResolveSides(in, f.Gateway)
 	if !resolved && !report.Refused() {
 		report.Preconditions = append(report.Preconditions, fail("writable side resolves", fmt.Sprintf(
-			"writableOn %q is neither route.sourceStreamingDomain (%q) nor route.targetStreamingDomain (%q)", in.WritableOn, in.SourceDomain, in.TargetDomain)))
+			"writableOn %q names neither route.streamingDomains entry (%q or %q)", in.WritableOn, in.SourceDomain, in.TargetDomain)))
 	}
 	if report.Refused() {
 		return refused()

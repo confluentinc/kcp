@@ -87,8 +87,10 @@ func TestReversibleRouteChecks_RouteDynamic(t *testing.T) {
 }
 
 func TestReversibleRouteChecks_BoundToThirdDomain(t *testing.T) {
-	requireFailed(t, routeChecks(t, reversibleGateway("gcp", false), nil),
-		"route is bound to one of the two declared domains", `"gcp"`, `"cp"`, `"cc"`)
+	r := requireFailed(t, routeChecks(t, reversibleGateway("gcp", false), nil), "route is bound to one of the two declared domains")
+	if want := `route "migration-route" is bound to "gcp", which is neither route.streamingDomains entry ("cp" or "cc")`; r.Detail != want {
+		t.Errorf("detail = %q, want %q", r.Detail, want)
+	}
 }
 
 func TestReversibleRouteChecks_ForeignFence(t *testing.T) {

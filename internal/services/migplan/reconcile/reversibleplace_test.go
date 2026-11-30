@@ -182,6 +182,9 @@ func TestPlaceTopics_SwappedDomainsCaught(t *testing.T) {
 	if check.OK || !strings.Contains(check.Detail, "swapped") {
 		t.Errorf("swapped domains must fail the clients check: %+v", check)
 	}
+	if !strings.Contains(check.Detail, "route.streamingDomains entries") || strings.Contains(check.Detail, "sourceStreamingDomain") {
+		t.Errorf("swap hint must name the route.streamingDomains entries: %q", check.Detail)
+	}
 }
 
 // topicPatterns ['.*'] on a Confluent source also selects its internal topics,
