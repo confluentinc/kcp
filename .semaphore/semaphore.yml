@@ -65,6 +65,26 @@ blocks:
                 cache store go-mod-cache "${GOPATH}/pkg/mod";
               fi
 
+  # The osk-scan and connect-scan JVMs load a Jolokia agent. Downloading it from
+  # Maven Central in every job got rate-limited (HTTP 429) and failed those jobs,
+  # so serve it from the cache instead.
+  - name: 'resolve jolokia agent'
+    dependencies: []
+    task:
+      jobs:
+        - name: 'jolokia agent'
+          commands:
+            - cache restore jolokia-agent
+            - bash integration-tests/scripts/fetch-jolokia-agent.sh
+      epilogue:
+        on_pass:
+          commands:
+            - >-
+              if [ "$SEMAPHORE_GIT_WORKING_BRANCH" = "main" ]; then
+                cache delete jolokia-agent;
+                cache store jolokia-agent integration-tests/.cache/jolokia;
+              fi
+
   - name: 'test'
     dependencies: ['resolve frontend dependencies', 'resolve go dependencies']
     task:
@@ -107,7 +127,7 @@ blocks:
             - make test-tf-validation GOTEST_FLAGS="-p 1 -parallel 4 -count=1"
 
   - name: 'integration: osk scan'
-    dependencies: ['resolve frontend dependencies', 'resolve go dependencies']
+    dependencies: ['resolve frontend dependencies', 'resolve go dependencies', 'resolve jolokia agent']
     task:
       prologue:
         commands:
@@ -119,6 +139,7 @@ blocks:
             - cache restore frontend-dependencies
             - cache restore go-mod-cache
             - cache restore go-build-cache
+            - cache restore jolokia-agent
             - cd cmd/ui/frontend && yarn install && yarn build && cd -
             - make test-osk-scan
 
@@ -135,7 +156,7 @@ blocks:
             - make test-msk-emulator
 
   - name: 'integration: kafka connect scan'
-    dependencies: ['resolve frontend dependencies', 'resolve go dependencies']
+    dependencies: ['resolve frontend dependencies', 'resolve go dependencies', 'resolve jolokia agent']
     task:
       agent:
         machine:
@@ -154,6 +175,7 @@ blocks:
             - cache restore frontend-dependencies
             - cache restore go-mod-cache
             - cache restore go-build-cache
+            - cache restore jolokia-agent
             - cd cmd/ui/frontend && yarn install && yarn build && cd -
             - make test-kafka-connect
 

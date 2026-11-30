@@ -14,6 +14,8 @@ services:
     volumes:
       - ./kafka_server_jaas.conf:/etc/kafka/kafka_server_jaas.conf
       - ./certs:/etc/kafka/secrets
+      # Fetched on the host by setup.sh (integration-tests/scripts/fetch-jolokia-agent.sh).
+      - ../.cache/jolokia/jolokia-agent.jar:/opt/jolokia/jolokia-agent.jar:ro
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: 'broker,controller'
@@ -61,12 +63,9 @@ services:
       KAFKA_SUPER_USERS: 'User:ANONYMOUS;User:admin;User:kafkauser;User:plainuser;User:CN=kafka-client,OU=Test,O=Test,L=San Francisco,ST=CA,C=US'
     command: >
       bash -c "
-        echo 'Downloading Jolokia agent...'
-        curl -sSL https://repo1.maven.org/maven2/org/jolokia/jolokia-jvm/1.7.2/jolokia-jvm-1.7.2.jar -o /tmp/jolokia-agent.jar
-
         kafka-storage format -t UnIfIeDtEsTcLuStErId01 -c /etc/kafka/kafka.properties --ignore-formatted 2>/dev/null || true
 
-        KAFKA_OPTS=\"-Djava.security.auth.login.config=/etc/kafka/kafka_server_jaas.conf -javaagent:/tmp/jolokia-agent.jar=port=8778,host=0.0.0.0\" /etc/confluent/docker/run &
+        KAFKA_OPTS=\"-Djava.security.auth.login.config=/etc/kafka/kafka_server_jaas.conf -javaagent:/opt/jolokia/jolokia-agent.jar=port=8778,host=0.0.0.0\" /etc/confluent/docker/run &
         KAFKA_PID=$$!
 
         echo 'Waiting for Kafka to start...'
@@ -206,6 +205,8 @@ services:
     ports:
       - "9096:9096"
       - "8779:8779"
+    volumes:
+      - ../.cache/jolokia/jolokia-agent.jar:/opt/jolokia/jolokia-agent.jar:ro
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: 'broker,controller'
@@ -224,11 +225,9 @@ services:
       KAFKA_SUPER_USERS: 'User:ANONYMOUS'
     command: >
       bash -c "
-        curl -sSL https://repo1.maven.org/maven2/org/jolokia/jolokia-jvm/1.7.2/jolokia-jvm-1.7.2.jar -o /tmp/jolokia-agent.jar
-
         kafka-storage format -t JmxAuThTeStClUsTerId01 -c /etc/kafka/kafka.properties --ignore-formatted 2>/dev/null || true
 
-        KAFKA_OPTS=\"-javaagent:/tmp/jolokia-agent.jar=port=8779,host=0.0.0.0,user=monitorUser,password=monitorPass\" /etc/confluent/docker/run &
+        KAFKA_OPTS=\"-javaagent:/opt/jolokia/jolokia-agent.jar=port=8779,host=0.0.0.0,user=monitorUser,password=monitorPass\" /etc/confluent/docker/run &
         KAFKA_PID=$$!
 
         echo 'Waiting for Kafka JMX-auth to start...'
@@ -278,6 +277,7 @@ services:
       - "8780:8780"
     volumes:
       - ./certs:/etc/kafka/secrets
+      - ../.cache/jolokia/jolokia-agent.jar:/opt/jolokia/jolokia-agent.jar:ro
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: 'broker,controller'
@@ -296,11 +296,9 @@ services:
       KAFKA_SUPER_USERS: 'User:ANONYMOUS'
     command: >
       bash -c "
-        curl -sSL https://repo1.maven.org/maven2/org/jolokia/jolokia-jvm/1.7.2/jolokia-jvm-1.7.2.jar -o /tmp/jolokia-agent.jar
-
         kafka-storage format -t JmxTlSTeStClUsTerId001 -c /etc/kafka/kafka.properties --ignore-formatted 2>/dev/null || true
 
-        KAFKA_OPTS=\"-javaagent:/tmp/jolokia-agent.jar=port=8780,host=0.0.0.0,user=monitorUser,password=monitorPass,protocol=https,keystore=/etc/kafka/secrets/kafka.server.keystore.jks,keystorePassword=keystorepass\" /etc/confluent/docker/run &
+        KAFKA_OPTS=\"-javaagent:/opt/jolokia/jolokia-agent.jar=port=8780,host=0.0.0.0,user=monitorUser,password=monitorPass,protocol=https,keystore=/etc/kafka/secrets/kafka.server.keystore.jks,keystorePassword=keystorepass\" /etc/confluent/docker/run &
         KAFKA_PID=$$!
 
         echo 'Waiting for Kafka JMX-TLS to start...'
