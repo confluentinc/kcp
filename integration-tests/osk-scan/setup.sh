@@ -9,6 +9,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Generate TLS certificates
 bash "$SCRIPT_DIR/generate-certs.sh"
 
+bash "$SCRIPT_DIR/../scripts/fetch-jolokia-agent.sh"
+
 # Start the broker
 echo "Starting OSK scan broker..."
 docker compose -f "$SCRIPT_DIR/docker-compose.yml" up -d
@@ -31,6 +33,7 @@ done
 
 if [ $WAIT_TIME -ge $MAX_WAIT ]; then
     echo "Timeout waiting for Kafka"
+    docker logs --tail 150 "$CONTAINER_NAME" 2>&1 || true
     exit 1
 fi
 
@@ -63,6 +66,7 @@ for BROKER_CONTAINER in kcp-test-osk-kafka-sasl-sha512-only kcp-test-osk-kafka-j
     done
     if [ $WAIT_TIME -ge $MAX_WAIT ]; then
         echo "Timeout waiting for $BROKER_CONTAINER"
+        docker logs --tail 150 "$BROKER_CONTAINER" 2>&1 || true
         exit 1
     fi
     echo "Creating test topics on $BROKER_CONTAINER..."
