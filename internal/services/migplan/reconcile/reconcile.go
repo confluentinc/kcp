@@ -31,6 +31,10 @@ func reconcileDynamic(in ReconcileInput, gw *GatewayConfig, sourceTopics, target
 		report.Preconditions = append(report.Preconditions, fail("selector patterns compile", err.Error()))
 		return &Plan{Report: report, Mode: ModeDynamic}
 	}
+	if pc, ok := checkSelectionNotEmpty(batch); !ok {
+		report.Preconditions = append(report.Preconditions, pc)
+		return &Plan{Report: report, Mode: ModeDynamic}
+	}
 
 	srcSet := toSet(sourceTopics)
 	tgtSet := toSet(targetTopics)
@@ -178,6 +182,10 @@ func reconcileStatic(in ReconcileInput, gw *GatewayConfig, sourceTopics, targetT
 	batch, err := Explode(in.Topics, in.TopicPatterns, sourceTopics)
 	if err != nil {
 		report.Preconditions = append(report.Preconditions, fail("selector patterns compile", err.Error()))
+		return &Plan{Report: report, Mode: ModeStatic}
+	}
+	if pc, ok := checkSelectionNotEmpty(batch); !ok {
+		report.Preconditions = append(report.Preconditions, pc)
 		return &Plan{Report: report, Mode: ModeStatic}
 	}
 

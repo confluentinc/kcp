@@ -188,6 +188,34 @@ func TestReconcileReversibleStatic_PatternThatDoesNotCompileRefuses(t *testing.T
 	}
 }
 
+// An empty selection would move the route with nothing reversed. Checked on
+// every placement of the route, fenced or not, so a typo never moves clients.
+func TestReconcileReversibleStatic_EmptySelectionRefuses(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		bound  string
+		fenced bool
+	}{
+		{"unfenced on the mirror side", "cp", false},
+		{"fenced on the mirror side", "cp", true},
+		{"unfenced on the writable side", "cc", false},
+		{"fenced on the writable side", "cc", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := withGroups(placedFacts(reversibleGateway(tc.bound, tc.fenced), nil, nil, "x"), nil)
+			in := reversibleInput("cc")
+			in.Topics, in.TopicPatterns = nil, []string{"nomatch.*"}
+			p := ReconcileReversibleStatic(in, f)
+			if !p.Report.Refused() || p.NothingToDo || p.Artifacts != nil || p.Reversal != nil {
+				t.Fatalf("want a refusal, got %+v", p)
+			}
+			if !hasFailedCheck(p.Report.Preconditions, SelectionNotEmptyCheckName) {
+				t.Errorf("preconditions = %+v", p.Report.Preconditions)
+			}
+		})
+	}
+}
+
 func TestReconcileReversibleStatic_PodsCannotTellWhileFencedRefuses(t *testing.T) {
 	f := withGroups(neverReversedFacts(), nil)
 	f.Gateway = reversibleGateway("cp", true)

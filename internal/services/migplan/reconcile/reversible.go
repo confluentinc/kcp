@@ -34,6 +34,10 @@ func reconcileReversible(in ReversibleInput, f ReversibleFacts) *Plan {
 		report.Preconditions = append(report.Preconditions, fail("selector patterns compile", err.Error()))
 		return refused()
 	}
+	if pc, ok := checkSelectionNotEmpty(topics); !ok {
+		report.Preconditions = append(report.Preconditions, pc)
+		return refused()
+	}
 
 	link := linkTopicSet(f)
 	verdicts, clients := placeTopics(in, sides, f, topics)

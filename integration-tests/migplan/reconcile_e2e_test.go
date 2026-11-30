@@ -166,6 +166,37 @@ func TestEngineFailFastLive(t *testing.T) {
 	}
 }
 
+// TestEmptySelectionRefusesLive: a pattern that matches no live source topic
+// refuses the run on both route shapes, rather than reporting nothing to do.
+func TestEmptySelectionRefusesLive(t *testing.T) {
+	for _, tc := range []struct {
+		name, fixture string
+		typ           reconcile.MigrationType
+	}{
+		{"dynamic", "testdata/gateway.yaml", reconcile.TypeDynamic},
+		{"static", "testdata/gateway-static-redundant-auth.yaml", reconcile.TypeStatic},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eng := newLiveEngineFor(t, tc.fixture, "migration-route", fakeSecretChecker{})
+			plan, err := eng.Run(context.Background(), reconcile.ReconcileInput{
+				Type:          tc.typ,
+				TopicPatterns: []string{`nomatch\..*`},
+				Route:         "migration-route",
+				TargetDomain:  "cc",
+			})
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if !plan.Report.Refused() || plan.NothingToDo || plan.Artifacts != nil {
+				t.Fatalf("want a refusal, got %+v", plan)
+			}
+			if !hasFailedPrecondition(plan.Report, reconcile.SelectionNotEmptyCheckName) {
+				t.Errorf("preconditions = %+v", plan.Report.Preconditions)
+			}
+		})
+	}
+}
+
 // TestReconcileClusterIdentityMismatchLive points the "source" lister at the DEST
 // cluster, so the source cluster id (read live) won't match the link's
 // source_cluster_id. The engine must refuse on the cluster-identity precondition

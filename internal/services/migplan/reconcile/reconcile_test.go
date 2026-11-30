@@ -437,6 +437,23 @@ func TestReconcileWiresExplodeError(t *testing.T) {
 	}
 }
 
+// A pattern that matches no source topic is most likely a typo, so the run is
+// refused rather than reported as nothing to do.
+func TestReconcileRefusesEmptySelection(t *testing.T) {
+	for mode, gw := range map[string]func() *GatewayConfig{"dynamic": dynGateway, "static": staticGateway} {
+		t.Run(mode, func(t *testing.T) {
+			in := ReconcileInput{Type: typeForMode(mode), TopicPatterns: []string{"nomatch-.*"}, Route: "migration-route", TargetDomain: "cc"}
+			p := Reconcile(in, gw(), []string{"t1"}, []string{"t1"}, map[string]MirrorState{}, LinkFacts{}, ClusterIDs{}, nil, "")
+			if !p.Report.Refused() || p.NothingToDo || p.Artifacts != nil {
+				t.Fatalf("want a refusal, got %+v", p)
+			}
+			if !hasFailedCheck(p.Report.Preconditions, SelectionNotEmptyCheckName) {
+				t.Errorf("preconditions = %+v", p.Report.Preconditions)
+			}
+		})
+	}
+}
+
 // TestReconcileEmitsShadowWarning: when a migratable topic also appears in one of
 // the operator's existing EXACT-name routing conditions, the prepend shadows it,
 // and the run must WARN (never remove the operator's entry). The topic still
@@ -827,7 +844,6 @@ func TestReconcileNothingToDo(t *testing.T) {
 	cases := []tc{
 		{name: "every topic already migrated", selected: []string{"t1", "t2"}, source: []string{"t1", "t2"},
 			mirrors: map[string]MirrorState{"t1": MirrorStopped, "t2": MirrorStopped}, switched: true, want: true},
-		{name: "selector matches no source topic", pattern: "nomatch-.*", source: []string{"t1"}, want: true},
 		{name: "fresh batch", selected: []string{"t1", "t2"}, source: []string{"t1", "t2"},
 			mirrors: map[string]MirrorState{"t1": MirrorActive, "t2": MirrorActive}},
 		{name: "mixed resume batch", selected: []string{"t1", "t2", "t3"}, source: []string{"t1", "t2", "t3"},

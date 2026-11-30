@@ -73,6 +73,27 @@ func TestReversiblePlanTowardSourceLive(t *testing.T) {
 	assert.Equal(t, []string{"rev.a", "rev.b"}, rev.Reverse)
 }
 
+// A pattern matching no source topic refuses, on the never-reversed link with
+// the route on cp and after a flip with the route on cc; an empty selection
+// never plans a route move.
+func TestReversibleRefusesEmptySelectionLive(t *testing.T) {
+	noMatch := func(writable string) func(*manifest.GatewayMigration) {
+		return func(g *manifest.GatewayMigration) {
+			g.Spec.ReversibleStaticMigration.WritableOn = writable
+			g.Spec.ReversibleStaticMigration.TopicGroup = []manifest.TopicGroupEntry{{TopicPatterns: &[]string{`nomatch\..*`}}}
+		}
+	}
+	t.Run("route on cp", func(t *testing.T) {
+		res, _ := reconcileWith(t, loadManifest(t, noMatch("cc")), "testdata/gateway-bound-cp.yaml")
+		requireRefusedWith(t, res, "topicGroup selects no topic")
+	})
+	t.Run("route on cc after a flip", func(t *testing.T) {
+		reverseAndSettle(t, false, "rev.a", "rev.b")
+		res, _ := reconcileWith(t, loadManifest(t, noMatch("cp")), "testdata/gateway-bound-cc.yaml")
+		requireRefusedWith(t, res, "topicGroup selects no topic")
+	})
+}
+
 func TestReversibleRefusesSwappedDomainsLive(t *testing.T) {
 	g := loadManifest(t, func(g *manifest.GatewayMigration) {
 		r := &g.Spec.ReversibleStaticMigration.Route

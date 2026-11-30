@@ -43,6 +43,7 @@ the tests run in any order.
 | `TestReversiblePlanTowardTargetLive` | a never-reversed link, route on `cp`: reverse both on the target copy; the real filter value passes |
 | `TestReversibleBackOutLive` | `rev.a` reversed, fenced route on `cp`, `writableOn: cp`: reverse `rev.a` back on the source copy, switch `rev.b` |
 | `TestReversiblePlanTowardSourceLive` | both reversed, route on `cc`, `writableOn: cp`: reverse both on the source copy |
+| `TestReversibleRefusesEmptySelectionLive` | a pattern matching no source topic, before and after a flip: refused |
 | `TestReversibleRefusesSwappedDomainsLive` | swapped domain names fail the clients-on-the-writable-copy check |
 | `TestReversibleRefusesHalfCreatedLinkLive` | `rev-half` was never created on the source cluster |
 | `TestReversibleRefusesOffsetSyncOffLive` | offset sync off on the source copy |
