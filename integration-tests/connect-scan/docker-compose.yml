@@ -40,6 +40,9 @@ services:
     ports:
       - "18083:8083"
       - "18781:8781"
+    volumes:
+      # Fetched on the host by setup.sh (integration-tests/scripts/fetch-jolokia-agent.sh).
+      - ../.cache/jolokia/jolokia-agent.jar:/opt/jolokia/jolokia-agent.jar:ro
     environment:
       CONNECT_BOOTSTRAP_SERVERS: 'connect-kafka:29092'
       CONNECT_REST_ADVERTISED_HOST_NAME: 'localhost'
@@ -64,24 +67,8 @@ services:
         echo "Waiting for Kafka to be ready..."
         cub kafka-ready -b connect-kafka:29092 1 120
 
-        echo "Downloading Jolokia agent..."
-        # Bounded + retried: the old unbounded `curl -sSL` had no timeout, so a slow
-        # or unreachable Maven Central would hang this worker's startup indefinitely
-        # (Connect never started, and the readiness wait then stalled). Fail each
-        # attempt fast and retry a few times instead.
-        for attempt in 1 2 3 4 5; do
-          if curl -fsSL --connect-timeout 5 --max-time 60 \
-               https://repo1.maven.org/maven2/org/jolokia/jolokia-jvm/1.7.2/jolokia-jvm-1.7.2.jar \
-               -o /tmp/jolokia-agent.jar && [ -s /tmp/jolokia-agent.jar ]; then
-            break
-          fi
-          echo "Jolokia download attempt $$attempt failed; retrying..."
-          rm -f /tmp/jolokia-agent.jar
-          sleep 3
-        done
-
         echo "Starting Kafka Connect with Jolokia..."
-        export KAFKA_OPTS="-javaagent:/tmp/jolokia-agent.jar=port=8781,host=0.0.0.0"
+        export KAFKA_OPTS="-javaagent:/opt/jolokia/jolokia-agent.jar=port=8781,host=0.0.0.0"
         /etc/confluent/docker/run &
         CONNECT_PID=$$!
 
