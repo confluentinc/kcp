@@ -308,7 +308,7 @@ func targetGM(t *testing.T, credsBody string) *manifest.GatewayMigration {
 }
 
 // A Confluent Cloud destination over sasl_plain with neither ca_cert nor an
-// explicit tls signal still dials SASL_SSL: targetConn forces UseTLS.
+// explicit tls signal still dials SASL_SSL.
 func TestTargetConn_SASLPlainWithoutCACertForcesTLS(t *testing.T) {
 	conn, err := targetConn(targetGM(t, "sasl_plain:\n  username: CC_KEY\n  password: CC_SECRET\n"))
 	require.NoError(t, err)
@@ -328,6 +328,25 @@ func TestTargetConn_SASLPlainWithCACertIsLeftAlone(t *testing.T) {
 	require.NotNil(t, conn.AuthMethod.SASLPlain)
 	assert.Equal(t, ca, conn.AuthMethod.SASLPlain.CACert)
 	assert.False(t, conn.AuthMethod.SASLPlain.UseTLS, "a ca_cert destination must not have UseTLS forced on")
+}
+
+// The same API-key file dials the same transport as a Confluent Cloud source
+// and as the destination.
+func TestSourceConn_ConfluentCloudSourceDialsTLSLikeTheTarget(t *testing.T) {
+	g := targetGM(t, "sasl_plain:\n  username: CC_KEY\n  password: CC_SECRET\n")
+	g.Spec.Source = manifest.GatewaySource{
+		Type:             manifest.SourceConfluentCloud,
+		BootstrapServers: []string{"pkc-2.example:9092"},
+		Credentials:      g.Spec.Target.Kafka.ClusterCredentials,
+	}
+
+	src, err := sourceConn(g)
+	require.NoError(t, err)
+	tgt, err := targetConn(g)
+	require.NoError(t, err)
+	require.NotNil(t, src.AuthMethod.SASLPlain)
+	assert.True(t, src.AuthMethod.SASLPlain.UseTLS)
+	assert.Equal(t, tgt.AuthMethod, src.AuthMethod)
 }
 
 func TestBuildReconcileInput_IsTheInternalBuilder(t *testing.T) {
@@ -467,4 +486,121 @@ func TestWireGatewayAndSecrets_UsesTheInjectedServiceAndBuildsNone(t *testing.T)
 	_, _, err = wireGatewayAndSecrets(g, reconcileOptions{}, "migration-route")
 	require.Error(t, err, "with no injected service migplan builds its own")
 	assert.Contains(t, err.Error(), "spec.gateway.kubeconfig")
+}
+
+func reversibleGM(t *testing.T) *manifest.GatewayMigration {
+	t.Helper()
+	dir := t.TempDir()
+	write := func(name, body string) manifest.CredentialsRef {
+		p := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(p, []byte(body), 0o600))
+		return manifest.CredentialsRef{Path: p}
+	}
+	g := &manifest.GatewayMigration{}
+	g.Spec.Source = manifest.GatewaySource{Type: manifest.SourceConfluentPlatform, ClusterID: "src-id", RestEndpoint: "http://src-rest:8090",
+		BootstrapServers: []string{"src:9092"}, Credentials: write("src.yaml", "unauthenticated_plaintext:\n  use: true\n")}
+	g.Spec.Target = manifest.GatewayTarget{Type: manifest.TargetConfluentPlatform, ClusterID: "tgt-id",
+		Kafka: &manifest.TargetKafka{RestEndpoint: "http://tgt-rest:8090", BootstrapServers: []string{"tgt:9092"}}}
+	g.Spec.ClusterLink = manifest.GatewayClusterLink{Name: "rev-link",
+		LinkCredentials:       write("link.yaml", "api_key: TGT_KEY\napi_secret: TGT_SECRET\n"),
+		SourceLinkCredentials: write("source-link.yaml", "api_key: SRC_KEY\napi_secret: SRC_SECRET\n")}
+	g.Spec.ReversibleStaticMigration = &manifest.ReversibleStaticMigration{
+		Route:      manifest.ReversibleRouteRef{Name: "migration-route", StreamingDomains: []manifest.ReversibleStreamingDomain{{Name: "cp", ClusterID: "src-id"}, {Name: "cc", ClusterID: "tgt-id"}}},
+		WritableOn: "cc",
+		TopicGroup: []manifest.TopicGroupEntry{{Topics: strs("a", "b"), TopicPatterns: strs(`rev\..*`)}},
+	}
+	return g
+}
+
+func TestBuildReversibleInput_FromManifest(t *testing.T) {
+	in, err := buildReversibleInput(reversibleGM(t))
+	require.NoError(t, err)
+	assert.Equal(t, reconcile.ReversibleInput{
+		Topics:          []string{"a", "b"},
+		TopicPatterns:   []string{`rev\..*`},
+		Route:           "migration-route",
+		LinkName:        "rev-link",
+		SourceDomain:    "cp",
+		TargetDomain:    "cc",
+		WritableOn:      "cc",
+		SourceClusterID: "src-id",
+		TargetClusterID: "tgt-id",
+	}, in)
+}
+
+func TestBuildReversibleInput_EntryOrderIsIrrelevant(t *testing.T) {
+	g := reversibleGM(t)
+	r := &g.Spec.ReversibleStaticMigration.Route
+	r.StreamingDomains[0], r.StreamingDomains[1] = r.StreamingDomains[1], r.StreamingDomains[0]
+	in, err := buildReversibleInput(g)
+	require.NoError(t, err)
+	assert.Equal(t, "cp", in.SourceDomain)
+	assert.Equal(t, "cc", in.TargetDomain)
+}
+
+func TestBuildReversibleInput_RollbackKeepsDomains(t *testing.T) {
+	g := reversibleGM(t)
+	g.Spec.ReversibleStaticMigration.WritableOn = "cp"
+	in, err := buildReversibleInput(g)
+	require.NoError(t, err)
+	assert.Equal(t, "cp", in.SourceDomain)
+	assert.Equal(t, "cc", in.TargetDomain)
+	assert.Equal(t, "cp", in.WritableOn)
+}
+
+func TestBuildReversibleInput_NeedsOneTopicGroup(t *testing.T) {
+	g := reversibleGM(t)
+	g.Spec.ReversibleStaticMigration.TopicGroup = nil
+	_, err := buildReversibleInput(g)
+	require.ErrorContains(t, err, "spec.reversibleStaticMigration.topicGroup")
+}
+
+func TestBuildReconcileInput_ReversibleIsAnInternalError(t *testing.T) {
+	_, err := buildReconcileInput(reversibleGM(t))
+	require.ErrorContains(t, err, "internal error: reversibleStaticMigration is reconciled through its own input")
+}
+
+func TestBuildReversibleLinkCopies_WiresBothRESTLegs(t *testing.T) {
+	src, tgt, err := buildReversibleLinkCopies(reversibleGM(t))
+	require.NoError(t, err)
+	s, ok := src.(*ClusterLinkCopy)
+	require.True(t, ok)
+	d, ok := tgt.(*ClusterLinkCopy)
+	require.True(t, ok)
+	assert.Equal(t, "http://src-rest:8090", s.cfg.RestEndpoint)
+	assert.Equal(t, "src-id", s.cfg.ClusterID)
+	assert.Equal(t, "rev-link", s.cfg.LinkName)
+	assert.Equal(t, "http://tgt-rest:8090", d.cfg.RestEndpoint)
+	assert.Equal(t, "tgt-id", d.cfg.ClusterID)
+	assert.Equal(t, "rev-link", d.cfg.LinkName)
+	assert.NotSame(t, s.svc, d.svc, "each copy has its own REST service and HTTP client")
+}
+
+func TestBuildReversibleLinkCopies_SourceCredentialsErrorNamesTheLeg(t *testing.T) {
+	g := reversibleGM(t)
+	g.Spec.ClusterLink.SourceLinkCredentials = manifest.CredentialsRef{Path: filepath.Join(t.TempDir(), "missing.yaml")}
+	_, _, err := buildReversibleLinkCopies(g)
+	require.ErrorContains(t, err, "source REST credentials")
+}
+
+// The reversible type takes its own path: only it resolves the source REST leg.
+func TestReconcile_ReversibleTakesItsOwnPath(t *testing.T) {
+	g := reversibleGM(t)
+	g.Spec.ClusterLink.SourceLinkCredentials = manifest.CredentialsRef{Path: filepath.Join(t.TempDir(), "missing.yaml")}
+	_, err := Reconcile(context.Background(), g, WithOutput(io.Discard),
+		WithGatewaySource(&fakeGateway{}), WithSecretExistenceChecker(&fakeSecretChecker{}))
+	require.ErrorContains(t, err, "source REST credentials")
+}
+
+func TestReconcile_UnknownTypeErrors(t *testing.T) {
+	_, err := Reconcile(context.Background(), &manifest.GatewayMigration{}, WithOutput(io.Discard))
+	require.ErrorContains(t, err, "exactly one of")
+}
+
+func TestNewResult_CarriesReversal(t *testing.T) {
+	rev := &reconcile.Reversal{ReverseOn: reconcile.SideTarget, Reverse: []string{"a"}}
+	r := newResult(&reconcile.Plan{Mode: reconcile.ModeReversibleStatic, Reversal: rev, Artifacts: &reconcile.Artifacts{MigrateTopics: []string{"a"}}})
+	assert.Same(t, rev, r.Reversal)
+	assert.Equal(t, reconcile.ModeReversibleStatic, r.Mode)
+	assert.Nil(t, newResult(&reconcile.Plan{Mode: reconcile.ModeStatic}).Reversal)
 }
