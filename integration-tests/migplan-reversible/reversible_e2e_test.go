@@ -3,6 +3,7 @@
 package migplan_reversible_e2e
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -33,6 +34,12 @@ func writableOn(domain string) func(*manifest.GatewayMigration) {
 	return func(g *manifest.GatewayMigration) { g.Spec.ReversibleStaticMigration.WritableOn = domain }
 }
 
+func selecting(topics ...string) func(*manifest.GatewayMigration) {
+	return func(g *manifest.GatewayMigration) {
+		g.Spec.ReversibleStaticMigration.TopicGroup = []manifest.TopicGroupEntry{{Topics: &topics}}
+	}
+}
+
 // The link as setup.sh leaves it, never reversed, with the route on cp: a flip
 // toward cc reverses both topics on the target copy. The group filter cp-server
 // returns must pass the semantic comparison.
@@ -61,6 +68,111 @@ func TestReversibleBackOutLive(t *testing.T) {
 	assert.Equal(t, []string{"rev.a"}, rev.Reverse)
 	assert.Equal(t, []string{"rev.b"}, rev.SwitchOnly)
 	assert.Contains(t, out, "Back-out: the route stays on cp")
+}
+
+// A flip toward cc that stopped right after reverse-and-start on rev.a, fenced
+// on cp. While rev.a is mid-reversal, a rerun awaits it and reverses only
+// rev.b, and a back-out refuses until it settles; once it settles, rev.a only
+// switches. cp-server holds the rows in transitional states for about 7 s, far
+// longer than a reconcile takes.
+func TestReversibleReversalInFlightLive(t *testing.T) {
+	settle := startReversal(t, false, "rev.a")
+
+	res, _ := reconcileWith(t, loadManifest(t, nil), "testdata/gateway-bound-cp-fenced.yaml")
+	rev := requirePlan(t, res)
+	assert.Equal(t, []string{"rev.a"}, rev.AwaitStopped)
+	assert.Equal(t, []string{"rev.b"}, rev.Reverse)
+	assert.Equal(t, []string{"rev.a"}, res.AwaitStopped)
+	assert.Equal(t, []string{"rev.a", "rev.b"}, res.MigrateTopics)
+	assert.True(t, res.FencedAtStart)
+	assert.False(t, res.RollbackAllowed)
+
+	back, _ := reconcileWith(t, loadManifest(t, writableOn("cp")), "testdata/gateway-bound-cp-fenced.yaml")
+	requireRefusedWith(t, back, "rev.a is mid-reversal toward the target cluster")
+
+	settle()
+	res, _ = reconcileWith(t, loadManifest(t, nil), "testdata/gateway-bound-cp-fenced.yaml")
+	rev = requirePlan(t, res)
+	assert.Equal(t, []string{"rev.a"}, rev.SwitchOnly)
+	assert.Equal(t, []string{"rev.b"}, rev.Reverse)
+	assert.Empty(t, rev.AwaitStopped)
+	assert.False(t, res.RollbackAllowed)
+}
+
+// A topic someone failed over is writable on both clusters, whether the link
+// never reversed it (no row on the source copy) or reversed it first (both
+// rows STOPPED). The link no longer gives a way back, so the run refuses.
+func TestReversibleRefusesTopicWritableOnBothLive(t *testing.T) {
+	t.Run("failed over before any reversal", func(t *testing.T) {
+		mirrorNewTopic(t, "rev.fo1")
+		alterMirrors(t, destREST, destClusterID, "failover", "rev.fo1")
+		waitRows(t, "rev.fo1", "none", "STOPPED")
+		res, _ := reconcileWith(t, loadManifest(t, selecting("rev.a", "rev.b", "rev.fo1")), "testdata/gateway-bound-cp.yaml")
+		requireRefusedWith(t, res, "rev.fo1 is writable on both clusters")
+	})
+	t.Run("failed over after a reversal", func(t *testing.T) {
+		mirrorNewTopic(t, "rev.fo2")
+		reverse(t, destREST, destClusterID, "rev.fo2")
+		waitRows(t, "rev.fo2", "ACTIVE", "STOPPED")
+		alterMirrors(t, sourceREST, sourceClusterID, "failover", "rev.fo2")
+		waitRows(t, "rev.fo2", "STOPPED", "STOPPED")
+		res, _ := reconcileWith(t, loadManifest(t, selecting("rev.a", "rev.b", "rev.fo2")), "testdata/gateway-bound-cp.yaml")
+		requireRefusedWith(t, res, "rev.fo2 is writable on both clusters")
+	})
+}
+
+// An operator paused rev.b's mirror; kcp doesn't act on a PAUSED row.
+func TestReversibleRefusesPausedMirrorLive(t *testing.T) {
+	alterMirrors(t, destREST, destClusterID, "pause", "rev.b")
+	t.Cleanup(func() {
+		alterMirrors(t, destREST, destClusterID, "resume", "rev.b")
+		waitRow(t, destREST, destClusterID, "rev.b", "ACTIVE")
+	})
+	waitRow(t, destREST, destClusterID, "rev.b", "PAUSED")
+	res, _ := reconcileWith(t, loadManifest(t, nil), "testdata/gateway-bound-cp.yaml")
+	requireRefusedWith(t, res, "rev.b has mirror statuses kcp does not act on")
+	assert.Contains(t, strings.Join(res.Reasons, "\n"), "): PAUSED")
+}
+
+// rev.b has a mirror row on the link but isn't selected. The route moves every
+// client, so leaving rev.b out would strand it writable on the side they leave.
+func TestReversibleRefusesUnselectedLinkMirrorLive(t *testing.T) {
+	res, _ := reconcileWith(t, loadManifest(t, selecting("rev.a")), "testdata/gateway-bound-cp.yaml")
+	requireRefusedWith(t, res, "topic(s) rev.b have a mirror row on the cluster link but are not selected")
+}
+
+// The target copy can't resolve the source's bootstrap server, so cp-server
+// reports a link_error on that copy.
+func TestReversibleRefusesBrokenLinkLive(t *testing.T) {
+	t.Cleanup(func() {
+		waitLinkError(t, destREST, destClusterID, func(e string) bool { return e == "NO_ERROR" }, "NO_ERROR")
+		for _, topic := range []string{"rev.a", "rev.b"} {
+			waitRow(t, destREST, destClusterID, topic, "ACTIVE")
+		}
+	})
+	alterLinkConfig(t, destREST, destClusterID, "bootstrap.servers", "nosuchhost.invalid:9092")
+	waitLinkError(t, destREST, destClusterID, func(e string) bool { return e != "" && e != "NO_ERROR" }, "an error")
+	res, _ := reconcileWith(t, loadManifest(t, nil), "testdata/gateway-bound-cp.yaml")
+	requireRefusedWith(t, res, "the target copy of the link reports link_error=")
+}
+
+// spec.source.bootstrapServers reaches dest, so the cluster kcp reads as the
+// source is not the one spec.source.clusterId pins.
+func TestReversibleRefusesWrongSourceClusterLive(t *testing.T) {
+	g := loadManifest(t, func(g *manifest.GatewayMigration) { g.Spec.Source.BootstrapServers = []string{destBroker} })
+	res, _ := reconcileWith(t, g, "testdata/gateway-bound-cp.yaml")
+	requireRefusedWith(t, res, fmt.Sprintf("the source cluster reports %q", destClusterID))
+}
+
+// The route is on cp, unfenced, with writableOn cp: every topic is already
+// writable there, so there is nothing to do.
+func TestReversibleNothingToDoLive(t *testing.T) {
+	res, _ := reconcileWith(t, loadManifest(t, writableOn("cp")), "testdata/gateway-bound-cp.yaml")
+	require.False(t, res.Refused, "refused: %v", res.Reasons)
+	assert.True(t, res.NothingToDo)
+	require.NotNil(t, res.Reversal)
+	assert.Empty(t, res.Reversal.Reverse)
+	assert.Empty(t, res.Reversal.SwitchOnly)
 }
 
 // Both topics already writable on cc with the route there: a flip toward cp

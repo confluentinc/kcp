@@ -89,12 +89,17 @@ func linkURL(rest, clusterID string) string {
 	return fmt.Sprintf("%s/kafka/v3/clusters/%s/links/%s", rest, clusterID, linkName)
 }
 
-// reverse calls reverse-and-start on the cluster hosting the topics' mirrors.
-func reverse(t *testing.T, rest, clusterID string, topics ...string) {
+func topicsURL(rest, clusterID string) string {
+	return fmt.Sprintf("%s/kafka/v3/clusters/%s/topics", rest, clusterID)
+}
+
+// alterMirrors runs a mirror operation (reverse-and-start-mirror, failover,
+// pause, resume) on the copy at rest, failing on any per-topic error.
+func alterMirrors(t *testing.T, rest, clusterID, op string, topics ...string) {
 	t.Helper()
-	code, body := restDo(t, http.MethodPost, linkURL(rest, clusterID)+"/mirrors:reverse-and-start-mirror",
+	code, body := restDo(t, http.MethodPost, linkURL(rest, clusterID)+"/mirrors:"+op,
 		map[string]any{"mirror_topic_names": topics})
-	require.Equal(t, http.StatusOK, code, "reverse-and-start on %s: %s", clusterID, body)
+	require.Equal(t, http.StatusOK, code, "%s on %s: %s", op, clusterID, body)
 	var resp struct {
 		Data []struct {
 			MirrorTopicName string `json:"mirror_topic_name"`
@@ -103,8 +108,14 @@ func reverse(t *testing.T, rest, clusterID string, topics ...string) {
 	}
 	require.NoError(t, json.Unmarshal(body, &resp))
 	for _, d := range resp.Data {
-		require.Empty(t, d.ErrorMessage, "reverse-and-start of %s on %s", d.MirrorTopicName, clusterID)
+		require.Empty(t, d.ErrorMessage, "%s of %s on %s", op, d.MirrorTopicName, clusterID)
 	}
+}
+
+// reverse calls reverse-and-start on the cluster hosting the topics' mirrors.
+func reverse(t *testing.T, rest, clusterID string, topics ...string) {
+	t.Helper()
+	alterMirrors(t, rest, clusterID, "reverse-and-start-mirror", topics...)
 }
 
 // mirrorStatus is a topic's row on one copy of the link: its mirror_status, or
@@ -123,6 +134,20 @@ func mirrorStatus(t *testing.T, rest, clusterID, topic string) string {
 	return m.MirrorStatus
 }
 
+// waitRow waits until topic's row on the copy at rest is want.
+func waitRow(t *testing.T, rest, clusterID, topic, want string) {
+	t.Helper()
+	deadline := time.Now().Add(settleTimeout)
+	var got string
+	for time.Now().Before(deadline) {
+		if got = mirrorStatus(t, rest, clusterID, topic); got == want {
+			return
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	t.Fatalf("%s row on %s is %s, never %s", topic, clusterID, got, want)
+}
+
 // waitRows waits until topic's row is wantSource on the source copy and
 // wantTarget on the target copy.
 func waitRows(t *testing.T, topic, wantSource, wantTarget string) {
@@ -139,9 +164,10 @@ func waitRows(t *testing.T, topic, wantSource, wantTarget string) {
 	t.Fatalf("%s rows did not settle: source %s (want %s), target %s (want %s)", topic, src, wantSource, tgt, wantTarget)
 }
 
-// reverseAndSettle reverses topics on the copy hosting their mirrors, waits
-// for the rows to settle, and registers the reversal back as cleanup.
-func reverseAndSettle(t *testing.T, onSource bool, topics ...string) {
+// startReversal reverses topics on the copy hosting their mirrors without
+// waiting, registers as cleanup a wait for the rows to settle and the reversal
+// back, and returns the wait.
+func startReversal(t *testing.T, onSource bool, topics ...string) (settle func()) {
 	t.Helper()
 	there, back := []string{destREST, destClusterID}, []string{sourceREST, sourceClusterID}
 	settled, restored := [2]string{"ACTIVE", "STOPPED"}, [2]string{"STOPPED", "ACTIVE"}
@@ -149,16 +175,71 @@ func reverseAndSettle(t *testing.T, onSource bool, topics ...string) {
 		there, back = back, there
 		settled, restored = restored, settled
 	}
-	reverse(t, there[0], there[1], topics...)
-	for _, topic := range topics {
-		waitRows(t, topic, settled[0], settled[1])
+	settle = func() {
+		t.Helper()
+		for _, topic := range topics {
+			waitRows(t, topic, settled[0], settled[1])
+		}
 	}
+	reverse(t, there[0], there[1], topics...)
 	t.Cleanup(func() {
+		settle()
 		reverse(t, back[0], back[1], topics...)
 		for _, topic := range topics {
 			waitRows(t, topic, restored[0], restored[1])
 		}
 	})
+	return settle
+}
+
+// reverseAndSettle reverses topics on the copy hosting their mirrors, waits
+// for the rows to settle, and registers the reversal back as cleanup.
+func reverseAndSettle(t *testing.T, onSource bool, topics ...string) {
+	t.Helper()
+	startReversal(t, onSource, topics...)()
+}
+
+// mirrorNewTopic creates topic on the source, mirrors it on dest and waits for
+// the mirror to be ACTIVE. Cleanup deletes the topic on both clusters, which
+// drops its rows from both copies of the link, so a test can leave it in a
+// state no mirror operation undoes.
+func mirrorNewTopic(t *testing.T, topic string) {
+	t.Helper()
+	code, body := restDo(t, http.MethodPost, topicsURL(sourceREST, sourceClusterID),
+		map[string]any{"topic_name": topic, "partitions_count": 1, "replication_factor": 1})
+	require.Equal(t, http.StatusCreated, code, "creating %s on the source: %s", topic, body)
+	t.Cleanup(func() {
+		for _, c := range [][2]string{{destREST, destClusterID}, {sourceREST, sourceClusterID}} {
+			code, body := restDo(t, http.MethodDelete, topicsURL(c[0], c[1])+"/"+topic, nil)
+			require.Contains(t, []int{http.StatusNoContent, http.StatusNotFound}, code, "deleting %s on %s: %s", topic, c[1], body)
+		}
+		waitRows(t, topic, "none", "none")
+	})
+	code, body = restDo(t, http.MethodPost, linkURL(destREST, destClusterID)+"/mirrors",
+		map[string]any{"source_topic_name": topic})
+	require.Contains(t, []int{http.StatusOK, http.StatusCreated}, code, "mirroring %s on dest: %s", topic, body)
+	waitRows(t, topic, "none", "ACTIVE")
+}
+
+// waitLinkError waits until the copy at rest reports a link_error that ok
+// accepts.
+func waitLinkError(t *testing.T, rest, clusterID string, ok func(string) bool, what string) {
+	t.Helper()
+	deadline := time.Now().Add(settleTimeout)
+	var got string
+	for time.Now().Before(deadline) {
+		code, body := restDo(t, http.MethodGet, linkURL(rest, clusterID), nil)
+		require.Equal(t, http.StatusOK, code, "describing %s on %s: %s", linkName, clusterID, body)
+		var l struct {
+			LinkError string `json:"link_error"`
+		}
+		require.NoError(t, json.Unmarshal(body, &l))
+		if got = l.LinkError; ok(got) {
+			return
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	t.Fatalf("%s on %s reports link_error %q, never %s", linkName, clusterID, got, what)
 }
 
 // alterLinkConfig sets one config on a copy of the link and registers the
