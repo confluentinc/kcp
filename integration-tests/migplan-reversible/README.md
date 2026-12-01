@@ -45,6 +45,7 @@ of the link.
 | ---- | ------ |
 | `TestReversiblePlanTowardTargetLive` | a never-reversed link, route on `cp`: reverse both on the target copy; the real filter value passes |
 | `TestReversibleBackOutLive` | `rev.a` reversed, fenced route on `cp`, `writableOn: cp`: reverse `rev.a` back on the source copy, switch `rev.b` |
+| `TestReversibleFullBackOutLive` | both reversed onto `cc`, fenced route on `cp`, `writableOn: cp`: reverse both back, no rollback |
 | `TestReversibleReversalInFlightLive` | `rev.a` mid-reversal toward `cc`, fenced route on `cp`: await `rev.a`, reverse `rev.b`, no rollback; a back-out refuses until it settles; settled, `rev.a` only switches |
 | `TestReversiblePlanTowardSourceLive` | both reversed, route on `cc`, `writableOn: cp`: reverse both on the source copy |
 | `TestReversibleNothingToDoLive` | route on `cp`, unfenced, `writableOn: cp`: nothing to do |

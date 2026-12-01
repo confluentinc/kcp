@@ -68,6 +68,22 @@ func TestReversibleBackOutLive(t *testing.T) {
 	assert.Equal(t, []string{"rev.a"}, rev.Reverse)
 	assert.Equal(t, []string{"rev.b"}, rev.SwitchOnly)
 	assert.Contains(t, out, "Back-out: the route stays on cp")
+	assert.False(t, res.RollbackAllowed)
+}
+
+// Both topics reversed onto cc, the route still fenced on cp, writableOn cp:
+// unfencing on cp before the reversal back would send producers to read-only
+// mirrors, so the plan forbids a rollback.
+func TestReversibleFullBackOutLive(t *testing.T) {
+	reverseAndSettle(t, false, "rev.a", "rev.b")
+	res, _ := reconcileWith(t, loadManifest(t, writableOn("cp")), "testdata/gateway-bound-cp-fenced.yaml")
+	rev := requirePlan(t, res)
+	assert.True(t, rev.Sides.BackOut)
+	assert.Equal(t, reconcile.SideSource, rev.ReverseOn)
+	assert.Equal(t, []string{"rev.a", "rev.b"}, rev.Reverse)
+	assert.Empty(t, rev.SwitchOnly)
+	assert.True(t, res.FencedAtStart)
+	assert.False(t, res.RollbackAllowed)
 }
 
 // A flip toward cc that stopped right after reverse-and-start on rev.a, fenced

@@ -110,6 +110,27 @@ func TestReconcileReversibleStatic_BackOutPlan(t *testing.T) {
 	if !p.Artifacts.FencedAtStart || !reflect.DeepEqual(p.Artifacts.MigrateTopics, []string{"a", "b"}) {
 		t.Errorf("artifacts = %+v", p.Artifacts)
 	}
+	if p.Artifacts.RollbackAllowed {
+		t.Error("a back-out must not allow a rollback: it would unfence onto read-only mirrors")
+	}
+}
+
+// Every topic reversed onto cc, the route still fenced on cp, writableOn cp:
+// the back-out's rollback would unfence on cp, where every topic is a
+// read-only mirror.
+func TestReconcileReversibleStatic_FullBackOutForbidsRollback(t *testing.T) {
+	f := withGroups(placedFacts(reversibleGateway("cp", true),
+		map[string]MirrorRow{"a": active, "b": active},
+		map[string]MirrorRow{"a": stopped, "b": stopped},
+		"a", "b"), nil)
+	p := ReconcileReversibleStatic(reversibleInput("cp"), f)
+	requirePlanned(t, p)
+	if !p.Reversal.Sides.BackOut || !reflect.DeepEqual(p.Reversal.Reverse, []string{"a", "b"}) || len(p.Reversal.SwitchOnly) != 0 {
+		t.Fatalf("reversal = %+v", p.Reversal)
+	}
+	if p.Artifacts.RollbackAllowed {
+		t.Error("a back-out must not allow a rollback: it would unfence onto read-only mirrors")
+	}
 }
 
 func TestReconcileReversibleStatic_BackOutNothingReversedOnlyUnfences(t *testing.T) {

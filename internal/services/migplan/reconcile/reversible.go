@@ -95,6 +95,9 @@ func reconcileReversible(in ReversibleInput, f ReversibleFacts) *Plan {
 	switchOnly := sortedCopy(topicsOf(report.SwitchOnly))
 	migrate := append(append(append([]string(nil), reverse...), awaitStopped...), switchOnly...)
 	sort.Strings(migrate)
+	// A back-out's route is bound to the side where its Migratable topics are
+	// read-only mirrors, and its rollback is its switch.
+	mayRollBack := !sides.BackOut && rollbackAllowed(report)
 	return &Plan{
 		Report: report,
 		Mode:   ModeReversibleStatic,
@@ -103,7 +106,7 @@ func reconcileReversible(in ReversibleInput, f ReversibleFacts) *Plan {
 			SwitchoverRules:    switchover,
 			RollbackFenceRules: rollback,
 			FencedAtStart:      sides.Fenced,
-			RollbackAllowed:    rollbackAllowed(report),
+			RollbackAllowed:    mayRollBack,
 			MigrateTopics:      migrate,
 			AwaitStopped:       awaitStopped,
 		},
