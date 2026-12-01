@@ -227,3 +227,81 @@ func TestRunReversible_BackOutWithTopicGapRefuses(t *testing.T) {
 	assert.False(t, splitBrain.OK)
 	assert.Contains(t, splitBrain.Detail, "cannot describe arbitrary topics")
 }
+
+// unfenceFakes are revFakes whose gateway, group and secret reads all fail, so
+// a gather that touches any of them errors.
+func unfenceFakes() (ReversibleProviders, error) {
+	boom := errors.New("must not be read")
+	p := newRevFakes(revGatewayConfig("cp", true)).providers
+	p.Gateway = &fakeGateway{err: boom}
+	p.SourceGroups = &fakeGroupLister{err: boom}
+	p.TargetGroups = &fakeGroupLister{err: boom}
+	p.Secrets = nil
+	return p, boom
+}
+
+func TestGatherUnfenceFacts_ReadsOnlyTopicsAndLinkCopies(t *testing.T) {
+	p, _ := unfenceFakes()
+	f, err := GatherUnfenceFacts(context.Background(), p)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a"}, f.SourceTopics)
+	assert.Equal(t, []string{"a", "z"}, f.TargetTopics)
+	assert.Equal(t, "tgt-id", f.SourceLink.RemoteClusterID)
+	assert.Equal(t, "src-id", f.TargetLink.RemoteClusterID)
+	assert.Nil(t, f.Gateway)
+	assert.Nil(t, f.Groups)
+}
+
+func TestGatherUnfenceFacts_ProviderErrorReturned(t *testing.T) {
+	boom := errors.New("boom")
+	for _, tc := range []struct {
+		name, want string
+		mutate     func(p *ReversibleProviders)
+	}{
+		{"source topics", "source", func(p *ReversibleProviders) { p.Source = &fakeLister{err: boom} }},
+		{"target topics", "target", func(p *ReversibleProviders) { p.Target = &fakeLister{err: boom} }},
+		{"source copy", "source copy", func(p *ReversibleProviders) { p.SourceLink = &fakeLinkCopy{err: boom} }},
+		{"target copy", "target copy", func(p *ReversibleProviders) { p.TargetLink = &fakeLinkCopy{err: boom} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, _ := unfenceFakes()
+			tc.mutate(&p)
+			_, err := GatherUnfenceFacts(context.Background(), p)
+			require.ErrorIs(t, err, boom)
+			assert.Contains(t, err.Error(), tc.want)
+		})
+	}
+}
+
+func TestCheckReadyToUnfence_ReadErrorIsNotARefusal(t *testing.T) {
+	boom := errors.New("boom")
+	p, _ := unfenceFakes()
+	p.TargetLink = &fakeLinkCopy{err: boom}
+	rep, err := CheckReadyToUnfence(context.Background(), revInput("cp"), p, reconcile.SideSource, []string{"a"})
+	require.ErrorIs(t, err, boom)
+	assert.Empty(t, rep.Preconditions)
+}
+
+func TestCheckReadyToUnfence_Verdict(t *testing.T) {
+	p, _ := unfenceFakes()
+	p.Source = &fakeLister{topics: []string{"a"}}
+	p.Target = &fakeLister{topics: []string{"a"}}
+	p.SourceLink = &fakeLinkCopy{c: reconcile.LinkCopy{Found: true, Rows: map[string]reconcile.MirrorRow{}}}
+	p.TargetLink = &fakeLinkCopy{c: reconcile.LinkCopy{Found: true, Rows: map[string]reconcile.MirrorRow{
+		"a": {Status: reconcile.RowActive, Raw: "ACTIVE"}}}}
+
+	rep, err := CheckReadyToUnfence(context.Background(), revInput("cp"), p, reconcile.SideSource, []string{"a"})
+	require.NoError(t, err)
+	assert.False(t, rep.Refused(), "%+v", rep.Preconditions)
+
+	rep, err = CheckReadyToUnfence(context.Background(), revInput("cp"), p, reconcile.SideTarget, []string{"a"})
+	require.NoError(t, err)
+	require.True(t, rep.Refused())
+	var failed []string
+	for _, pc := range rep.Preconditions {
+		if !pc.OK {
+			failed = append(failed, pc.Name)
+		}
+	}
+	assert.Equal(t, []string{reconcile.RsUnfenceCheckName}, failed)
+}

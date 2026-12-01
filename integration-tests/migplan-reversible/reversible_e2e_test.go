@@ -3,6 +3,7 @@
 package migplan_reversible_e2e
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -263,4 +264,59 @@ func TestReversibleRefusesOffLinkCommitsLive(t *testing.T) {
 	commitOffLink(t, "rev.offlink", "g-offlink")
 	res, _ := reconcileWith(t, loadManifest(t, nil), "testdata/gateway-bound-cp.yaml")
 	requireRefusedWith(t, res, "g-offlink")
+}
+
+// readyToUnfence runs the live unfence check onto side onto for both topics.
+func readyToUnfence(t *testing.T, onto reconcile.Side) reconcile.Report {
+	t.Helper()
+	g := loadManifest(t, nil)
+	in, err := migplan.BuildReversibleInput(g)
+	require.NoError(t, err)
+	p, closer, err := migplan.BuildUnfenceProviders(g)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = closer.Close() })
+	rep, err := migplan.CheckReadyToUnfence(context.Background(), in, p, onto, []string{"rev.a", "rev.b"})
+	require.NoError(t, err)
+	return rep
+}
+
+func unfenceDetail(r reconcile.Report) string {
+	var out []string
+	for _, p := range r.Preconditions {
+		if !p.OK {
+			out = append(out, p.Detail)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// The unfence check onto each side as the link moves: never reversed, rev.a
+// mid-reversal toward cc, then both reversed onto cc. The last step is the
+// back-out's rollback case: the route on cp would point at read-only mirrors.
+func TestReversibleReadyToUnfenceLive(t *testing.T) {
+	t.Run("never reversed", func(t *testing.T) {
+		assert.False(t, readyToUnfence(t, reconcile.SideSource).Refused())
+		assert.True(t, readyToUnfence(t, reconcile.SideTarget).Refused())
+	})
+
+	settle := startReversal(t, false, "rev.a")
+	t.Run("in flight", func(t *testing.T) {
+		onTarget := readyToUnfence(t, reconcile.SideTarget)
+		assert.True(t, onTarget.Refused())
+		assert.Contains(t, unfenceDetail(onTarget), "rev.a is not settled writable on the target cluster")
+		assert.Contains(t, unfenceDetail(onTarget), "its reversal onto that cluster has not finished")
+		assert.True(t, readyToUnfence(t, reconcile.SideSource).Refused())
+	})
+	settle()
+
+	reverseAndSettle(t, false, "rev.b")
+	t.Run("both reversed onto cc", func(t *testing.T) {
+		assert.False(t, readyToUnfence(t, reconcile.SideTarget).Refused())
+		onSource := readyToUnfence(t, reconcile.SideSource)
+		assert.True(t, onSource.Refused())
+		d := unfenceDetail(onSource)
+		assert.Contains(t, d, "rev.a is not settled writable on the source cluster")
+		assert.Contains(t, d, "rev.b is not settled writable on the source cluster")
+		assert.Contains(t, d, "it is writable on the target cluster")
+	})
 }

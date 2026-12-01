@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sort"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"github.com/confluentinc/kcp/internal/services/groupoffsets"
 	"github.com/confluentinc/kcp/internal/services/migplan/reconcile"
 	"github.com/confluentinc/kcp/internal/tracing"
@@ -180,4 +182,40 @@ func RunReversible(ctx context.Context, in reconcile.ReversibleInput, p Reversib
 		plan.GatewayGeneration = f.Gateway.Generation
 	}
 	return plan, nil
+}
+
+// GatherUnfenceFacts reads only what reconcile.CheckReadyToUnfence decides on:
+// both clusters' topics and both copies of the link. It runs on every poll
+// before an unfence, so it skips the gateway CR, groups, secrets and cluster
+// IDs; identity is checked at plan time and the gateway by
+// VerifyUnchangedSincePlan.
+func GatherUnfenceFacts(ctx context.Context, p ReversibleProviders) (reconcile.ReversibleFacts, error) {
+	var f reconcile.ReversibleFacts
+	var err error
+	if f.SourceTopics, err = p.Source.ListTopics(ctx); err != nil {
+		return f, fmt.Errorf("listing source topics: %w", err)
+	}
+	if f.TargetTopics, err = p.Target.ListTopics(ctx); err != nil {
+		return f, fmt.Errorf("listing target topics: %w", err)
+	}
+	if f.SourceLink, err = p.SourceLink.LinkCopy(ctx); err != nil {
+		return f, fmt.Errorf("reading the source copy of the cluster link: %w", err)
+	}
+	if f.TargetLink, err = p.TargetLink.LinkCopy(ctx); err != nil {
+		return f, fmt.Errorf("reading the target copy of the cluster link: %w", err)
+	}
+	return f, nil
+}
+
+// CheckReadyToUnfence gathers the unfence facts and decides whether the route
+// may be unfenced onto side onto. A read error is returned as an error, never
+// as a refusal; the caller keeps the fence on either.
+func CheckReadyToUnfence(ctx context.Context, in reconcile.ReversibleInput, p ReversibleProviders, onto reconcile.Side, topics []string) (reconcile.Report, error) {
+	ctx, span := tracing.Start(ctx, tracerName, "migplan.check_ready_to_unfence", attribute.String("kcp.unfence.onto", string(onto)))
+	f, err := GatherUnfenceFacts(ctx, p)
+	tracing.End(span, err)
+	if err != nil {
+		return reconcile.Report{}, err
+	}
+	return reconcile.CheckReadyToUnfence(in, onto, f, topics), nil
 }

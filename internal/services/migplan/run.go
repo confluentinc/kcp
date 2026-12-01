@@ -710,6 +710,40 @@ func BuildReconcileInput(g *manifest.GatewayMigration) (reconcile.ReconcileInput
 	return buildReconcileInput(g)
 }
 
+// BuildReversibleInput is buildReversibleInput for callers outside this
+// package: the reversible state machine checks the unfence against the same
+// input reconcile planned with.
+func BuildReversibleInput(g *manifest.GatewayMigration) (reconcile.ReversibleInput, error) {
+	return buildReversibleInput(g)
+}
+
+// BuildUnfenceProviders builds only the reads CheckReadyToUnfence needs: both
+// copies of the link and a topic lister on each cluster. Gateway, Secrets and
+// the group listers are nil. The returned io.Closer closes every client it
+// opened; on an error nothing is left open and the closer is nil.
+func BuildUnfenceProviders(g *manifest.GatewayMigration) (ReversibleProviders, io.Closer, error) {
+	var opened closers
+	fail := func(err error) (ReversibleProviders, io.Closer, error) {
+		_ = opened.Close()
+		return ReversibleProviders{}, nil, err
+	}
+	srcLink, tgtLink, err := buildReversibleLinkCopies(g)
+	if err != nil {
+		return fail(err)
+	}
+	src, c, err := buildSourceTopicLister(g)
+	if err != nil {
+		return fail(err)
+	}
+	opened = append(opened, c)
+	tgt, c, err := buildTargetTopicLister(g)
+	if err != nil {
+		return fail(err)
+	}
+	opened = append(opened, c)
+	return ReversibleProviders{Source: src, Target: tgt, SourceLink: srcLink, TargetLink: tgtLink}, opened, nil
+}
+
 // BuildConvertProviders builds a route conversion's providers from the manifest
 // the way Reconcile builds its own: the live gateway CR pull for the declared route name,
 // the cluster-link status from the destination REST leg, a topic lister and a
