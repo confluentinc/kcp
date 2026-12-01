@@ -981,9 +981,14 @@ func TestReversibleStatic_RouteValidation(t *testing.T) {
 func TestReversibleStatic_RejectsOldDomainFields(t *testing.T) {
 	const entries = "      streamingDomains:\n        - name: cp\n          clusterId: src-cluster\n        - name: cc\n          clusterId: lkc-abc123\n"
 	require.Contains(t, validReversibleDoc, entries)
-	_, err := ParseGatewayMigration([]byte(strings.Replace(validReversibleDoc, entries,
-		"      sourceStreamingDomain: cp\n      targetStreamingDomain: cc\n", 1)))
-	require.ErrorContains(t, err, "sourceStreamingDomain")
+	// One old field per document: the strict decoder names an unknown field
+	// picked from a map, so two in one document are reported in random order.
+	for _, old := range []string{"sourceStreamingDomain", "targetStreamingDomain"} {
+		t.Run(old, func(t *testing.T) {
+			_, err := ParseGatewayMigration([]byte(strings.Replace(validReversibleDoc, entries, "      "+old+": cp\n", 1)))
+			require.ErrorContains(t, err, old)
+		})
+	}
 }
 
 func TestReversibleStatic_DeclaredRouteIsWritableOn(t *testing.T) {
