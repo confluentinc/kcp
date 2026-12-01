@@ -5,7 +5,7 @@ import "fmt"
 const (
 	// RsUnfenceCheckName names CheckReadyToUnfence's per-topic check.
 	RsUnfenceCheckName       = "every topic is settled writable on the cluster the unfenced route points at"
-	rsUnfenceCopiesCheckName = "both copies of the link are readable"
+	rsUnfenceCopiesCheckName = "both copies of the link exist"
 )
 
 // CheckReadyToUnfence decides whether the route may be unfenced onto side

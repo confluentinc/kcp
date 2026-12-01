@@ -61,6 +61,11 @@ func TestCheckReadyToUnfence(t *testing.T) {
 		{name: "copy not found", onto: SideSource, source: rows(), target: rows("a", active, "b", active),
 			mutate: func(f *ReversibleFacts) { f.SourceLink.Found = false },
 			want:   []string{"the source copy"}},
+		{name: "target copy not found", onto: SideSource, source: rows(), target: rows("a", active, "b", active),
+			mutate: func(f *ReversibleFacts) { f.TargetLink.Found = false },
+			want:   []string{"the target copy"}},
+		{name: "being promoted", onto: SideSource, source: rows("a", pendingStopped), target: rows("b", active),
+			want: []string{"a is not settled writable on the source cluster (src-id) (source copy PENDING_STOPPED, target copy none): it is being promoted"}},
 		{name: "unknown side", onto: Side(""), source: rows(), target: rows("a", active, "b", active),
 			want: []string{"neither source nor target"}},
 	} {
@@ -95,7 +100,7 @@ func TestCheckReadyToUnfence(t *testing.T) {
 func TestCheckReadyToUnfence_ChecksInOrder(t *testing.T) {
 	f := placedFacts(reversibleGateway("cp", true), map[string]MirrorRow{}, map[string]MirrorRow{"a": active, "b": active}, "a", "b")
 	rep := CheckReadyToUnfence(reversibleInput("cp"), SideSource, f, []string{"a", "b"})
-	want := []string{"both copies of the link are readable", RsUnfenceCheckName, rsCoverageCheckName}
+	want := []string{"both copies of the link exist", RsUnfenceCheckName, rsCoverageCheckName}
 	if got := checkNames(rep.Preconditions); !reflect.DeepEqual(got, want) {
 		t.Errorf("checks = %v, want %v", got, want)
 	}

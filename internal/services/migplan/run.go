@@ -473,58 +473,38 @@ func buildReversibleInput(g *manifest.GatewayMigration) (reconcile.ReversibleInp
 }
 
 // buildReversibleProviders builds a reversible migration's live reads from the
-// manifest: both copies of the link first (REST only, so a bad credential
-// fails before any broker is dialled), then a topic lister and a group lister
+// manifest: BuildUnfenceProviders' link copies (REST only, so a bad credential
+// fails before any broker is dialled) and topic listers, then a group lister
 // on each cluster. The returned io.Closer closes every client it opened; on
 // an error nothing is left open.
 func buildReversibleProviders(g *manifest.GatewayMigration, gw GatewayConfigSource, secrets SecretExistenceChecker) (ReversibleProviders, io.Closer, error) {
-	var opened closers
+	p, base, err := BuildUnfenceProviders(g)
+	if err != nil {
+		return ReversibleProviders{}, nil, err
+	}
+	opened := closers{base}
 	fail := func(err error) (ReversibleProviders, io.Closer, error) {
 		_ = opened.Close()
 		return ReversibleProviders{}, nil, err
 	}
-	srcLink, tgtLink, err := buildReversibleLinkCopies(g)
-	if err != nil {
-		return fail(err)
-	}
-	src, c, err := buildSourceTopicLister(g)
-	if err != nil {
-		return fail(err)
-	}
-	opened = append(opened, c)
-	tgt, c, err := buildTargetTopicLister(g)
-	if err != nil {
-		return fail(err)
-	}
-	opened = append(opened, c)
 	srcConn, err := sourceConn(g)
 	if err != nil {
 		return fail(err)
 	}
-	srcGroups, c, err := buildGroupLister(srcConn, manifest.DefaultOffsetSyncConcurrency)
-	if err != nil {
+	if p.SourceGroups, base, err = buildGroupLister(srcConn, manifest.DefaultOffsetSyncConcurrency); err != nil {
 		return fail(err)
 	}
-	opened = append(opened, c)
+	opened = append(opened, base)
 	tgtConn, err := targetConn(g)
 	if err != nil {
 		return fail(err)
 	}
-	tgtGroups, c, err := buildGroupLister(tgtConn, manifest.DefaultOffsetSyncConcurrency)
-	if err != nil {
+	if p.TargetGroups, base, err = buildGroupLister(tgtConn, manifest.DefaultOffsetSyncConcurrency); err != nil {
 		return fail(err)
 	}
-	opened = append(opened, c)
-	return ReversibleProviders{
-		Gateway:      gw,
-		Source:       src,
-		Target:       tgt,
-		SourceLink:   srcLink,
-		TargetLink:   tgtLink,
-		Secrets:      secrets,
-		SourceGroups: srcGroups,
-		TargetGroups: tgtGroups,
-	}, opened, nil
+	opened = append(opened, base)
+	p.Gateway, p.Secrets = gw, secrets
+	return p, opened, nil
 }
 
 // buildReversibleLinkCopies builds the reader of each copy of the link: the
