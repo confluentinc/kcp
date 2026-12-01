@@ -120,10 +120,6 @@ func sourceConn(g *manifest.GatewayMigration) (types.KafkaSourceConn, error) {
 
 // destinationConn is the destination Kafka leg's connection, from its own
 // clusterCredentials — never the cluster-link REST credentials.
-//
-// A SASL/PLAIN destination with neither ca_cert nor tls set defaults to TLS:
-// the destination is a managed/production cluster, always TLS, unlike a source
-// which may legitimately be on-prem plaintext.
 func destinationConn(g *manifest.GatewayMigration) (types.KafkaSourceConn, error) {
 	if g.Spec.Target.Kafka == nil {
 		return types.KafkaSourceConn{}, fmt.Errorf("spec.target.kafka: required")
@@ -132,11 +128,7 @@ func destinationConn(g *manifest.GatewayMigration) (types.KafkaSourceConn, error
 	if len(errs) > 0 {
 		return types.KafkaSourceConn{}, manifest.JoinProblems("spec.target.kafka.clusterCredentials", errs)
 	}
-	conn := types.MigrateConn(g.Spec.Target.Kafka.BootstrapServers, creds)
-	if sp := conn.AuthMethod.SASLPlain; sp != nil && sp.CACert == "" && !sp.UseTLS {
-		sp.UseTLS = true
-	}
-	return conn, nil
+	return types.MigrateConn(g.Spec.Target.Kafka.BootstrapServers, creds), nil
 }
 
 // buildOffsetProviders opens real Kafka connections to the source and
