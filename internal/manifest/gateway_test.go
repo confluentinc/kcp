@@ -193,13 +193,6 @@ func TestGateway_AcceptsIAMOnMSKSource(t *testing.T) {
 	require.Empty(t, errs)
 }
 
-// TestGateway_SourceTypeConfluentPlatformIsNotOffered — the gateway migration
-// reads from MSK or Apache Kafka only; the page lists exactly those two.
-func TestGateway_SourceTypeConfluentPlatformIsNotOffered(t *testing.T) {
-	g := parseGateway(t, withField(t, "    type: msk", "    type: confluent-platform"))
-	requireErrContains(t, g.Validate(), "spec.source.type")
-}
-
 func TestGateway_RequiresSourceBootstrapServers(t *testing.T) {
 	doc := strings.Replace(validGatewayDoc,
 		"    bootstrapServers:\n      - b-1.msk-prod.abc123.c2.kafka.us-east-1.amazonaws.com:9096",
@@ -885,4 +878,216 @@ func captureSlog(t *testing.T, buf *bytes.Buffer) func() {
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	return func() { slog.SetDefault(prev) }
+}
+
+// reversibleDocBase is gatewayDocBase with a Confluent source carrying its
+// cluster ID and REST endpoint, and the source copy's link credentials; append
+// reversibleBlock to make it valid.
+var reversibleDocBase = strings.NewReplacer(
+	"    type: msk\n", "    type: confluent-platform\n    clusterId: src-cluster\n    restEndpoint: http://localhost:18090\n",
+	"    linkCredentials: ./link-creds.yaml\n", "    linkCredentials: ./link-creds.yaml\n    sourceLinkCredentials: ./source-link-creds.yaml\n",
+).Replace(gatewayDocBase)
+
+const reversibleBlock = `  reversibleStaticMigration:
+    route:
+      name: migration-route
+      streamingDomains:
+        - name: cp
+          clusterId: src-cluster
+        - name: cc
+          clusterId: lkc-abc123
+    writableOn: cc
+    topicGroup:
+      - topics:
+          - t1
+`
+
+var validReversibleDoc = reversibleDocBase + reversibleBlock
+
+func reversibleWith(t *testing.T, old, new string) *GatewayMigration {
+	t.Helper()
+	require.Contains(t, validReversibleDoc, old, "fixture drift: %q not in the reversible doc", old)
+	return parseGateway(t, strings.Replace(validReversibleDoc, old, new, 1))
+}
+
+func TestReversibleStatic_ValidManifestValidates(t *testing.T) {
+	g := parseGateway(t, validReversibleDoc)
+	require.Empty(t, g.Validate())
+	assert.Equal(t, MigrationTypeReversibleStatic, g.Spec.MigrationType())
+	assert.Equal(t, "reversibleStaticMigration", g.Spec.MigrationType().SectionKey())
+}
+
+func TestReversibleStatic_RequiresConfluentSource(t *testing.T) {
+	g := reversibleWith(t, "    type: confluent-platform\n", "    type: msk\n")
+	requireErrContains(t, g.Validate(), `spec.source.type: reversibleStaticMigration needs a Confluent source (confluent-platform or confluent-cloud), got "msk"`)
+}
+
+func TestReversibleStatic_RequiresSourceFields(t *testing.T) {
+	for _, tc := range []struct{ old, want string }{
+		{"    clusterId: src-cluster\n", "spec.source.clusterId: required for reversibleStaticMigration"},
+		{"    restEndpoint: http://localhost:18090\n", "spec.source.restEndpoint: required for reversibleStaticMigration"},
+		{"    sourceLinkCredentials: ./source-link-creds.yaml\n", "spec.clusterLink.sourceLinkCredentials: required for reversibleStaticMigration"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			requireErrContains(t, reversibleWith(t, tc.old, "").Validate(), tc.want)
+		})
+	}
+}
+
+func TestGateway_ConfluentSourceOnlyWithReversibleStatic(t *testing.T) {
+	for _, typ := range []string{"confluent-platform", "confluent-cloud"} {
+		t.Run(typ, func(t *testing.T) {
+			g := parseGateway(t, withField(t, "    type: msk", "    type: "+typ))
+			requireErrContains(t, g.Validate(), `spec.source.type: "`+typ+`" is only supported with reversibleStaticMigration`)
+		})
+	}
+}
+
+func TestGateway_SourceFieldsOnlyWithReversibleStatic(t *testing.T) {
+	for _, tc := range []struct{ old, new, want string }{
+		{"    type: msk\n", "    type: msk\n    clusterId: src-cluster\n", "spec.source.clusterId: only used by reversibleStaticMigration"},
+		{"    type: msk\n", "    type: msk\n    restEndpoint: http://localhost:18090\n", "spec.source.restEndpoint: only used by reversibleStaticMigration"},
+		{"    linkCredentials: ./link-creds.yaml\n", "    linkCredentials: ./link-creds.yaml\n    sourceLinkCredentials: ./source-link-creds.yaml\n", "spec.clusterLink.sourceLinkCredentials: only used by reversibleStaticMigration"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			requireErrContains(t, parseGateway(t, withField(t, tc.old, tc.new)).Validate(), tc.want)
+		})
+	}
+}
+
+func TestReversibleStatic_RouteValidation(t *testing.T) {
+	const (
+		ccEntry  = "        - name: cc\n          clusterId: lkc-abc123\n"
+		ccIDLine = "          clusterId: lkc-abc123\n"
+		p        = "spec.reversibleStaticMigration."
+	)
+	for _, tc := range []struct{ name, old, new, want string }{
+		{"route name", "      name: migration-route\n", "", p + "route.name: must not be empty"},
+		{"one entry", ccEntry, "", p + "route.streamingDomains: must have exactly two entries (got 1)"},
+		{"blank entry name", "        - name: cc\n", "        - name: \"\"\n", p + "route.streamingDomains[1].name: must not be empty"},
+		{"blank entry clusterId", ccIDLine, "          clusterId: \"\"\n", p + "route.streamingDomains[1].clusterId: must not be empty"},
+		{"duplicate names", "        - name: cc\n", "        - name: cp\n", p + `route.streamingDomains: names must differ (both "cp")`},
+		{"duplicate clusterIds", ccIDLine, "          clusterId: src-cluster\n", p + `route.streamingDomains: clusterIds must differ (both "src-cluster")`},
+		{"unpinned clusterId", ccIDLine, "          clusterId: other\n", p + `route.streamingDomains[1].clusterId: "other" is neither spec.source.clusterId ("src-cluster") nor spec.target.clusterId ("lkc-abc123")`},
+		{"blank writableOn", "    writableOn: cc\n", "    writableOn: \"\"\n", p + "writableOn: must not be empty"},
+		{"unknown writableOn", "    writableOn: cc\n", "    writableOn: x\n", p + `writableOn: "x" is not the name of a route.streamingDomains entry (cp, cc)`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requireErrContains(t, reversibleWith(t, tc.old, tc.new).Validate(), tc.want)
+		})
+	}
+}
+
+func TestReversibleStatic_RejectsOldDomainFields(t *testing.T) {
+	const entries = "      streamingDomains:\n        - name: cp\n          clusterId: src-cluster\n        - name: cc\n          clusterId: lkc-abc123\n"
+	require.Contains(t, validReversibleDoc, entries)
+	// One old field per document: the strict decoder names an unknown field
+	// picked from a map, so two in one document are reported in random order.
+	for _, old := range []string{"sourceStreamingDomain", "targetStreamingDomain"} {
+		t.Run(old, func(t *testing.T) {
+			_, err := ParseGatewayMigration([]byte(strings.Replace(validReversibleDoc, entries, "      "+old+": cp\n", 1)))
+			require.ErrorContains(t, err, old)
+		})
+	}
+}
+
+func TestReversibleStatic_DeclaredRouteIsWritableOn(t *testing.T) {
+	g := parseGateway(t, validReversibleDoc)
+	assert.Equal(t, RouteRef{Name: "migration-route", TargetStreamingDomain: "cc"}, g.Spec.DeclaredRoute())
+
+	back := reversibleWith(t, "    writableOn: cc\n", "    writableOn: cp\n")
+	require.Empty(t, back.Validate())
+	assert.Equal(t, RouteRef{Name: "migration-route", TargetStreamingDomain: "cp"}, back.Spec.DeclaredRoute())
+}
+
+func TestReversibleStatic_RejectsStaticOnlyFields(t *testing.T) {
+	for name, extra := range map[string]string{
+		"consumerOffsetSync":    "    consumerOffsetSync:\n      pause: true\n      baseline: enabled\n",
+		"policies.lagThreshold": "    policies:\n      lagThreshold: 10\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseGatewayMigration([]byte(validReversibleDoc + extra))
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestReversibleStatic_DeclaredHelpers(t *testing.T) {
+	g := parseGateway(t, validReversibleDoc+"    policies:\n      hotReloadTimeout: 45s\n      gatewayConfigPort: 9181\n")
+	require.Empty(t, g.Validate())
+	assert.Equal(t, RouteRef{Name: "migration-route", TargetStreamingDomain: "cc"}, g.Spec.DeclaredRoute())
+	assert.Equal(t, []TopicGroupEntry{{Topics: &[]string{"t1"}}}, g.Spec.DeclaredTopicGroup())
+	assert.Equal(t, CommonPolicies{HotReloadTimeout: 45 * time.Second, GatewayConfigPort: 9181}, g.Spec.DeclaredCommonPolicies())
+	pause, baseline := g.Spec.DeclaredOffsetSync()
+	assert.False(t, pause)
+	assert.Empty(t, baseline)
+}
+
+func TestReversibleStatic_SourceRestCredentialsResolve(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "source-link.yaml")
+	require.NoError(t, os.WriteFile(p, []byte("api_key: SRC_KEY\napi_secret: SRC_SECRET\n"), 0600))
+	g := parseGateway(t, strings.Replace(validReversibleDoc, "sourceLinkCredentials: ./source-link-creds.yaml", "sourceLinkCredentials: "+p, 1))
+	rest, err := g.SourceRestCredentials()
+	require.NoError(t, err)
+	assert.Equal(t, "SRC_KEY", rest.APIKey)
+	assert.Equal(t, "SRC_SECRET", rest.APISecret)
+}
+
+func kafkaCredsFile(t *testing.T, body string) CredentialsRef {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "kafka-creds.yaml")
+	require.NoError(t, os.WriteFile(p, []byte(body), 0600))
+	return CredentialsRef{Path: p}
+}
+
+const apiKeySASLPlain = "sasl_plain:\n  username: CC_KEY\n  password: CC_SECRET\n"
+
+// A Confluent Cloud source has no plaintext listener, so the API-key file that
+// works as the destination's credential must dial TLS as the source's too. The
+// other source types may legitimately be plaintext and are left as written.
+func TestGateway_SourceCredentialsDefaultTLSOnlyForConfluentCloud(t *testing.T) {
+	for typ, wantTLS := range map[string]bool{
+		SourceConfluentCloud:    true,
+		SourceConfluentPlatform: false,
+		SourceApacheKafka:       false,
+		SourceMSK:               false,
+	} {
+		t.Run(typ, func(t *testing.T) {
+			g := &GatewayMigration{Spec: GatewaySpec{Source: GatewaySource{Type: typ, Credentials: kafkaCredsFile(t, apiKeySASLPlain)}}}
+			mc, errs := g.SourceCredentials()
+			require.Empty(t, errs)
+			require.NotNil(t, mc.SASLPlain)
+			assert.Equal(t, wantTLS, mc.SASLPlain.UseTLS)
+		})
+	}
+}
+
+func TestGateway_SourceCredentialsKeepConfluentCloudCACert(t *testing.T) {
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	require.NoError(t, os.WriteFile(ca, []byte("pem"), 0600))
+	g := &GatewayMigration{Spec: GatewaySpec{Source: GatewaySource{
+		Type:        SourceConfluentCloud,
+		Credentials: kafkaCredsFile(t, apiKeySASLPlain+"  ca_cert: "+ca+"\n"),
+	}}}
+	mc, errs := g.SourceCredentials()
+	require.Empty(t, errs)
+	require.NotNil(t, mc.SASLPlain)
+	assert.Equal(t, ca, mc.SASLPlain.CACert)
+	assert.False(t, mc.SASLPlain.UseTLS, "ca_cert already selects TLS")
+}
+
+// Every destination gets the TLS default, whatever its type.
+func TestGateway_DestinationKafkaCredentialsDefaultTLS(t *testing.T) {
+	for _, typ := range []string{TargetConfluentCloud, TargetConfluentPlatform} {
+		t.Run(typ, func(t *testing.T) {
+			g := &GatewayMigration{Spec: GatewaySpec{Target: GatewayTarget{
+				Type:  typ,
+				Kafka: &TargetKafka{ClusterCredentials: kafkaCredsFile(t, apiKeySASLPlain)},
+			}}}
+			mc, errs := g.DestinationKafkaCredentials()
+			require.Empty(t, errs)
+			require.NotNil(t, mc.SASLPlain)
+			assert.True(t, mc.SASLPlain.UseTLS)
+		})
+	}
 }
