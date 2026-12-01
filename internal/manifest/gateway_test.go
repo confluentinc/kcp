@@ -934,24 +934,43 @@ func TestReversibleStatic_RequiresSourceFields(t *testing.T) {
 	}
 }
 
+var nonReversibleSections = []struct{ name, block string }{
+	{"dynamicMigration", dynamicMigrationBlock},
+	{"staticMigration", staticMigrationBlock},
+	{"dynamicToStaticConversion", conversionBlock},
+}
+
+// sectionDocWith is the canonical doc with block as its section and the first
+// old replaced with new.
+func sectionDocWith(t *testing.T, block, old, new string) string {
+	t.Helper()
+	doc := gatewayDocBase + block
+	require.Contains(t, doc, old, "fixture drift: %q not in the doc", old)
+	return strings.Replace(doc, old, new, 1)
+}
+
 func TestGateway_ConfluentSourceOnlyWithReversibleStatic(t *testing.T) {
-	for _, typ := range []string{"confluent-platform", "confluent-cloud"} {
-		t.Run(typ, func(t *testing.T) {
-			g := parseGateway(t, withField(t, "    type: msk", "    type: "+typ))
-			requireErrContains(t, g.Validate(), `spec.source.type: "`+typ+`" is only supported with reversibleStaticMigration`)
-		})
+	for _, s := range nonReversibleSections {
+		for _, typ := range []string{"confluent-platform", "confluent-cloud"} {
+			t.Run(s.name+"/"+typ, func(t *testing.T) {
+				g := parseGateway(t, sectionDocWith(t, s.block, "    type: msk", "    type: "+typ))
+				requireErrContains(t, g.Validate(), `spec.source.type: "`+typ+`" is only supported with reversibleStaticMigration`)
+			})
+		}
 	}
 }
 
 func TestGateway_SourceFieldsOnlyWithReversibleStatic(t *testing.T) {
-	for _, tc := range []struct{ old, new, want string }{
-		{"    type: msk\n", "    type: msk\n    clusterId: src-cluster\n", "spec.source.clusterId: only used by reversibleStaticMigration"},
-		{"    type: msk\n", "    type: msk\n    restEndpoint: http://localhost:18090\n", "spec.source.restEndpoint: only used by reversibleStaticMigration"},
-		{"    linkCredentials: ./link-creds.yaml\n", "    linkCredentials: ./link-creds.yaml\n    sourceLinkCredentials: ./source-link-creds.yaml\n", "spec.clusterLink.sourceLinkCredentials: only used by reversibleStaticMigration"},
-	} {
-		t.Run(tc.want, func(t *testing.T) {
-			requireErrContains(t, parseGateway(t, withField(t, tc.old, tc.new)).Validate(), tc.want)
-		})
+	for _, s := range nonReversibleSections {
+		for _, tc := range []struct{ old, new, want string }{
+			{"    type: msk\n", "    type: msk\n    clusterId: src-cluster\n", "spec.source.clusterId: only used by reversibleStaticMigration"},
+			{"    type: msk\n", "    type: msk\n    restEndpoint: http://localhost:18090\n", "spec.source.restEndpoint: only used by reversibleStaticMigration"},
+			{"    linkCredentials: ./link-creds.yaml\n", "    linkCredentials: ./link-creds.yaml\n    sourceLinkCredentials: ./source-link-creds.yaml\n", "spec.clusterLink.sourceLinkCredentials: only used by reversibleStaticMigration"},
+		} {
+			t.Run(s.name+"/"+tc.want, func(t *testing.T) {
+				requireErrContains(t, parseGateway(t, sectionDocWith(t, s.block, tc.old, tc.new)).Validate(), tc.want)
+			})
+		}
 	}
 }
 

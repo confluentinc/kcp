@@ -86,6 +86,16 @@ func TestClusterLinkCopy_PrefixAndSyncOffRead(t *testing.T) {
 	assert.False(t, got.OffsetSyncEnabled)
 }
 
+// A copy whose configs don't report consumer.offset.sync.enable can't be shown
+// to sync offsets.
+func TestClusterLinkCopy_AbsentOffsetSyncReadsAsOff(t *testing.T) {
+	f := healthyCopyReader()
+	delete(f.configs, "consumer.offset.sync.enable")
+	got, err := NewClusterLinkCopy(f, clusterlink.Config{}).LinkCopy(context.Background())
+	require.NoError(t, err)
+	assert.False(t, got.OffsetSyncEnabled)
+}
+
 func TestClusterLinkCopy_NotFoundIsNotAnError(t *testing.T) {
 	f := &fakeCopyReader{linkErr: fmt.Errorf("cluster link %q not found: %w", "rev-link", clusterlink.ErrLinkNotFound)}
 	got, err := NewClusterLinkCopy(f, clusterlink.Config{}).LinkCopy(context.Background())

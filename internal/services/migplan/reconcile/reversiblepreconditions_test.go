@@ -175,6 +175,23 @@ func TestReversibleLinkChecks_EmptyLiveIDFailsClosed(t *testing.T) {
 	requireFailed(t, linkChecks(func(f *ReversibleFacts) { f.TargetLink.RemoteClusterID = "" }), "each link copy points at the other cluster", "target copy")
 }
 
+// An empty pin read against an empty live ID is not a match.
+func TestReversibleLinkChecks_EmptyPinFailsClosed(t *testing.T) {
+	for _, tc := range []struct {
+		check string
+		empty func(in *ReversibleInput, f *ReversibleFacts)
+	}{
+		{"source cluster matches the manifest", func(in *ReversibleInput, f *ReversibleFacts) { in.SourceClusterID, f.LiveSourceClusterID = "", "" }},
+		{"target cluster matches the manifest", func(in *ReversibleInput, f *ReversibleFacts) { in.TargetClusterID, f.LiveTargetClusterID = "", "" }},
+	} {
+		t.Run(tc.check, func(t *testing.T) {
+			in, f := reversibleInput("cc"), neverReversedFacts()
+			tc.empty(&in, &f)
+			requireFailed(t, checkReversibleLink(in, f), tc.check, "clusterId is empty")
+		})
+	}
+}
+
 func TestReversibleLinkChecks_RemoteIDsCrossed(t *testing.T) {
 	res := linkChecks(func(f *ReversibleFacts) {
 		f.SourceLink.RemoteClusterID, f.TargetLink.RemoteClusterID = "src-id", "tgt-id"
@@ -185,6 +202,12 @@ func TestReversibleLinkChecks_RemoteIDsCrossed(t *testing.T) {
 func TestReversibleLinkChecks_LinkIDsDiffer(t *testing.T) {
 	requireFailed(t, linkChecks(func(f *ReversibleFacts) { f.SourceLink.LinkID = "link-2" }),
 		"both link copies are one link", `"link-2"`, `"link-1"`)
+}
+
+// Two copies that both omit link_id are not shown to be one link.
+func TestReversibleLinkChecks_EmptyLinkIDsFailClosed(t *testing.T) {
+	requireFailed(t, linkChecks(func(f *ReversibleFacts) { f.SourceLink.LinkID, f.TargetLink.LinkID = "", "" }),
+		"both link copies are one link", "no link_id")
 }
 
 func TestReversibleLinkChecks_UnhealthyCopyNamed(t *testing.T) {
@@ -248,6 +271,11 @@ func TestGroupFilterProblem(t *testing.T) {
 		{"star without topicTypes", `{"groupFilters":[{"name":"*","patternType":"LITERAL","filterType":"INCLUDE"}]}`, "without topicTypes"},
 		{"remote mirror too", `{"groupFilters":[{"name":"*","patternType":"LITERAL","filterType":"INCLUDE","topicTypes":["LOCAL_MIRROR","REMOTE_MIRROR"]}]}`, "REMOTE_MIRROR"},
 		{"prefixed entry", `{"groupFilters":[{"name":"orders-","patternType":"PREFIXED","filterType":"INCLUDE","topicTypes":["LOCAL_MIRROR"]}]}`, "only the * filter"},
+		{"named literal entry", `{"groupFilters":[{"name":"orders","patternType":"LITERAL","filterType":"INCLUDE","topicTypes":["LOCAL_MIRROR"]}]}`, "only the * filter"},
+		{"star prefixed", `{"groupFilters":[{"name":"*","patternType":"PREFIXED","filterType":"INCLUDE","topicTypes":["LOCAL_MIRROR"]}]}`, "only the * filter"},
+		{"star exclusion", `{"groupFilters":[{"name":"*","patternType":"LITERAL","filterType":"EXCLUDE","topicTypes":["LOCAL_MIRROR"]}]}`, "only the * filter"},
+		{"local mirror plus another type", `{"groupFilters":[{"name":"*","patternType":"LITERAL","filterType":"INCLUDE","topicTypes":["LOCAL_MIRROR","OTHER"]}]}`, `only ["LOCAL_MIRROR"] is supported`},
+		{"another type alone", `{"groupFilters":[{"name":"*","patternType":"LITERAL","filterType":"INCLUDE","topicTypes":["OTHER"]}]}`, `only ["LOCAL_MIRROR"] is supported`},
 		{"star plus exclusion", `{"groupFilters":[{"name":"*","patternType":"LITERAL","filterType":"INCLUDE","topicTypes":["LOCAL_MIRROR"]},{"name":"tmp-","patternType":"PREFIXED","filterType":"EXCLUDE"}]}`, "only the * filter"},
 		{"not json", "not json", "is not valid JSON"},
 	} {
