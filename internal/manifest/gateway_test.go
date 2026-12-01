@@ -1027,3 +1027,62 @@ func TestReversibleStatic_SourceRestCredentialsResolve(t *testing.T) {
 	assert.Equal(t, "SRC_KEY", rest.APIKey)
 	assert.Equal(t, "SRC_SECRET", rest.APISecret)
 }
+
+func kafkaCredsFile(t *testing.T, body string) CredentialsRef {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "kafka-creds.yaml")
+	require.NoError(t, os.WriteFile(p, []byte(body), 0600))
+	return CredentialsRef{Path: p}
+}
+
+const apiKeySASLPlain = "sasl_plain:\n  username: CC_KEY\n  password: CC_SECRET\n"
+
+// A Confluent Cloud source has no plaintext listener, so the API-key file that
+// works as the destination's credential must dial TLS as the source's too. The
+// other source types may legitimately be plaintext and are left as written.
+func TestGateway_SourceCredentialsDefaultTLSOnlyForConfluentCloud(t *testing.T) {
+	for typ, wantTLS := range map[string]bool{
+		SourceConfluentCloud:    true,
+		SourceConfluentPlatform: false,
+		SourceApacheKafka:       false,
+		SourceMSK:               false,
+	} {
+		t.Run(typ, func(t *testing.T) {
+			g := &GatewayMigration{Spec: GatewaySpec{Source: GatewaySource{Type: typ, Credentials: kafkaCredsFile(t, apiKeySASLPlain)}}}
+			mc, errs := g.SourceCredentials()
+			require.Empty(t, errs)
+			require.NotNil(t, mc.SASLPlain)
+			assert.Equal(t, wantTLS, mc.SASLPlain.UseTLS)
+		})
+	}
+}
+
+func TestGateway_SourceCredentialsKeepConfluentCloudCACert(t *testing.T) {
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	require.NoError(t, os.WriteFile(ca, []byte("pem"), 0600))
+	g := &GatewayMigration{Spec: GatewaySpec{Source: GatewaySource{
+		Type:        SourceConfluentCloud,
+		Credentials: kafkaCredsFile(t, apiKeySASLPlain+"  ca_cert: "+ca+"\n"),
+	}}}
+	mc, errs := g.SourceCredentials()
+	require.Empty(t, errs)
+	require.NotNil(t, mc.SASLPlain)
+	assert.Equal(t, ca, mc.SASLPlain.CACert)
+	assert.False(t, mc.SASLPlain.UseTLS, "ca_cert already selects TLS")
+}
+
+// Every destination gets the TLS default, whatever its type.
+func TestGateway_DestinationKafkaCredentialsDefaultTLS(t *testing.T) {
+	for _, typ := range []string{TargetConfluentCloud, TargetConfluentPlatform} {
+		t.Run(typ, func(t *testing.T) {
+			g := &GatewayMigration{Spec: GatewaySpec{Target: GatewayTarget{
+				Type:  typ,
+				Kafka: &TargetKafka{ClusterCredentials: kafkaCredsFile(t, apiKeySASLPlain)},
+			}}}
+			mc, errs := g.DestinationKafkaCredentials()
+			require.Empty(t, errs)
+			require.NotNil(t, mc.SASLPlain)
+			assert.True(t, mc.SASLPlain.UseTLS)
+		})
+	}
+}

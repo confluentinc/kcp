@@ -613,16 +613,7 @@ func targetConn(g *manifest.GatewayMigration) (types.KafkaSourceConn, error) {
 	if len(errs) > 0 {
 		return types.KafkaSourceConn{}, manifest.JoinProblems("spec.target.kafka.clusterCredentials", errs)
 	}
-	conn := types.MigrateConn(g.Spec.Target.Kafka.BootstrapServers, creds)
-
-	// Backward-compat parity with migration cutover execute: a Confluent Cloud destination
-	// that supplies neither ca_cert nor an explicit tls signal must still dial
-	// SASL_SSL, not cleartext SASL_PLAINTEXT — the destination is a managed
-	// cluster, always TLS. (A source may legitimately be plaintext.)
-	if sp := conn.AuthMethod.SASLPlain; sp != nil && sp.CACert == "" && !sp.UseTLS {
-		sp.UseTLS = true
-	}
-	return conn, nil
+	return types.MigrateConn(g.Spec.Target.Kafka.BootstrapServers, creds), nil
 }
 
 // adminAuth resolves conn's auth into the shared admin option, and the IAM

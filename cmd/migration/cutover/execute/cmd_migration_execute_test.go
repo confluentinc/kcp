@@ -470,7 +470,7 @@ func TestExecute_DestinationKafkaUsesItsClusterCredentials(t *testing.T) {
 // TestExecute_DestSASLPlainDefaultsToTLS is the backward-compat fix (A.3):
 // the old destination client always dialled SASL_SSL over the public trust
 // store. AdminOptionForAuthMethod maps sasl_plain with no ca_cert/tls to
-// cleartext SASL_PLAINTEXT, so destinationConn must default UseTLS=true when
+// cleartext SASL_PLAINTEXT, so the destination leg must default UseTLS=true when
 // neither is set — the single most important regression to prove, since every
 // existing manifest never sets tls: nor ca_cert: on the destination.
 func TestExecute_DestSASLPlainDefaultsToTLS(t *testing.T) {

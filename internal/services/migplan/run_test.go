@@ -308,7 +308,7 @@ func targetGM(t *testing.T, credsBody string) *manifest.GatewayMigration {
 }
 
 // A Confluent Cloud destination over sasl_plain with neither ca_cert nor an
-// explicit tls signal still dials SASL_SSL: targetConn forces UseTLS.
+// explicit tls signal still dials SASL_SSL.
 func TestTargetConn_SASLPlainWithoutCACertForcesTLS(t *testing.T) {
 	conn, err := targetConn(targetGM(t, "sasl_plain:\n  username: CC_KEY\n  password: CC_SECRET\n"))
 	require.NoError(t, err)
@@ -328,6 +328,25 @@ func TestTargetConn_SASLPlainWithCACertIsLeftAlone(t *testing.T) {
 	require.NotNil(t, conn.AuthMethod.SASLPlain)
 	assert.Equal(t, ca, conn.AuthMethod.SASLPlain.CACert)
 	assert.False(t, conn.AuthMethod.SASLPlain.UseTLS, "a ca_cert destination must not have UseTLS forced on")
+}
+
+// The same API-key file dials the same transport as a Confluent Cloud source
+// and as the destination.
+func TestSourceConn_ConfluentCloudSourceDialsTLSLikeTheTarget(t *testing.T) {
+	g := targetGM(t, "sasl_plain:\n  username: CC_KEY\n  password: CC_SECRET\n")
+	g.Spec.Source = manifest.GatewaySource{
+		Type:             manifest.SourceConfluentCloud,
+		BootstrapServers: []string{"pkc-2.example:9092"},
+		Credentials:      g.Spec.Target.Kafka.ClusterCredentials,
+	}
+
+	src, err := sourceConn(g)
+	require.NoError(t, err)
+	tgt, err := targetConn(g)
+	require.NoError(t, err)
+	require.NotNil(t, src.AuthMethod.SASLPlain)
+	assert.True(t, src.AuthMethod.SASLPlain.UseTLS)
+	assert.Equal(t, tgt.AuthMethod, src.AuthMethod)
 }
 
 func TestBuildReconcileInput_IsTheInternalBuilder(t *testing.T) {

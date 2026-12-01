@@ -402,6 +402,20 @@ func checkDestinationKafkaAuth(mc types.MigrateClusterCredentials) []error {
 	return nil
 }
 
+// withManagedTLS makes a sasl_plain credential that names neither ca_cert nor
+// tls dial SASL_SSL over the public truststore instead of SASL_PLAINTEXT. It is
+// for a cluster that has no plaintext listener: a Confluent Cloud source, and
+// every destination. No sasl_plain field opts back out; a genuinely plaintext
+// cluster uses unauthenticated_plaintext.
+func withManagedTLS(mc types.MigrateClusterCredentials) types.MigrateClusterCredentials {
+	if sp := mc.SASLPlain; sp != nil && sp.CACert == "" && !sp.UseTLS {
+		tls := *sp
+		tls.UseTLS = true
+		mc.SASLPlain = &tls
+	}
+	return mc
+}
+
 // SourceCredentials resolves the source Kafka leg.
 func (g *GatewayMigration) SourceCredentials() (types.MigrateClusterCredentials, []error) {
 	mc, errs := g.Spec.Source.Credentials.ResolveMigrateCluster()
@@ -410,6 +424,9 @@ func (g *GatewayMigration) SourceCredentials() (types.MigrateClusterCredentials,
 	}
 	if errs := checkSourceAuthAgainstType(mc, g.Spec.Source.Type); len(errs) > 0 {
 		return mc, errs
+	}
+	if g.Spec.Source.Type == SourceConfluentCloud {
+		mc = withManagedTLS(mc)
 	}
 	return mc, nil
 }
@@ -428,7 +445,7 @@ func (g *GatewayMigration) DestinationKafkaCredentials() (types.MigrateClusterCr
 	if errs := checkDestinationKafkaAuth(mc); len(errs) > 0 {
 		return mc, errs
 	}
-	return mc, nil
+	return withManagedTLS(mc), nil
 }
 
 // RestCredentials resolves the destination REST leg used to drive the cluster
