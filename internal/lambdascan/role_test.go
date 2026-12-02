@@ -58,6 +58,21 @@ func TestEnsureRole_CreatesMissing(t *testing.T) {
 	assert.Equal(t, ENIManagementPolicyArn, aws.ToString(f.attachIn[0].PolicyArn))
 }
 
+// Two runs created the role at once: the loser reads the winner's role and treats it as existing.
+func TestEnsureRole_ConcurrentCreate(t *testing.T) {
+	f := &fakeIAM{
+		roleArn:   "arn:aws:iam::1:role/kcp-lambda-scanner",
+		getErrs:   []error{&iamtypes.NoSuchEntityException{Message: aws.String("nope")}, nil},
+		createErr: &iamtypes.EntityAlreadyExistsException{Message: aws.String("exists")},
+		attachErr: &smithy.GenericAPIError{Code: "AccessDenied", Message: "no"},
+	}
+	arn, err := (&Client{IAM: f}).EnsureRole(context.Background(), DeployOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, "arn:aws:iam::1:role/kcp-lambda-scanner", arn)
+	require.NotNil(t, f.createIn)
+	assert.Len(t, f.attachIn, 1, "AccessDenied on attach is tolerated as for an existing role")
+}
+
 func TestEnsureRole_NoBoundaryByDefault(t *testing.T) {
 	f := &fakeIAM{getErr: &iamtypes.NoSuchEntityException{}}
 	_, err := (&Client{IAM: f}).EnsureRole(context.Background(), DeployOptions{})
