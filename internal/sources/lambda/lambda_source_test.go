@@ -40,6 +40,7 @@ type fakeScanner struct {
 	cleanupErr  error
 	cleanupCtxs []error // ctx.Err() seen by Cleanup
 	creds       *aws.Credentials
+	roleOpts    []lambdascan.DeployOptions
 }
 
 func (f *fakeScanner) TemporaryCredentials(context.Context) (aws.Credentials, error) {
@@ -55,8 +56,9 @@ func (f *fakeScanner) FetchCode(context.Context, lambdascan.CodeOptions) ([]byte
 	return []byte("zip"), nil
 }
 
-func (f *fakeScanner) EnsureRole(context.Context, lambdascan.DeployOptions) (string, error) {
+func (f *fakeScanner) EnsureRole(_ context.Context, opts lambdascan.DeployOptions) (string, error) {
 	f.calls = append(f.calls, "role")
+	f.roleOpts = append(f.roleOpts, opts)
 	return "arn:aws:iam::123456789012:role/kcp-lambda-scanner", nil
 }
 
@@ -165,6 +167,41 @@ func TestScan_Success(t *testing.T) {
 	// The cluster's own network from the state.
 	assert.Equal(t, []string{"subnet-a"}, f.deployOpts[0].SubnetIDs)
 	assert.Equal(t, []string{"sg-a"}, f.deployOpts[0].SecurityGroupIDs)
+}
+
+// The role is shared by every scan: only the function carries the cluster ARN tag.
+func TestScan_RoleNotTaggedWithCluster(t *testing.T) {
+	f := &fakeScanner{}
+	f.invoke = scanReturning(t, 0, "orders")
+	s, _ := newSource(f, arnA)
+	_, err := s.Scan(context.Background(), sources.ScanOptions{State: testState()})
+	require.NoError(t, err)
+	require.Len(t, f.roleOpts, 1)
+	assert.NotContains(t, f.roleOpts[0].Tags, "kcp-cluster-arn")
+	assert.Equal(t, "kcp", f.roleOpts[0].Tags["created-by"])
+	assert.Equal(t, arnA, f.deployOpts[0].Tags["kcp-cluster-arn"])
+}
+
+// A successful step's warnings reach the terminal and kcp.log, like a local scan's.
+func TestScan_SuccessShowsWarnings(t *testing.T) {
+	var records []slog.Record
+	prev := logging.File()
+	logging.SetFile(slog.New(recordHandler{&records}))
+	t.Cleanup(func() { logging.SetFile(prev) })
+
+	f := &fakeScanner{}
+	f.invoke = scanReturning(t, 0, "orders")
+	s, out := newSource(f, arnA)
+	_, err := s.Scan(context.Background(), sources.ScanOptions{State: testState()})
+	require.NoError(t, err)
+	assert.Contains(t, out.String(), "   WARN boom\n")
+	var warned []string
+	for _, r := range records {
+		if r.Level == slog.LevelWarn {
+			warned = append(warned, r.Message)
+		}
+	}
+	assert.Equal(t, []string{"WARN boom"}, warned)
 }
 
 func TestScan_OnlyTemporaryCredentialsAndTargetClusterInEvent(t *testing.T) {
