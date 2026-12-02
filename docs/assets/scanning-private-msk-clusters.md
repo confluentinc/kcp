@@ -10,7 +10,7 @@ Use `--via-lambda` when the MSK brokers are private and your machine cannot reac
 
 ## Run the scan
 
-Run [`kcp discover`](command-reference/index.md) first, so that `kcp-state.json` and `msk-credentials.yaml` exist and exactly one authentication method is enabled for the cluster. Then pass each cluster to scan with `--cluster-arn`:
+Run [`kcp discover`](command-reference/discover.md) first, so that `kcp-state.json` and `msk-credentials.yaml` exist and exactly one authentication method is enabled for the cluster. Then pass each cluster to scan with `--cluster-arn`:
 
 ```shell
 kcp scan clusters --source-type msk \
@@ -29,7 +29,7 @@ For each cluster, kcp:
 1. Creates the `kcp-lambda-scanner` IAM execution role if it does not exist, and attaches the `AWSLambdaENIManagementAccess` policy to it. The role is kept after the scan.
 2. Downloads the Lambda code and creates a function named `kcp-scan-<random>` in the cluster's subnets and security groups.
 3. Invokes the function. It runs the scan and returns the result.
-4. Deletes the function. This also happens when the scan fails or you press Ctrl-C.
+4. Deletes the function. This also happens when the scan fails or you press Ctrl-C. Pressing Ctrl-C a second time exits at once, without deleting the function.
 5. Merges the scanned cluster into your state file.
 
 Clusters are scanned one after the other, with one function each.
@@ -46,6 +46,8 @@ The function code is the `kcp-lambda-scanner.zip` asset of the kcp release that 
 The function runs in the subnets and security groups you choose. They must allow traffic to the MSK brokers. The scan reads the broker addresses from the state file and signs MSK IAM authentication locally, so it makes no AWS API calls from inside the VPC: no NAT gateway or VPC endpoint is needed.
 
 By default kcp uses the cluster's own subnets and security groups, taken from the state file or from `kafka:DescribeClusterV2`. The brokers' security group must then allow traffic from itself. If it does not, use the overrides below.
+
+A function can only be in one VPC. For an MSK Serverless cluster with more than one VPC configuration, kcp uses the first one and prints which subnets and security groups it chose. To use another, pass `--lambda-subnet-ids` and `--lambda-security-group-ids`.
 
 ## Overrides
 
@@ -132,7 +134,7 @@ Other limits:
 
 ## If cleanup fails
 
-If kcp cannot delete the function, it prints the command to delete it by hand and exits with a non-zero code, even if the scan itself succeeded. The command looks like this:
+A function in a VPC can stay Pending for a few minutes, and cannot be deleted until it leaves that state, so kcp keeps retrying the delete for up to 3 minutes. If kcp cannot delete the function, it prints the command to delete it by hand and exits with a non-zero code, even if the scan itself succeeded. The command looks like this:
 
 ```shell
 aws lambda delete-function --function-name kcp-scan-<random> --region <region>
