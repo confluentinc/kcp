@@ -20,7 +20,7 @@ kcp scan clusters --source-type msk \
     --cluster-arn arn:aws:kafka:eu-west-1:123456789012:cluster/orders/abcd-1234
 ```
 
-`--cluster-arn` is required with `--via-lambda`. Repeat the flag, or separate the ARNs with commas, to scan more than one cluster. If any cluster fails, kcp stops and writes nothing, including clusters that already finished in that run. Rerun with the failed ARN, or scan clusters one per run.
+`--cluster-arn` is required with `--via-lambda`. Repeat the flag, or separate the ARNs with commas, to scan more than one cluster. If any cluster fails, kcp stops and writes nothing, including clusters that already finished in that run. Fix the cause and rerun with all the ARNs, or scan clusters one per run so each finished scan is saved.
 
 ## What happens
 
