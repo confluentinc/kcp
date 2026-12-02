@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -39,6 +40,8 @@ const (
 	redacted            = "***"
 	maxWarnings         = 40
 	maxWarnLineLen      = 600
+	// maxLogB64Bytes caps log_gzip_b64 (base64 of the gzipped kcp.log); the newest lines are kept.
+	maxLogB64Bytes = 1 << 20
 )
 
 // authMethods are the values accepted for auth_method (the auth_method keys of msk-credentials.yaml).
@@ -130,6 +133,8 @@ type result struct {
 	StateGzipB64    string          `json:"state_gzip_b64,omitempty"`   // otherwise
 	StateBytes      int             `json:"state_bytes"`                // uncompressed size
 	CredentialsYAML string          `json:"credentials_yaml,omitempty"` // from discover (no secrets: auth methods + bootstrap)
+	LogGzipB64      string          `json:"log_gzip_b64,omitempty"`     // gzip + base64 of this invocation's scrubbed kcp.log
+	LogTruncated    bool            `json:"log_truncated,omitempty"`    // oldest log lines (or the whole log) were dropped
 	Error           string          `json:"error,omitempty"`
 
 	// fatal marks hard failures (bad event, working-dir setup) that are reported to the Lambda
@@ -600,8 +605,59 @@ func (h *handler) handle(ctx context.Context, ev event) result {
 			r.CredentialsYAML = string(red)
 		}
 	}
+	// After every step, so the scrubber holds every secret read during the invoke.
+	if r.LogGzipB64, r.LogTruncated, err = collectLog(dir, maxLogB64Bytes, scrub); err != nil {
+		r.addError("kcp.log withheld: " + err.Error())
+	}
 	r.DurationMs = time.Since(start).Milliseconds()
 	return r
+}
+
+// collectLog returns this invocation's kcp.log (rotated backups first, oldest to newest),
+// scrubbed, gzipped and base64-encoded. If the encoding exceeds maxB64 it keeps the newest whole
+// lines that fit and reports truncated. No log yields "".
+func collectLog(dir string, maxB64 int, scrub scrubber) (string, bool, error) {
+	// lumberjack names backups kcp-<timestamp>.log, so a lexical sort is chronological.
+	files, _ := filepath.Glob(filepath.Join(dir, "kcp-*.log"))
+	sort.Strings(files)
+	files = append(files, filepath.Join(dir, "kcp.log"))
+	var raw []byte
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", false, err
+		}
+		raw = append(raw, b...)
+	}
+	if len(raw) == 0 {
+		return "", false, nil
+	}
+	// Scrub before compressing or cutting, so a secret cannot be cut in half.
+	log := scrub.apply(string(raw))
+	truncated := false
+	for range 8 {
+		enc, err := gzipBase64([]byte(log))
+		if err != nil {
+			return "", false, err
+		}
+		if len(enc) <= maxB64 {
+			return enc, truncated, nil
+		}
+		// Keep a proportional tail (with 10% headroom), cut at a line boundary.
+		keep := int(float64(len(log)) * float64(maxB64) / float64(len(enc)) * 0.9)
+		cut := len(log) - keep
+		if i := strings.IndexByte(log[cut:], '\n'); i >= 0 {
+			cut += i + 1
+		}
+		log, truncated = log[cut:], true
+		if log == "" {
+			break
+		}
+	}
+	return "", true, nil
 }
 
 // scrubber masks known secret values in anything returned to the caller.
