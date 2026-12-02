@@ -320,6 +320,12 @@ func (s *Source) clusterResult(arn, name string, res *lambdascan.Result) (*sourc
 		logging.File().Warn(w, "source", "lambda", "cluster", arn)
 	}
 	info := scanned.KafkaAdminClientInformation
+	// The event carries no earlier scan data (lambdascan.TrimState), so a cluster the Lambda
+	// really scanned comes back with its Kafka cluster ID. Without it, kcp skipped the cluster
+	// even if the step exited 0 (for example a zip whose skip detection does not match).
+	if info.ClusterID == "" {
+		return nil, fmt.Errorf("cluster %s: the Lambda returned no scan results for the cluster (see the Lambda log in kcp.log); the state file was not changed", arn)
+	}
 	s.say("   scan-clusters finished in %s\n", (time.Duration(step.DurationMs) * time.Millisecond).Round(time.Second))
 	return &sources.ClusterScanResult{
 		Identifier:         sources.ClusterIdentifier{Name: name, UniqueID: arn},

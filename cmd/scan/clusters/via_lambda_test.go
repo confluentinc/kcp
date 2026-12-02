@@ -161,7 +161,7 @@ func TestViaLambda_UpsertsOnlyScannedCluster(t *testing.T) {
 
 func TestViaLambda_RepeatedClusterArnScannedOnce(t *testing.T) {
 	statePath, credsPath := writeViaLambdaFiles(t)
-	f := &fakeLambdaScanner{setInfo: func(info *types.KafkaAdminClientInformation) {}}
+	f := &fakeLambdaScanner{setInfo: func(info *types.KafkaAdminClientInformation) { info.ClusterID = "id-a" }}
 	require.NoError(t, runViaLambda(t, f, statePath, credsPath, "--cluster-arn", viaArnA+","+viaArnA, "--cluster-arn", viaArnA))
 	assert.Equal(t, 1, f.cleanups)
 }

@@ -418,3 +418,27 @@ func TestScan_FifteenMinuteCredentialsAllowed(t *testing.T) {
 	_, err := s.Scan(context.Background(), sources.ScanOptions{State: testState()})
 	require.NoError(t, err)
 }
+
+// Exit code 0 but no Kafka cluster ID: the Lambda skipped the cluster; nothing is accepted.
+func TestScan_NoClusterIDMeansNotScanned(t *testing.T) {
+	f := &fakeScanner{}
+	f.invoke = scanReturning(t, 0, "orders")
+	inner := f.invoke
+	f.invoke = func(ctx context.Context, ev lambdascan.Event) (*lambdascan.Result, error) {
+		res, err := inner(ctx, ev)
+		if err != nil {
+			return nil, err
+		}
+		st, err := res.ParseState()
+		require.NoError(t, err)
+		st.MSKSources.Regions[0].Clusters[0].KafkaAdminClientInformation.ClusterID = ""
+		b, err := json.Marshal(st)
+		require.NoError(t, err)
+		res.State, res.StateGzipB64 = b, ""
+		return res, nil
+	}
+	s, _ := newSource(f, arnA)
+	_, err := s.Scan(context.Background(), sources.ScanOptions{State: testState()})
+	require.ErrorContains(t, err, "returned no scan results")
+	assert.Equal(t, "cleanup", f.calls[len(f.calls)-1])
+}
