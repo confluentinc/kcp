@@ -235,6 +235,7 @@ func TestViaLambda_FlagValidation(t *testing.T) {
 		{[]string{"--metrics", "jolokia"}, "--metrics cannot be used with --via-lambda"},
 		{[]string{"--skip-topics"}, "--skip-topics cannot be used with --via-lambda"},
 		{[]string{"--cluster-arn", "bogus"}, "invalid MSK cluster ARN"},
+		{[]string{"--cluster-arn", viaArnB, "--lambda-subnet-ids", "subnet-1"}, "apply to a single --cluster-arn"},
 	} {
 		err := runViaLambda(t, f, statePath, credsPath, tc.extra...)
 		require.ErrorContains(t, err, tc.want, tc.extra)

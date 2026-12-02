@@ -279,7 +279,7 @@ func TestScan_CleanupOnEveryFailure(t *testing.T) {
 		"invoke error": func(f *fakeScanner) { f.invokeErr = errors.New("read timeout") },
 		"wait error":   func(f *fakeScanner) { f.waitErr = errors.New("Failed") },
 		"credentials expire too soon": func(f *fakeScanner) {
-			f.creds = &aws.Credentials{AccessKeyID: "ASIA", SecretAccessKey: "s", SessionToken: "t", CanExpire: true, Expires: time.Now().Add(5 * time.Minute)}
+			f.creds = &aws.Credentials{AccessKeyID: "ASIA", SecretAccessKey: "s", SessionToken: "t", CanExpire: true, Expires: time.Now().Add(2 * time.Minute)}
 		},
 		"no step": func(f *fakeScanner) {
 			f.invoke = func(context.Context, lambdascan.Event) (*lambdascan.Result, error) {
@@ -408,4 +408,13 @@ func gzipB64(t *testing.T, s string) string {
 	require.NoError(t, err)
 	require.NoError(t, zw.Close())
 	return base64.StdEncoding.EncodeToString(buf.Bytes())
+}
+
+// A default assume-role session (15 minutes) is enough for a scan: kcp warns, it does not refuse.
+func TestScan_FifteenMinuteCredentialsAllowed(t *testing.T) {
+	f := &fakeScanner{creds: &aws.Credentials{AccessKeyID: "ASIA", SecretAccessKey: "s", SessionToken: "t", CanExpire: true, Expires: time.Now().Add(15 * time.Minute)}}
+	f.invoke = scanReturning(t, 0, "orders")
+	s, _ := newSource(f, arnA)
+	_, err := s.Scan(context.Background(), sources.ScanOptions{State: testState()})
+	require.NoError(t, err)
 }
