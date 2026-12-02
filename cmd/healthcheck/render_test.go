@@ -156,8 +156,8 @@ func TestRenderClusterHealthcheck_AclsNotScanned(t *testing.T) {
 
 	out := RenderClusterHealthcheck(cluster, fixedTime).String()
 
-	if !strings.Contains(out, "_ACLs not scanned") {
-		t.Errorf("expected not-scanned ACL note\n---\n%s", out)
+	if !strings.Contains(out, "_ACLs not recorded") {
+		t.Errorf("expected not-recorded ACL note\n---\n%s", out)
 	}
 	if strings.Contains(out, "_No ACLs found._") {
 		t.Errorf("nil ACLs rendered as none found\n---\n%s", out)

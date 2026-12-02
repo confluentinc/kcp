@@ -100,7 +100,7 @@ func renderTopicsSection(m *markdown.Markdown, info *types.KafkaAdminClientInfor
 
 func renderAclsSection(m *markdown.Markdown, info *types.KafkaAdminClientInformation) {
 	if info.Acls == nil {
-		m.AddParagraph("_ACLs not scanned (skipped, MSK Serverless, or the scanning principal is not authorized to describe ACLs)._")
+		m.AddParagraph("_ACLs not recorded: skipped, MSK Serverless, the scanning principal is not authorized to describe ACLs, or the cluster was scanned by an older kcp that stored \"no ACLs\" this way._")
 		return
 	}
 	if len(info.Acls) == 0 {

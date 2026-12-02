@@ -14,6 +14,8 @@ interface Acl {
 export const createAclMigrationScriptsWizardConfig = (clusterKey: string, sourceType: 'msk' | 'osk' = 'msk'): WizardConfig => {
   const clusterData = getClusterDataBySourceType(sourceType, clusterKey)
 
+  // null = ACLs not recorded (not scanned, or an older kcp); [] = scanned, none.
+  const aclsRecorded = clusterData?.kafka_admin_client_information?.acls != null
   const acls: Acl[] = clusterData?.kafka_admin_client_information?.acls || []
 
   // Build a map of principal -> ACLs
@@ -76,7 +78,9 @@ export const createAclMigrationScriptsWizardConfig = (clusterKey: string, source
       acl_principal_selection: {
         meta: {
           title: 'ACL Migration | Select Principals',
-          description: `Select the principals you wish to migrate along with their ACLs to Confluent Cloud from ${clusterData?.name}.`,
+          description: aclsRecorded
+            ? `Select the principals you wish to migrate along with their ACLs to Confluent Cloud from ${clusterData?.name}.`
+            : `No ACLs are recorded for ${clusterData?.name}: they were not scanned (skipped, or the scanning principal is not authorized to describe ACLs) or were scanned by an older kcp. Grant DESCRIBE on the CLUSTER resource if needed and rerun kcp scan clusters.`,
           schema: {
             type: 'object',
             properties: {
