@@ -210,7 +210,8 @@ func (s *Source) scanCluster(ctx context.Context, state *types.State, arn string
 		ZipBytes:         s.code,
 		Tags:             map[string]string{"created-by": "kcp", "kcp-cluster-arn": arn},
 	}
-	roleArn, err := sc.EnsureRole(ctx, deploy)
+	// The role is shared by every scan (and kept): tag it with nothing cluster-specific.
+	roleArn, err := sc.EnsureRole(ctx, lambdascan.DeployOptions{Tags: map[string]string{"created-by": "kcp"}})
 	if err != nil {
 		return nil, err
 	}
@@ -305,6 +306,11 @@ func (s *Source) clusterResult(arn, name string, res *lambdascan.Result) (*sourc
 	scanned, err := lambdascan.FindCluster(returned, arn)
 	if err != nil {
 		return nil, fmt.Errorf("cluster %s missing from the state returned by the Lambda: %w", arn, err)
+	}
+	// Like a local scan's console WARN lines: shown on the terminal and recorded in kcp.log.
+	for _, w := range step.Warnings {
+		_, _ = fmt.Fprintf(s.opts.Out, "   %s\n", w)
+		logging.File().Warn(w, "source", "lambda", "cluster", arn)
 	}
 	info := scanned.KafkaAdminClientInformation
 	s.say("   scan-clusters finished in %s\n", (time.Duration(step.DurationMs) * time.Millisecond).Round(time.Second))
