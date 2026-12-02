@@ -172,6 +172,33 @@ func TestInvoke_RetriesResourceConflict(t *testing.T) {
 	assert.Len(t, *sleeps, 1)
 }
 
+func TestInvoke_RetriesTooManyRequests(t *testing.T) {
+	l := &fakeLambda{
+		invokeErrs: []error{
+			&lambdatypes.TooManyRequestsException{Message: aws.String("Rate Exceeded")},
+			&lambdatypes.TooManyRequestsException{Message: aws.String("Rate Exceeded")},
+		},
+		invokeOut: okInvoke(t, Result{}),
+	}
+	c, sleeps := newTestClient(l)
+	_, err := c.Invoke(context.Background(), "fn", Event{})
+	require.NoError(t, err)
+	assert.Len(t, l.invokeIn, 3)
+	assert.Equal(t, []time.Duration{2 * time.Second, 4 * time.Second}, *sleeps)
+}
+
+func TestInvoke_TooManyRequestsGivesUp(t *testing.T) {
+	errs := make([]error, invokeRetryAttempts)
+	for i := range errs {
+		errs[i] = &lambdatypes.TooManyRequestsException{Message: aws.String("Rate Exceeded")}
+	}
+	l := &fakeLambda{invokeErrs: errs}
+	c, _ := newTestClient(l)
+	_, err := c.Invoke(context.Background(), "fn", Event{})
+	require.ErrorContains(t, err, "Rate Exceeded")
+	assert.Len(t, l.invokeIn, invokeRetryAttempts)
+}
+
 func TestInvoke_OtherErrorNotRetried(t *testing.T) {
 	l := &fakeLambda{invokeErrs: []error{errors.New("timeout")}}
 	c, _ := newTestClient(l)
@@ -220,6 +247,36 @@ func TestCleanup_FailureCarriesManualCommand(t *testing.T) {
 	require.ErrorContains(t, err, "aws lambda delete-function --function-name kcp-scan-abc --region us-east-1")
 }
 
+func TestCleanup_RetriesPendingAndThrottled(t *testing.T) {
+	l := &fakeLambda{deleteErrs: []error{
+		&lambdatypes.ResourceConflictException{Message: aws.String("Pending")},
+		&lambdatypes.TooManyRequestsException{Message: aws.String("Rate Exceeded")},
+	}}
+	c, sleeps := newTestClient(l)
+	require.NoError(t, c.Cleanup(context.Background(), "fn"))
+	assert.Len(t, l.deleted, 3)
+	assert.Equal(t, []time.Duration{2 * time.Second, 4 * time.Second}, *sleeps)
+}
+
+func TestCleanup_PendingGivesUpWithManualCommand(t *testing.T) {
+	l := &fakeLambda{deleteErr: &lambdatypes.ResourceConflictException{Message: aws.String("Pending")}}
+	c, _ := newTestClient(l)
+	err := c.Cleanup(context.Background(), "kcp-scan-abc")
+	require.ErrorContains(t, err, "Pending")
+	require.ErrorContains(t, err, "aws lambda delete-function --function-name kcp-scan-abc")
+	assert.Len(t, l.deleted, deleteRetryAttempts)
+}
+
+func TestCleanup_PendingStopsOnCancel(t *testing.T) {
+	l := &fakeLambda{deleteErr: &lambdatypes.ResourceConflictException{Message: aws.String("Pending")}}
+	c, _ := newTestClient(l)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := c.Cleanup(ctx, "kcp-scan-abc")
+	require.ErrorContains(t, err, "delete it manually with")
+	assert.Len(t, l.deleted, 1)
+}
+
 // AWS refused the request (API error): nothing exists, nothing to clean up. A transport error or
 // cancellation has an unknown outcome: the name is returned so the caller's cleanup runs.
 func TestDeploy_CreateErrorOutcome(t *testing.T) {
@@ -247,8 +304,23 @@ func TestDeploy_CreateErrorOutcome(t *testing.T) {
 
 	unknown := &fakeLambda{createErrs: []error{context.Canceled}}
 	c, _ = newTestClient(unknown)
-	fn, err = c.Deploy(context.Background(), "arn:role", deployOpts())
+	fn, err = c.Deploy(context.Background(), "arn:role", generated)
 	require.ErrorIs(t, err, context.Canceled)
 	require.NotNil(t, fn)
-	assert.Equal(t, "kcp-scan-test", fn.Name)
+	assert.Contains(t, fn.Name, "kcp-scan-")
+}
+
+// A caller-supplied name is never claimed, whatever the create error.
+func TestDeploy_CallerNamedNeverClaimed(t *testing.T) {
+	for _, createErr := range []error{
+		context.Canceled,
+		errors.New("connection reset"),
+		&smithy.GenericAPIError{Code: "ResourceConflictException", Message: "Function already exist"},
+		&smithy.GenericAPIError{Code: "AccessDeniedException", Message: "no"},
+	} {
+		c, _ := newTestClient(&fakeLambda{createErrs: []error{createErr}})
+		fn, err := c.Deploy(context.Background(), "arn:role", deployOpts())
+		require.Error(t, err)
+		assert.Nil(t, fn, "%v", createErr)
+	}
 }

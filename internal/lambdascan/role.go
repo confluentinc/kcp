@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
 	iamtypes "github.com/aws/aws-sdk-go-v2/service/iam/types"
+	"github.com/aws/smithy-go"
 )
 
 const (
@@ -42,19 +44,22 @@ func (o DeployOptions) roleName() string {
 	return o.RoleName
 }
 
-// EnsureRole returns the ARN of the execution role. A role that already exists is used as-is (an
-// admin may have pre-provisioned it, granting only iam:GetRole and iam:PassRole); a missing one is
-// created and AWSLambdaENIManagementAccess attached to it. It never deletes.
+// EnsureRole returns the ARN of the execution role, creating it when missing. It always attaches
+// AWSLambdaENIManagementAccess (idempotent), which repairs a role an earlier failed run created
+// without it. For a role that already exists, AccessDenied on the attach is tolerated: an admin
+// may have pre-provisioned it, granting only iam:GetRole and iam:PassRole. It never deletes.
 func (c *Client) EnsureRole(ctx context.Context, opts DeployOptions) (string, error) {
 	name := opts.roleName()
 	out, err := c.IAM.GetRole(ctx, &iam.GetRoleInput{RoleName: aws.String(name)})
 	var roleArn string
+	existed := false
 	switch {
 	case err == nil:
 		if out.Role == nil {
 			return "", fmt.Errorf("iam:GetRole returned no role for %s", name)
 		}
-		return aws.ToString(out.Role.Arn), nil
+		roleArn = aws.ToString(out.Role.Arn)
+		existed = true
 	case isNoSuchEntity(err):
 		in := &iam.CreateRoleInput{
 			RoleName:                 aws.String(name),
@@ -81,9 +86,22 @@ func (c *Client) EnsureRole(ctx context.Context, opts DeployOptions) (string, er
 		RoleName:  aws.String(name),
 		PolicyArn: aws.String(ENIManagementPolicyArn),
 	}); err != nil {
+		if existed && isAccessDenied(err) {
+			slog.Debug("not allowed to attach the ENI management policy to the existing IAM role; using it as-is", "role", name, "error", err)
+			return roleArn, nil
+		}
 		return "", fmt.Errorf("failed to attach %s to IAM role %s: %w", ENIManagementPolicyArn, name, err)
 	}
 	return roleArn, nil
+}
+
+func isAccessDenied(err error) bool {
+	var apiErr smithy.APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	code := apiErr.ErrorCode()
+	return code == "AccessDenied" || code == "AccessDeniedException"
 }
 
 func isNoSuchEntity(err error) bool {
