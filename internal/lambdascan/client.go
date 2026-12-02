@@ -107,6 +107,12 @@ func (c *Client) TemporaryCredentials(ctx context.Context) (aws.Credentials, err
 	if c.Credentials == nil {
 		return aws.Credentials{}, fmt.Errorf("no AWS credentials configured")
 	}
+	// The SDK's cache returns the session minted at the first AWS call (minutes ago, before the
+	// role and function were set up). Drop it so a refreshable provider (assume-role, SSO) mints a
+	// fresh session for the function; static or env credentials are unaffected.
+	if cache, ok := c.Credentials.(*aws.CredentialsCache); ok {
+		cache.Invalidate()
+	}
 	creds, err := c.Credentials.Retrieve(ctx)
 	if err != nil {
 		return aws.Credentials{}, fmt.Errorf("failed to retrieve AWS credentials: %w", err)

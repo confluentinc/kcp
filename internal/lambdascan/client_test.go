@@ -3,8 +3,10 @@ package lambdascan
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
@@ -78,4 +80,21 @@ func (customHTTPClient) Do(*http.Request) (*http.Response, error) { return nil, 
 func TestNew_KeepsCustomHTTPClient(t *testing.T) {
 	c := New(aws.Config{Region: "eu-west-1", HTTPClient: customHTTPClient{}})
 	assert.Equal(t, customHTTPClient{}, c.Lambda.(*lambda.Client).Options().HTTPClient)
+}
+
+// A cached refreshable session is dropped, so the function gets freshly minted credentials.
+func TestTemporaryCredentials_RefreshesCachedSession(t *testing.T) {
+	n := 0
+	provider := aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+		n++
+		return aws.Credentials{AccessKeyID: "ASIA", SecretAccessKey: "s", SessionToken: fmt.Sprintf("t%d", n), CanExpire: true, Expires: time.Now().Add(time.Hour)}, nil
+	})
+	cache := aws.NewCredentialsCache(provider)
+	_, err := cache.Retrieve(context.Background()) // minted at the first AWS call
+	require.NoError(t, err)
+
+	c := &Client{Credentials: cache}
+	creds, err := c.TemporaryCredentials(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, "t2", creds.SessionToken)
 }
