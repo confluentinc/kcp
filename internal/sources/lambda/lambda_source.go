@@ -24,8 +24,9 @@ import (
 )
 
 // DefaultCleanupTimeout bounds deleting the function, which runs on a fresh context so it also
-// happens after Ctrl-C.
-const DefaultCleanupTimeout = 2 * time.Minute
+// happens after Ctrl-C. A VPC function can stay Pending for 1-3 minutes and cannot be deleted
+// until it leaves Pending.
+const DefaultCleanupTimeout = 3 * time.Minute
 
 // minCredentialLifetime is how long the credentials sent to the function must stay valid: the
 // function's 15-minute timeout plus a margin.
@@ -95,7 +96,7 @@ func DefaultScanner(ctx context.Context, region string) (Scanner, error) {
 }
 
 // DescribeClusterNetwork reads a cluster's client subnets and security groups with
-// kafka:DescribeClusterV2 (provisioned or serverless).
+// kafka:DescribeClusterV2 (provisioned or serverless; for serverless, its first VPC config only).
 func DescribeClusterNetwork(ctx context.Context, region, clusterArn string) ([]string, []string, error) {
 	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
 	if err != nil {
@@ -111,10 +112,7 @@ func DescribeClusterNetwork(ctx context.Context, region, clusterArn string) ([]s
 			subnets, sgs = p.BrokerNodeGroupInfo.ClientSubnets, p.BrokerNodeGroupInfo.SecurityGroups
 		}
 		if s := info.Serverless; s != nil {
-			for _, vc := range s.VpcConfigs {
-				subnets = append(subnets, vc.SubnetIds...)
-				sgs = append(sgs, vc.SecurityGroupIds...)
-			}
+			subnets, sgs = lambdascan.ServerlessNetwork(clusterArn, s.VpcConfigs)
 		}
 	}
 	return subnets, sgs, nil

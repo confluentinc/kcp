@@ -341,6 +341,12 @@ func runScanClusters(cmd *cobra.Command, args []string) error {
 		var stop context.CancelFunc
 		ctx, stop = signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
 		defer stop()
+		// After the first signal cancels ctx, restore the default handling so a second Ctrl-C
+		// ends the process (skipping the cleanup) instead of being swallowed.
+		go func() {
+			<-ctx.Done()
+			stop()
+		}()
 	}
 
 	// Load or create state file
