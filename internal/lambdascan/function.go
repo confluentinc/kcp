@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/aws/smithy-go"
 	"strings"
 	"time"
 
@@ -87,7 +88,15 @@ func (c *Client) Deploy(ctx context.Context, roleArn string, opts DeployOptions)
 		backoff = min(backoff*2, maxBackoff)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("failed to create Lambda function %s: %w", name, err)
+		err = fmt.Errorf("failed to create Lambda function %s: %w", name, err)
+		// An API error means AWS refused the request: nothing was created. Anything else
+		// (cancelled, timed out, connection dropped) has an unknown outcome, so return the name
+		// and let the caller's cleanup delete it if it exists.
+		var apiErr smithy.APIError
+		if !errors.As(err, &apiErr) {
+			return &Function{Name: name}, err
+		}
+		return nil, err
 	}
 
 	fn := &Function{Name: name, Arn: aws.ToString(out.FunctionArn)}
