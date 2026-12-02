@@ -42,8 +42,9 @@ func (o DeployOptions) roleName() string {
 	return o.RoleName
 }
 
-// EnsureRole returns the ARN of the execution role, creating it if it does not exist, and makes
-// sure AWSLambdaENIManagementAccess is attached (attaching is idempotent). It never deletes.
+// EnsureRole returns the ARN of the execution role. A role that already exists is used as-is (an
+// admin may have pre-provisioned it, granting only iam:GetRole and iam:PassRole); a missing one is
+// created and AWSLambdaENIManagementAccess attached to it. It never deletes.
 func (c *Client) EnsureRole(ctx context.Context, opts DeployOptions) (string, error) {
 	name := opts.roleName()
 	out, err := c.IAM.GetRole(ctx, &iam.GetRoleInput{RoleName: aws.String(name)})
@@ -53,7 +54,7 @@ func (c *Client) EnsureRole(ctx context.Context, opts DeployOptions) (string, er
 		if out.Role == nil {
 			return "", fmt.Errorf("iam:GetRole returned no role for %s", name)
 		}
-		roleArn = aws.ToString(out.Role.Arn)
+		return aws.ToString(out.Role.Arn), nil
 	case isNoSuchEntity(err):
 		in := &iam.CreateRoleInput{
 			RoleName:                 aws.String(name),

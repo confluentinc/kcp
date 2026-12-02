@@ -85,6 +85,10 @@ func ClusterCredentials(creds *types.Credentials, clusterArn string) (*types.Cre
 
 // TrimState returns a state holding only the region and cluster entry for clusterArn: all the
 // handler needs, and it keeps the request under the 6 MB invoke limit.
+//
+// The cluster entry keeps only AWSClientInformation, so the cluster the Lambda returns carries
+// only the fresh scan, not the local entry's earlier data (e.g. metrics, costs). Callers must
+// merge it into their state (KafkaAdminClientInformation.MergeFrom), not replace the entry.
 func TrimState(state *types.State, clusterArn string) (*types.State, error) {
 	cluster, err := FindCluster(state, clusterArn)
 	if err != nil {
@@ -109,7 +113,9 @@ func TrimState(state *types.State, clusterArn string) (*types.State, error) {
 }
 
 // BuildEvent builds the scan-clusters event for clusterArn from the local state and credentials
-// file. Only tmp (temporary credentials) goes into the event.
+// file. Only tmp (temporary credentials) goes into the event. The state is trimmed (TrimState),
+// so the result's cluster carries only the fresh scan: merge it into the local state (MergeFrom),
+// do not replace the entry.
 func BuildEvent(state *types.State, creds *types.Credentials, clusterArn string, tmp aws.Credentials) (Event, error) {
 	region, err := RegionFromArn(clusterArn)
 	if err != nil {

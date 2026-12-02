@@ -3,10 +3,13 @@ package lambdascan
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/lambda"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -57,4 +60,22 @@ func TestNew_UsesCallerConfig(t *testing.T) {
 	assert.NotNil(t, c.IAM)
 	assert.NotNil(t, c.Lambda)
 	assert.NotNil(t, c.STS)
+}
+
+func TestNew_KeepsCallerTransportOptions(t *testing.T) {
+	bc := awshttp.NewBuildableClient().WithTransportOptions(func(tr *http.Transport) { tr.MaxIdleConns = 7 })
+	c := New(aws.Config{Region: "eu-west-1", HTTPClient: bc})
+	got, ok := c.Lambda.(*lambda.Client).Options().HTTPClient.(*awshttp.BuildableClient)
+	require.True(t, ok)
+	assert.Equal(t, 7, got.GetTransport().MaxIdleConns, "the caller's transport options are kept")
+	assert.Equal(t, InvokeReadTimeout, got.GetTimeout())
+}
+
+type customHTTPClient struct{}
+
+func (customHTTPClient) Do(*http.Request) (*http.Response, error) { return nil, errors.New("unused") }
+
+func TestNew_KeepsCustomHTTPClient(t *testing.T) {
+	c := New(aws.Config{Region: "eu-west-1", HTTPClient: customHTTPClient{}})
+	assert.Equal(t, customHTTPClient{}, c.Lambda.(*lambda.Client).Options().HTTPClient)
 }

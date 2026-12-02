@@ -93,9 +93,14 @@ func (c *Client) Deploy(ctx context.Context, roleArn string, opts DeployOptions)
 		// (cancelled, timed out, connection dropped) has an unknown outcome, so return the name
 		// and let the caller's cleanup delete it if it exists.
 		// ResourceConflictException also means it may exist: the SDK retries a request whose
-		// response was lost, and the retry finds the function the first attempt created.
+		// response was lost, and the retry finds the function the first attempt created. That
+		// holds only for a name Deploy generated: a caller-supplied name may be someone else's
+		// existing function, which must never be claimed (and so deleted).
 		var apiErr smithy.APIError
-		if !errors.As(err, &apiErr) || apiErr.ErrorCode() == "ResourceConflictException" {
+		if !errors.As(err, &apiErr) {
+			return &Function{Name: name}, err
+		}
+		if apiErr.ErrorCode() == "ResourceConflictException" && opts.FunctionName == "" {
 			return &Function{Name: name}, err
 		}
 		return nil, err
@@ -155,6 +160,14 @@ func (c *Client) WaitActive(ctx context.Context, name string, progress func(stat
 	}
 }
 
+// invokeOnce sends one Invoke call bounded by InvokeReadTimeout, which also covers a caller's HTTP
+// client that New left without that timeout.
+func (c *Client) invokeOnce(ctx context.Context, in *lambda.InvokeInput, optFns ...func(*lambda.Options)) (*lambda.InvokeOutput, error) {
+	ctx, cancel := context.WithTimeout(ctx, InvokeReadTimeout)
+	defer cancel()
+	return c.Lambda.Invoke(ctx, in, optFns...)
+}
+
 // Invoke runs the function synchronously with ev and returns the decoded result. It retries
 // ResourceConflictException (function still Pending). A function error (bad event) is an error.
 func (c *Client) Invoke(ctx context.Context, name string, ev Event) (*Result, error) {
@@ -176,7 +189,7 @@ func (c *Client) Invoke(ctx context.Context, name string, ev Event) (*Result, er
 	var out *lambda.InvokeOutput
 	backoff := 2 * time.Second
 	for attempt := 1; ; attempt++ {
-		out, err = c.Lambda.Invoke(ctx, in, noRetry)
+		out, err = c.invokeOnce(ctx, in, noRetry)
 		var conflict *lambdatypes.ResourceConflictException
 		if err == nil || !errors.As(err, &conflict) || attempt == invokeRetryAttempts {
 			break

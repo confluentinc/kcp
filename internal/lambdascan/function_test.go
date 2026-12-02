@@ -229,11 +229,21 @@ func TestDeploy_CreateErrorOutcome(t *testing.T) {
 	require.Error(t, err)
 	assert.Nil(t, fn)
 
+	generated := deployOpts()
+	generated.FunctionName = ""
 	conflict := &fakeLambda{createErrs: []error{&smithy.GenericAPIError{Code: "ResourceConflictException", Message: "Function already exist"}}}
+	c, _ = newTestClient(conflict)
+	fn, err = c.Deploy(context.Background(), "arn:role", generated)
+	require.Error(t, err)
+	require.NotNil(t, fn, "a retried create may have created the function on the first attempt")
+	assert.Contains(t, fn.Name, "kcp-scan-")
+
+	// A caller-supplied name may be someone else's function: never claim it.
+	conflict = &fakeLambda{createErrs: []error{&smithy.GenericAPIError{Code: "ResourceConflictException", Message: "Function already exist"}}}
 	c, _ = newTestClient(conflict)
 	fn, err = c.Deploy(context.Background(), "arn:role", deployOpts())
 	require.Error(t, err)
-	require.NotNil(t, fn, "a retried create may have created the function on the first attempt")
+	assert.Nil(t, fn)
 
 	unknown := &fakeLambda{createErrs: []error{context.Canceled}}
 	c, _ = newTestClient(unknown)

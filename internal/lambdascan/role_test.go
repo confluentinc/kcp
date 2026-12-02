@@ -18,9 +18,15 @@ func TestEnsureRole_Existing(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "arn:aws:iam::1:role/kcp-lambda-scanner", arn)
 	assert.Nil(t, f.createIn, "existing role is reused")
-	require.Len(t, f.attachIn, 1)
-	assert.Equal(t, DefaultRoleName, aws.ToString(f.attachIn[0].RoleName))
-	assert.Equal(t, ENIManagementPolicyArn, aws.ToString(f.attachIn[0].PolicyArn))
+	assert.Empty(t, f.attachIn, "an existing (possibly pre-provisioned) role is used as-is")
+}
+
+// A pre-provisioned role works with only iam:GetRole (and iam:PassRole on create-function).
+func TestEnsureRole_ExistingNeedsNoAttach(t *testing.T) {
+	f := &fakeIAM{roleArn: "arn:aws:iam::1:role/kcp-lambda-scanner", attachErr: errors.New("AccessDenied")}
+	arn, err := (&Client{IAM: f}).EnsureRole(context.Background(), DeployOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, "arn:aws:iam::1:role/kcp-lambda-scanner", arn)
 }
 
 func TestEnsureRole_CreatesMissing(t *testing.T) {
@@ -59,6 +65,6 @@ func TestEnsureRole_Errors(t *testing.T) {
 	_, err = (&Client{IAM: &fakeIAM{getErr: &iamtypes.NoSuchEntityException{}, createErr: errors.New("denied")}}).EnsureRole(context.Background(), DeployOptions{})
 	require.ErrorContains(t, err, "failed to create IAM role")
 
-	_, err = (&Client{IAM: &fakeIAM{roleArn: "x", attachErr: errors.New("denied")}}).EnsureRole(context.Background(), DeployOptions{})
+	_, err = (&Client{IAM: &fakeIAM{getErr: &iamtypes.NoSuchEntityException{}, attachErr: errors.New("denied")}}).EnsureRole(context.Background(), DeployOptions{})
 	require.ErrorContains(t, err, "failed to attach")
 }
