@@ -447,7 +447,7 @@ func (h *handler) handle(ctx context.Context, ev event) result {
 			sr.Warnings = warnLines(logPath, off, maxWarnings, scrub)
 			// kcp skips a cluster it fails to scan and still exits 0; this step scans exactly one
 			// cluster, so a skip is a failure.
-			skipped := name == stepScanClusters && logHasWarning(logPath, off, sources.SkippedClusterMsg)
+			skipped := name == stepScanClusters && logHasWarning(dir, off, t, sources.SkippedClusterMsg)
 			// Scrub the full output before truncating so a secret cannot be cut in half.
 			sr.LogTail += tail(scrub.apply(out.String()), tailN)
 			if err != nil {
@@ -690,12 +690,7 @@ func readLogs(dir string, maxRaw int) ([]byte, bool, error) {
 			return nil, false, err
 		}
 		if strings.HasSuffix(f, ".gz") {
-			zr, err := gzip.NewReader(bytes.NewReader(b))
-			if err != nil {
-				return nil, false, fmt.Errorf("failed to read %s: %w", filepath.Base(f), err)
-			}
-			// A backup is at most lumberjack's MaxSize (25 MB) uncompressed.
-			if b, err = io.ReadAll(zr); err != nil {
+			if b, err = gunzip(b); err != nil {
 				return nil, false, fmt.Errorf("failed to read %s: %w", filepath.Base(f), err)
 			}
 		}
@@ -708,6 +703,10 @@ func readLogs(dir string, maxRaw int) ([]byte, bool, error) {
 			} else {
 				b = nil
 			}
+			// The budget is spent (the dropped partial line counts against it): older files
+			// are left out, not read into the bytes the cut freed.
+			parts = append(parts, b)
+			break
 		}
 		parts = append(parts, b)
 		total += len(b)
@@ -873,23 +872,60 @@ func warnLines(path string, off int64, max int, scrub scrubber) []string {
 }
 
 // logHasWarning reports whether a WARN line with message msg and a cluster= attribute was written
-// to the log after offset off. kcp.log lines are "<date> <time> WARN <message> <k=v>...".
-func logHasWarning(path string, off int64, msg string) bool {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return false
+// to dir's kcp.log after offset off, or to a lumberjack backup (kcp-*.log, kcp-*.log.gz) modified
+// at or after since: kcp.log may rotate during the step, moving the warning into a backup.
+// kcp.log lines are "<date> <time> WARN <message> <k=v>...".
+func logHasWarning(dir string, off int64, since time.Time, msg string) bool {
+	if b, err := os.ReadFile(filepath.Join(dir, "kcp.log")); err == nil {
+		if int64(len(b)) < off { // rotated: a new file
+			off = 0
+		}
+		if hasWarningLine(b[off:], msg) {
+			return true
+		}
 	}
-	if int64(len(b)) < off { // rotated: a new file
-		off = 0
+	plain, _ := filepath.Glob(filepath.Join(dir, "kcp-*.log"))
+	gz, _ := filepath.Glob(filepath.Join(dir, "kcp-*.log.gz"))
+	for _, f := range append(plain, gz...) {
+		fi, err := os.Stat(f)
+		if err != nil || fi.ModTime().Before(since) {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		if strings.HasSuffix(f, ".gz") {
+			if b, err = gunzip(b); err != nil {
+				continue
+			}
+		}
+		if hasWarningLine(b, msg) {
+			return true
+		}
 	}
-	for _, l := range strings.Split(string(b[off:]), "\n") {
-		// The message is followed by its attributes, so a longer message that starts with
-		// the same words does not match; attribute order does not matter.
+	return false
+}
+
+func hasWarningLine(b []byte, msg string) bool {
+	for _, l := range strings.Split(string(b), "\n") {
+		// The trailing space only excludes a longer last word (e.g. "skipping clusters"); a longer
+		// message such as "skipping cluster link ..." still matches it, and is excluded by the
+		// cluster= attribute check (it carries link= instead). Attribute order does not matter.
 		if strings.Contains(l, " WARN "+msg+" ") && strings.Contains(l, " cluster=") {
 			return true
 		}
 	}
 	return false
+}
+
+// gunzip decompresses a gzipped lumberjack backup (at most its MaxSize, 25 MB, uncompressed).
+func gunzip(b []byte) ([]byte, error) {
+	zr, err := gzip.NewReader(bytes.NewReader(b))
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(zr)
 }
 
 func tail(s string, n int) string {
