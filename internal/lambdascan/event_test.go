@@ -97,7 +97,11 @@ func TestBuildEvent(t *testing.T) {
 	require.Len(t, st.MSKSources.Regions[0].Clusters, 1)
 	assert.Equal(t, "us-east-1", st.MSKSources.Regions[0].Name)
 	assert.Equal(t, arnA, st.MSKSources.Regions[0].Clusters[0].Arn)
-	assert.Equal(t, "id-a", st.MSKSources.Regions[0].Clusters[0].KafkaAdminClientInformation.ClusterID)
+	// Only what the scan reads is sent: the previous scan results stay local.
+	sent := st.MSKSources.Regions[0].Clusters[0]
+	assert.Equal(t, testState().MSKSources.Regions[0].Clusters[0].AWSClientInformation, sent.AWSClientInformation)
+	assert.Empty(t, sent.KafkaAdminClientInformation.ClusterID)
+	assert.Empty(t, sent.DiscoveredClients)
 }
 
 func TestBuildEvent_RequiresTemporaryCredentials(t *testing.T) {

@@ -95,7 +95,15 @@ func TrimState(state *types.State, clusterArn string) (*types.State, error) {
 		KcpBuildInfo:  state.KcpBuildInfo,
 		Timestamp:     state.Timestamp,
 		MSKSources: &types.MSKSourcesState{
-			Regions: []types.DiscoveredRegion{{Name: cluster.Region, Clusters: []types.DiscoveredCluster{*cluster}}},
+			// Only what scan clusters reads (brokers, cluster config, networking). The previous
+			// scan's topics/ACLs/groups, metrics and clients stay local: the CLI merges the
+			// result into its own state, and the request and response share 6 MB limits.
+			Regions: []types.DiscoveredRegion{{Name: cluster.Region, Clusters: []types.DiscoveredCluster{{
+				Name:                 cluster.Name,
+				Arn:                  cluster.Arn,
+				Region:               cluster.Region,
+				AWSClientInformation: cluster.AWSClientInformation,
+			}}}},
 		},
 	}, nil
 }
