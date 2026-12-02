@@ -105,7 +105,7 @@ The permissions below are in addition to those `kcp scan clusters` needs. Your c
 }
 ```
 
-`sts:GetSessionToken` is only used with long-lived access keys. The same list is in the `kcp scan clusters --help` output and the [command reference](command-reference/scan/clusters.md).
+`sts:GetSessionToken` is only used with long-lived access keys. `iam:CreateRole`, `iam:TagRole` and `iam:AttachRolePolicy` are only used when the `kcp-lambda-scanner` role does not exist yet. kcp uses an existing role as-is, so an administrator can create it in advance and grant you only `iam:GetRole` and `iam:PassRole` on it. The same list is in the `kcp scan clusters --help` output and the [command reference](command-reference/scan/clusters.md).
 
 ## State file
 
@@ -113,7 +113,7 @@ Only the scanned cluster is updated in `kcp-state.json`. Other clusters are left
 
 ## Logs
 
-The function's `kcp.log` is appended to your local `kcp.log`, and each line is tagged `source=lambda`. The log is capped at 1 MiB compressed. When it is larger, the newest lines are kept.
+The function's `kcp.log` is appended to your local `kcp.log`, and each line is tagged `source=lambda`. Warnings from the scan are also printed to the terminal, as in a local scan, including when the scan succeeds. The log is capped at 1 MiB compressed. When it is larger, the newest lines are kept.
 
 ## Limits and unsupported cases
 
