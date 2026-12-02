@@ -306,12 +306,27 @@ func validateLambdaFlags(cmd *cobra.Command) error {
 	if len(lambdaClusterArns) == 0 {
 		return fmt.Errorf("--cluster-arn is required with --via-lambda")
 	}
+	// A cluster named twice is scanned once.
+	lambdaClusterArns = dedupe(lambdaClusterArns)
 	for _, arn := range lambdaClusterArns {
 		if _, err := lambdascan.RegionFromArn(arn); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// dedupe returns values without repeats, keeping the first occurrence's order.
+func dedupe(values []string) []string {
+	seen := make(map[string]bool, len(values))
+	out := make([]string, 0, len(values))
+	for _, v := range values {
+		if !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 func runScanClusters(cmd *cobra.Command, args []string) error {
