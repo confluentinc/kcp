@@ -299,8 +299,29 @@ func TestReadLogsBounded(t *testing.T) {
 	assert.True(t, truncated)
 	assert.Equal(t, "mid\nnew\n", string(raw))
 
+	// A cut inside a line drops that partial line.
 	raw, truncated, err = readLogs(dir, len("ld2\nmid\nnew\n"))
 	require.NoError(t, err)
 	assert.True(t, truncated)
-	assert.Equal(t, "ld2\nmid\nnew\n", string(raw))
+	assert.Equal(t, "mid\nnew\n", string(raw))
+}
+
+// A secret cut by the raw-size cap must not survive as a fragment.
+func TestCollectLogRawCutCannotLeakSecretFragment(t *testing.T) {
+	dir := t.TempDir()
+	content := "2026 ERROR password=hunter2hunter2\n2026 INFO after\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "kcp.log"), []byte(content), 0o600))
+	var sc scrubber
+	sc.add("hunter2hunter2")
+	// Budget starts mid-secret: "ter2hunter2\n2026 INFO after\n".
+	raw, truncated, err := readLogs(dir, len("ter2hunter2\n2026 INFO after\n"))
+	require.NoError(t, err)
+	assert.True(t, truncated)
+	assert.Equal(t, "2026 INFO after\n", sc.apply(string(raw)))
+}
+
+func TestLogHasWarningAttributeOrder(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "kcp.log")
+	require.NoError(t, os.WriteFile(p, []byte("2026/01/01 00:00:00 WARN "+sources.SkippedClusterMsg+" error=boom cluster=a\n"), 0o600))
+	assert.True(t, logHasWarning(p, 0, sources.SkippedClusterMsg))
 }
