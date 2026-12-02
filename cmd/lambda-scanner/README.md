@@ -8,7 +8,7 @@ payload (e.g. short-lived STS credentials), and returns `kcp-state.json` in the 
 ## Build
 
 ```bash
-make build-lambda-scanner VERSION=v1.2.3   # dist/kcp-lambda-scanner-linux-arm64.zip (bootstrap + kcp), prints SHA-256
+make build-lambda-scanner VERSION=v1.2.3   # dist/kcp-lambda-scanner.zip (bootstrap + kcp), prints SHA-256
 ```
 
 `VERSION` sets the version reported by the bundled kcp (default `0.0.0-localdev`).
@@ -197,7 +197,7 @@ Notes:
 aws lambda create-function --function-name kcp-scanner --runtime provided.al2023 \
   --architectures arm64 --handler bootstrap --timeout 900 --memory-size 1024 \
   --role arn:aws:iam::123456789012:role/kcp-scanner-exec \
-  --zip-file fileb://dist/kcp-lambda-scanner-linux-arm64.zip \
+  --zip-file fileb://dist/kcp-lambda-scanner.zip \
   --vpc-config SubnetIds=subnet-aaa,subnet-bbb,SecurityGroupIds=sg-ccc
 
 # While the function is Pending, invoke returns ResourceConflictException: retry until Active.
@@ -242,5 +242,5 @@ after the function is deleted.
 ## Design and follow-ups
 
 The handler exec's the bundled kcp CLI (proven path). A future version may call the kcp packages
-directly. Releasing the zip is a follow-up: add a goreleaser `builds` entry for `cmd/lambda-scanner`
-(linux/arm64) plus an archive step that zips it with the kcp binary, and attach it to the release.
+directly. The zip is published with each release by confluentinc/kcp-release as `kcp-lambda-scanner.zip` and listed in
+`kcp_checksums.txt`. It is available from the first release after that pipeline change lands.
