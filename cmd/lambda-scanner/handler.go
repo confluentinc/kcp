@@ -874,23 +874,29 @@ func warnLines(path string, off int64, max int, scrub scrubber) []string {
 // logHasWarning reports whether a WARN line with message msg and a cluster= attribute was written
 // to dir's kcp.log after offset off, or to a lumberjack backup (kcp-*.log, kcp-*.log.gz) modified
 // at or after since: kcp.log may rotate during the step, moving the warning into a backup.
+// A backup modified since the step started means kcp.log was rotated during it, so the current
+// kcp.log is a new file and is read from 0 (even when it has already grown past off).
 // kcp.log lines are "<date> <time> WARN <message> <k=v>...".
 func logHasWarning(dir string, off int64, since time.Time, msg string) bool {
+	plain, _ := filepath.Glob(filepath.Join(dir, "kcp-*.log"))
+	gz, _ := filepath.Glob(filepath.Join(dir, "kcp-*.log.gz"))
+	var backups []string
+	for _, f := range append(plain, gz...) {
+		fi, err := os.Stat(f)
+		if err != nil || fi.ModTime().Before(since) {
+			continue
+		}
+		backups = append(backups, f)
+	}
 	if b, err := os.ReadFile(filepath.Join(dir, "kcp.log")); err == nil {
-		if int64(len(b)) < off { // rotated: a new file
+		if len(backups) > 0 || int64(len(b)) < off { // rotated: a new file
 			off = 0
 		}
 		if hasWarningLine(b[off:], msg) {
 			return true
 		}
 	}
-	plain, _ := filepath.Glob(filepath.Join(dir, "kcp-*.log"))
-	gz, _ := filepath.Glob(filepath.Join(dir, "kcp-*.log.gz"))
-	for _, f := range append(plain, gz...) {
-		fi, err := os.Stat(f)
-		if err != nil || fi.ModTime().Before(since) {
-			continue
-		}
+	for _, f := range backups {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			continue
