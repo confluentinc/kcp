@@ -1,0 +1,148 @@
+package lambdascan
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/confluentinc/kcp/internal/state/migrate"
+	"github.com/confluentinc/kcp/internal/types"
+)
+
+// Lambda's synchronous invoke request limit is 6 MB; keep the event under it.
+const maxEventBytes = 6_000_000
+
+// RegionFromArn returns the region of an MSK cluster ARN (arn:aws:kafka:<region>:<account>:cluster/...).
+func RegionFromArn(clusterArn string) (string, error) {
+	parts := strings.Split(clusterArn, ":")
+	if len(parts) < 6 || parts[0] != "arn" || parts[2] != "kafka" || parts[3] == "" || !strings.HasPrefix(parts[5], "cluster/") {
+		return "", fmt.Errorf("invalid MSK cluster ARN %q", clusterArn)
+	}
+	return parts[3], nil
+}
+
+// FindCluster returns the state entry for clusterArn in its region.
+func FindCluster(state *types.State, clusterArn string) (*types.DiscoveredCluster, error) {
+	region, err := RegionFromArn(clusterArn)
+	if err != nil {
+		return nil, err
+	}
+	if state == nil || state.MSKSources == nil {
+		return nil, fmt.Errorf("cluster %s not found in the state file; run `kcp discover` first", clusterArn)
+	}
+	for i := range state.MSKSources.Regions {
+		r := &state.MSKSources.Regions[i]
+		if r.Name != region {
+			continue
+		}
+		for j := range r.Clusters {
+			if r.Clusters[j].Arn == clusterArn {
+				return &r.Clusters[j], nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("cluster %s not found in the state file; run `kcp discover` first", clusterArn)
+}
+
+// ClusterNetwork returns the cluster's subnets and security groups as recorded by `kcp discover`.
+func ClusterNetwork(cluster *types.DiscoveredCluster) (subnetIDs, securityGroupIDs []string) {
+	n := cluster.AWSClientInformation.ClusterNetworking
+	return n.SubnetIds, n.SecurityGroups
+}
+
+// ClusterCredentials returns a credentials file holding only clusterArn, after checking that its
+// selected auth method can run in the Lambda. TLS (client certificate) auth is rejected: the
+// certificate files it references cannot travel in the event.
+func ClusterCredentials(creds *types.Credentials, clusterArn string) (*types.Credentials, error) {
+	region, err := RegionFromArn(clusterArn)
+	if err != nil {
+		return nil, err
+	}
+	if creds == nil {
+		return nil, fmt.Errorf("cluster %s not found in the credentials file", clusterArn)
+	}
+	for _, r := range creds.Regions {
+		if r.Name != region {
+			continue
+		}
+		for _, c := range r.Clusters {
+			if c.Arn != clusterArn {
+				continue
+			}
+			authType, err := c.GetSelectedAuthType()
+			if err != nil {
+				return nil, fmt.Errorf("cluster %s: %w", clusterArn, err)
+			}
+			if authType == types.AuthTypeTLS {
+				return nil, fmt.Errorf("cluster %s: TLS (client certificate) authentication is not supported with --via-lambda; the certificate files cannot be sent to the Lambda", clusterArn)
+			}
+			return &types.Credentials{Regions: []types.RegionAuth{{Name: region, Clusters: []types.ClusterAuth{c}}}}, nil
+		}
+	}
+	return nil, fmt.Errorf("cluster %s not found in the credentials file", clusterArn)
+}
+
+// TrimState returns a state holding only the region and cluster entry for clusterArn: all the
+// handler needs, and it keeps the request under the 6 MB invoke limit.
+func TrimState(state *types.State, clusterArn string) (*types.State, error) {
+	cluster, err := FindCluster(state, clusterArn)
+	if err != nil {
+		return nil, err
+	}
+	return &types.State{
+		SchemaVersion: migrate.CurrentSchemaVersion,
+		KcpBuildInfo:  state.KcpBuildInfo,
+		Timestamp:     state.Timestamp,
+		MSKSources: &types.MSKSourcesState{
+			Regions: []types.DiscoveredRegion{{Name: cluster.Region, Clusters: []types.DiscoveredCluster{*cluster}}},
+		},
+	}, nil
+}
+
+// BuildEvent builds the scan-clusters event for clusterArn from the local state and credentials
+// file. Only tmp (temporary credentials) goes into the event.
+func BuildEvent(state *types.State, creds *types.Credentials, clusterArn string, tmp aws.Credentials) (Event, error) {
+	region, err := RegionFromArn(clusterArn)
+	if err != nil {
+		return Event{}, err
+	}
+	if tmp.AccessKeyID == "" || tmp.SecretAccessKey == "" || tmp.SessionToken == "" {
+		return Event{}, fmt.Errorf("temporary AWS credentials (with a session token) are required")
+	}
+	trimmed, err := TrimState(state, clusterArn)
+	if err != nil {
+		return Event{}, err
+	}
+	// The entry's region must match the ARN for the handler to find it.
+	trimmed.MSKSources.Regions[0].Name = region
+
+	clusterCreds, err := ClusterCredentials(creds, clusterArn)
+	if err != nil {
+		return Event{}, err
+	}
+	credsYAML, err := clusterCreds.ToYaml()
+	if err != nil {
+		return Event{}, err
+	}
+
+	stateJSON, err := json.Marshal(trimmed)
+	if err != nil {
+		return Event{}, fmt.Errorf("failed to marshal state: %w", err)
+	}
+	stateB64, err := gzipBase64(stateJSON)
+	if err != nil {
+		return Event{}, fmt.Errorf("failed to compress state: %w", err)
+	}
+
+	return Event{
+		ClusterArn:      clusterArn,
+		Region:          region,
+		Steps:           []string{StepScanClusters},
+		StateGzipB64:    stateB64,
+		CredentialsYAML: string(credsYAML),
+		AccessKeyID:     tmp.AccessKeyID,
+		SecretAccessKey: tmp.SecretAccessKey,
+		SessionToken:    tmp.SessionToken,
+	}, nil
+}

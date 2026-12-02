@@ -1,0 +1,107 @@
+package lambdascan
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/iam"
+	iamtypes "github.com/aws/aws-sdk-go-v2/service/iam/types"
+)
+
+const (
+	// DefaultRoleName is the execution role shared by every scan function. It is created when
+	// missing and never deleted: Lambda releases a function's VPC network interfaces some minutes
+	// after the function is deleted, using this role, so deleting it strands them.
+	DefaultRoleName = "kcp-lambda-scanner"
+
+	// ENIManagementPolicyArn is the only policy attached to the role (VPC network interfaces).
+	ENIManagementPolicyArn = "arn:aws:iam::aws:policy/service-role/AWSLambdaENIManagementAccess"
+
+	lambdaTrustPolicy = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}`
+)
+
+// DeployOptions configures the role and the function.
+type DeployOptions struct {
+	RoleName               string // default DefaultRoleName
+	PermissionsBoundaryArn string // set on the role when it is created
+	Tags                   map[string]string
+
+	FunctionName     string // default NewFunctionName()
+	SubnetIDs        []string
+	SecurityGroupIDs []string
+	ZipBytes         []byte
+}
+
+func (o DeployOptions) roleName() string {
+	if o.RoleName == "" {
+		return DefaultRoleName
+	}
+	return o.RoleName
+}
+
+// EnsureRole returns the ARN of the execution role, creating it if it does not exist, and makes
+// sure AWSLambdaENIManagementAccess is attached (attaching is idempotent). It never deletes.
+func (c *Client) EnsureRole(ctx context.Context, opts DeployOptions) (string, error) {
+	name := opts.roleName()
+	out, err := c.IAM.GetRole(ctx, &iam.GetRoleInput{RoleName: aws.String(name)})
+	var roleArn string
+	switch {
+	case err == nil:
+		if out.Role == nil {
+			return "", fmt.Errorf("iam:GetRole returned no role for %s", name)
+		}
+		roleArn = aws.ToString(out.Role.Arn)
+	case isNoSuchEntity(err):
+		in := &iam.CreateRoleInput{
+			RoleName:                 aws.String(name),
+			AssumeRolePolicyDocument: aws.String(lambdaTrustPolicy),
+			Description:              aws.String("Execution role for kcp scan Lambda functions (VPC network access only). Kept between scans."),
+			Tags:                     iamTags(opts.Tags),
+		}
+		if opts.PermissionsBoundaryArn != "" {
+			in.PermissionsBoundary = aws.String(opts.PermissionsBoundaryArn)
+		}
+		created, err := c.IAM.CreateRole(ctx, in)
+		if err != nil {
+			return "", fmt.Errorf("failed to create IAM role %s: %w", name, err)
+		}
+		if created.Role == nil {
+			return "", fmt.Errorf("iam:CreateRole returned no role for %s", name)
+		}
+		roleArn = aws.ToString(created.Role.Arn)
+	default:
+		return "", fmt.Errorf("failed to get IAM role %s: %w", name, err)
+	}
+
+	if _, err := c.IAM.AttachRolePolicy(ctx, &iam.AttachRolePolicyInput{
+		RoleName:  aws.String(name),
+		PolicyArn: aws.String(ENIManagementPolicyArn),
+	}); err != nil {
+		return "", fmt.Errorf("failed to attach %s to IAM role %s: %w", ENIManagementPolicyArn, name, err)
+	}
+	return roleArn, nil
+}
+
+func isNoSuchEntity(err error) bool {
+	var nse *iamtypes.NoSuchEntityException
+	return errors.As(err, &nse)
+}
+
+func iamTags(tags map[string]string) []iamtypes.Tag {
+	if len(tags) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(tags))
+	for k := range tags {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]iamtypes.Tag, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, iamtypes.Tag{Key: aws.String(k), Value: aws.String(tags[k])})
+	}
+	return out
+}

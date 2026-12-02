@@ -1,0 +1,64 @@
+package lambdascan
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	iamtypes "github.com/aws/aws-sdk-go-v2/service/iam/types"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestEnsureRole_Existing(t *testing.T) {
+	f := &fakeIAM{roleArn: "arn:aws:iam::1:role/kcp-lambda-scanner"}
+	c := &Client{IAM: f}
+	arn, err := c.EnsureRole(context.Background(), DeployOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, "arn:aws:iam::1:role/kcp-lambda-scanner", arn)
+	assert.Nil(t, f.createIn, "existing role is reused")
+	require.Len(t, f.attachIn, 1)
+	assert.Equal(t, DefaultRoleName, aws.ToString(f.attachIn[0].RoleName))
+	assert.Equal(t, ENIManagementPolicyArn, aws.ToString(f.attachIn[0].PolicyArn))
+}
+
+func TestEnsureRole_CreatesMissing(t *testing.T) {
+	f := &fakeIAM{getErr: &iamtypes.NoSuchEntityException{Message: aws.String("nope")}}
+	c := &Client{IAM: f}
+	arn, err := c.EnsureRole(context.Background(), DeployOptions{
+		RoleName:               "custom-role",
+		PermissionsBoundaryArn: "arn:aws:iam::1:policy/boundary",
+		Tags:                   map[string]string{"z": "1", "a": "2"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "arn:aws:iam::123456789012:role/custom-role", arn)
+	require.NotNil(t, f.createIn)
+	assert.Equal(t, "custom-role", aws.ToString(f.createIn.RoleName))
+	assert.Equal(t, "arn:aws:iam::1:policy/boundary", aws.ToString(f.createIn.PermissionsBoundary))
+	assert.Contains(t, aws.ToString(f.createIn.AssumeRolePolicyDocument), "lambda.amazonaws.com")
+	require.Len(t, f.createIn.Tags, 2)
+	assert.Equal(t, "a", aws.ToString(f.createIn.Tags[0].Key))
+	require.Len(t, f.attachIn, 1)
+	assert.Equal(t, ENIManagementPolicyArn, aws.ToString(f.attachIn[0].PolicyArn))
+}
+
+func TestEnsureRole_NoBoundaryByDefault(t *testing.T) {
+	f := &fakeIAM{getErr: &iamtypes.NoSuchEntityException{}}
+	_, err := (&Client{IAM: f}).EnsureRole(context.Background(), DeployOptions{})
+	require.NoError(t, err)
+	assert.Nil(t, f.createIn.PermissionsBoundary)
+	assert.Nil(t, f.createIn.Tags)
+	assert.Equal(t, DefaultRoleName, aws.ToString(f.createIn.RoleName))
+}
+
+func TestEnsureRole_Errors(t *testing.T) {
+	_, err := (&Client{IAM: &fakeIAM{getErr: errors.New("AccessDenied")}}).EnsureRole(context.Background(), DeployOptions{})
+	require.ErrorContains(t, err, "failed to get IAM role")
+
+	_, err = (&Client{IAM: &fakeIAM{getErr: &iamtypes.NoSuchEntityException{}, createErr: errors.New("denied")}}).EnsureRole(context.Background(), DeployOptions{})
+	require.ErrorContains(t, err, "failed to create IAM role")
+
+	_, err = (&Client{IAM: &fakeIAM{roleArn: "x", attachErr: errors.New("denied")}}).EnsureRole(context.Background(), DeployOptions{})
+	require.ErrorContains(t, err, "failed to attach")
+}
