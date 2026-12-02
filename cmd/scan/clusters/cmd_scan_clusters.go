@@ -212,6 +212,10 @@ Scanning private MSK clusters (` + "`--via-lambda`" + `):
 }
 
 func preRunScanClusters(cmd *cobra.Command, args []string) error {
+	// Before env binding marks flags as changed: an exported CLUSTER_ARN (used by other kcp
+	// commands) must not make a local scan fail with "requires --via-lambda".
+	lambdaOnlyOnCLI := changedFlags(cmd, lambdaOnlyFlags)
+
 	// Bind environment variables to flags
 	if err := utils.BindEnvToFlags(cmd); err != nil {
 		return err
@@ -225,7 +229,7 @@ func preRunScanClusters(cmd *cobra.Command, args []string) error {
 	}
 	sourceType = string(normalizedSourceType)
 
-	if err := validateLambdaFlags(cmd); err != nil {
+	if err := validateLambdaFlags(cmd, lambdaOnlyOnCLI); err != nil {
 		return err
 	}
 
@@ -282,13 +286,26 @@ func preRunScanClusters(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// validateLambdaFlags checks the --via-lambda flags.
-func validateLambdaFlags(cmd *cobra.Command) error {
+// lambdaOnlyFlags are only valid with --via-lambda.
+var lambdaOnlyFlags = []string{"cluster-arn", "lambda-subnet-ids", "lambda-security-group-ids", "lambda-zip"}
+
+// changedFlags returns the names in names that are set on the command line.
+func changedFlags(cmd *cobra.Command, names []string) []string {
+	var out []string
+	for _, f := range names {
+		if cmd.Flags().Changed(f) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// validateLambdaFlags checks the --via-lambda flags. lambdaOnlyOnCLI lists the Lambda-only
+// flags given on the command line (not from the environment).
+func validateLambdaFlags(cmd *cobra.Command, lambdaOnlyOnCLI []string) error {
 	if !viaLambda {
-		for _, f := range []string{"cluster-arn", "lambda-subnet-ids", "lambda-security-group-ids", "lambda-zip"} {
-			if cmd.Flags().Changed(f) {
-				return fmt.Errorf("--%s requires --via-lambda", f)
-			}
+		if len(lambdaOnlyOnCLI) > 0 {
+			return fmt.Errorf("--%s requires --via-lambda", lambdaOnlyOnCLI[0])
 		}
 		return nil
 	}

@@ -255,3 +255,15 @@ func TestViaLambda_FlagValidation(t *testing.T) {
 	cmd.SetArgs([]string{"--source-type", "msk", "--credentials-file", credsPath, "--lambda-zip", "x.zip"})
 	require.ErrorContains(t, cmd.Execute(), "requires --via-lambda")
 }
+
+// An exported CLUSTER_ARN (used by other kcp commands) must not break a local scan.
+func TestLocalScanIgnoresClusterArnFromEnv(t *testing.T) {
+	statePath, credsPath := writeViaLambdaFiles(t)
+	t.Setenv("CLUSTER_ARN", viaArnA)
+	cmd := NewScanClustersCmd()
+	cmd.SetArgs([]string{"--source-type", "msk", "--state-file", statePath, "--credentials-file", credsPath})
+	err := cmd.Execute()
+	if err != nil {
+		assert.NotContains(t, err.Error(), "requires --via-lambda")
+	}
+}
