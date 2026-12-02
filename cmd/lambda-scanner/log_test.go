@@ -17,6 +17,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/confluentinc/kcp/internal/sources"
 )
 
 func decodeLog(t *testing.T, enc string) string {
@@ -247,4 +249,30 @@ func TestScrubberMasksEscapedForms(t *testing.T) {
 			assert.NotContains(t, out, frag, in)
 		}
 	}
+}
+
+// kcp's MSK source logs a warning and exits 0 when it cannot scan a cluster; the handler scans
+// one cluster, so that is a failed step.
+func TestHandleScanClustersSkipIsFailure(t *testing.T) {
+	h, _ := newTestHandler(t, "")
+	script := `#!/bin/sh
+echo "2026-01-01T00:00:00Z WARN ` + sources.SkippedClusterMsg + ` cluster=demo error=boom" >> kcp.log
+echo ran
+`
+	require.NoError(t, os.WriteFile(h.kcpPath, []byte(script), 0o755))
+	res := h.handle(context.Background(), event{
+		ClusterArn: testArn, AccessKeyID: "AKIA", SecretAccessKey: "sek", Region: "us-east-1", Steps: []string{"scan-clusters"},
+		State: json.RawMessage(`{}`), CredentialsYAML: sampleCredentials,
+	})
+	require.Len(t, res.Steps, 1)
+	assert.Equal(t, 1, res.Steps[0].ExitCode)
+	assert.Contains(t, res.Steps[0].LogTail, "kcp skipped the cluster")
+}
+
+func TestLogHasWarningOnlyAfterOffset(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "kcp.log")
+	first := "t WARN " + sources.SkippedClusterMsg + " cluster=a\n"
+	require.NoError(t, os.WriteFile(p, []byte(first+"t INFO ok\n"), 0o600))
+	assert.True(t, logHasWarning(p, 0, sources.SkippedClusterMsg))
+	assert.False(t, logHasWarning(p, int64(len(first)), sources.SkippedClusterMsg))
 }
