@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/aws/smithy-go"
 	"testing"
 	"time"
 
@@ -217,4 +218,21 @@ func TestCleanup_FailureCarriesManualCommand(t *testing.T) {
 	err := c.Cleanup(context.Background(), "kcp-scan-abc")
 	require.ErrorContains(t, err, "AccessDenied")
 	require.ErrorContains(t, err, "aws lambda delete-function --function-name kcp-scan-abc --region us-east-1")
+}
+
+// AWS refused the request (API error): nothing exists, nothing to clean up. A transport error or
+// cancellation has an unknown outcome: the name is returned so the caller's cleanup runs.
+func TestDeploy_CreateErrorOutcome(t *testing.T) {
+	refused := &fakeLambda{createErrs: []error{&smithy.GenericAPIError{Code: "AccessDeniedException", Message: "no"}}}
+	c, _ := newTestClient(refused)
+	fn, err := c.Deploy(context.Background(), "arn:role", deployOpts())
+	require.Error(t, err)
+	assert.Nil(t, fn)
+
+	unknown := &fakeLambda{createErrs: []error{context.Canceled}}
+	c, _ = newTestClient(unknown)
+	fn, err = c.Deploy(context.Background(), "arn:role", deployOpts())
+	require.ErrorIs(t, err, context.Canceled)
+	require.NotNil(t, fn)
+	assert.Equal(t, "kcp-scan-test", fn.Name)
 }
