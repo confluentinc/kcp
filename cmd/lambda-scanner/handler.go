@@ -700,7 +700,14 @@ func readLogs(dir string, maxRaw int) ([]byte, bool, error) {
 			}
 		}
 		if len(b) > maxRaw-total {
+			// Cut unscrubbed bytes only at a line boundary: drop the partial first line, so a
+			// secret cut in half cannot survive the scrubber as an unrecognised fragment.
 			b, truncated = b[len(b)-(maxRaw-total):], true
+			if i := bytes.IndexByte(b, '\n'); i >= 0 {
+				b = b[i+1:]
+			} else {
+				b = nil
+			}
 		}
 		parts = append(parts, b)
 		total += len(b)
@@ -865,8 +872,8 @@ func warnLines(path string, off int64, max int, scrub scrubber) []string {
 	return out
 }
 
-// logHasWarning reports whether a WARN line whose message starts with msg was written to the log
-// after offset off.
+// logHasWarning reports whether a WARN line with message msg and a cluster= attribute was written
+// to the log after offset off. kcp.log lines are "<date> <time> WARN <message> <k=v>...".
 func logHasWarning(path string, off int64, msg string) bool {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -875,9 +882,14 @@ func logHasWarning(path string, off int64, msg string) bool {
 	if int64(len(b)) < off { // rotated: a new file
 		off = 0
 	}
-	// The message is followed by its first attribute (cluster=...), so a longer message that
-	// starts with the same words does not match.
-	return strings.Contains(string(b[off:]), " WARN "+msg+" cluster=")
+	for _, l := range strings.Split(string(b[off:]), "\n") {
+		// The message is followed by its attributes, so a longer message that starts with
+		// the same words does not match; attribute order does not matter.
+		if strings.Contains(l, " WARN "+msg+" ") && strings.Contains(l, " cluster=") {
+			return true
+		}
+	}
+	return false
 }
 
 func tail(s string, n int) string {
