@@ -29,14 +29,14 @@ For each cluster, kcp:
 1. Creates the `kcp-lambda-scanner` IAM execution role if it does not exist, and attaches the `AWSLambdaENIManagementAccess` policy to it. The role is kept after the scan.
 2. Downloads the Lambda code and creates a function named `kcp-scan-<random>` in the cluster's subnets and security groups.
 3. Invokes the function. It runs the scan and returns the result.
-4. Deletes the function. This also happens when the scan fails or you press Ctrl+C. Pressing Ctrl+C a second time exits at once, without deleting the function: delete it with the command in [If cleanup fails](#if-cleanup-fails), using the `kcp-scan-<random>` name kcp printed when it created the function.
+4. Deletes the function. This also happens when the scan fails or you press Ctrl+C. Pressing Ctrl+C a second time exits at once, without deleting the function: delete it with the command in [If cleanup fails](#if-cleanup-fails), using the `kcp-scan-<random>` name kcp printed while it waited for the function to become active.
 5. Merges the scanned cluster into your state file.
 
 Clusters are scanned one after the other, with one function each.
 
 kcp sends the function only:
 
-- Temporary AWS credentials. Long-lived access keys are exchanged for temporary ones with `sts:GetSessionToken`.
+- Temporary AWS credentials. Long-lived access keys are exchanged for temporary ones with `sts:GetSessionToken`. Credentials that expire within 5 minutes are refused, and kcp warns when they expire before the function's 15-minute timeout.
 - The state and credentials entries of the cluster being scanned. Other clusters' entries are not sent.
 
 The function code is the `kcp-lambda-scanner.zip` asset of the kcp release that matches your kcp version. kcp checks it against `kcp_checksums.txt` from the same release before use. Development builds have no matching release, so pass `--lambda-zip` (see [Overrides](#overrides)). If your kcp release has no `kcp-lambda-scanner.zip` asset, build the zip and pass `--lambda-zip`.
@@ -47,7 +47,7 @@ The function runs in the subnets and security groups you choose. They must allow
 
 By default kcp uses the cluster's own subnets and security groups, taken from the state file or from `kafka:DescribeClusterV2`. The brokers' security group must then allow traffic from itself. If it does not, use the overrides below.
 
-A function can only be in one VPC, so pass `--lambda-subnet-ids` and `--lambda-security-group-ids` together, from the same VPC. If you pass only one, kcp fills the other with the cluster's own. For an MSK Serverless cluster with more than one VPC configuration, kcp uses the first one and prints which subnets and security groups it chose. To use another, pass `--lambda-subnet-ids` and `--lambda-security-group-ids`.
+A function can only be in one VPC, so pass `--lambda-subnet-ids` and `--lambda-security-group-ids` together, from the same VPC. If you pass only one, kcp fills the other with the cluster's own. The overrides apply to a single `--cluster-arn`: scan clusters that need them one per run. For an MSK Serverless cluster with more than one VPC configuration, kcp uses the first one and prints which subnets and security groups it chose. To use another, pass `--lambda-subnet-ids` and `--lambda-security-group-ids`.
 
 ## Overrides
 
@@ -55,7 +55,7 @@ A function can only be in one VPC, so pass `--lambda-subnet-ids` and `--lambda-s
 | :--- | :--- |
 | `--lambda-subnet-ids` | Subnets for the function, instead of the cluster's own. |
 | `--lambda-security-group-ids` | Security groups for the function, instead of the cluster's own. |
-| `--lambda-zip` | Use a local Lambda zip instead of the release asset. Required for development builds. Build it with `make build-lambda-scanner VERSION=<your kcp version>` from a kcp checkout at the same version as your kcp binary, so the returned state matches. It writes `dist/kcp-lambda-scanner.zip`. |
+| `--lambda-zip` | Use a local Lambda zip instead of the release asset. Required for development builds. Build it with `make build-lambda-scanner VERSION=<kcp_version>` from a kcp checkout at the same version as your kcp binary, so the returned state matches. It writes `dist/kcp-lambda-scanner.zip`. |
 
 These flags are only valid together with `--via-lambda`.
 
