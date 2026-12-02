@@ -63,8 +63,9 @@ type fakeLambda struct {
 	invokeIn   []*lambda.InvokeInput
 	invokeOut  *lambda.InvokeOutput
 
-	deleteErr error
-	deleted   []string
+	deleteErr  error
+	deleteErrs []error // returned in order before deleteErr applies
+	deleted    []string
 }
 
 func (f *fakeLambda) CreateFunction(_ context.Context, in *lambda.CreateFunctionInput, _ ...func(*lambda.Options)) (*lambda.CreateFunctionOutput, error) {
@@ -117,6 +118,11 @@ func (f *fakeLambda) Invoke(_ context.Context, in *lambda.InvokeInput, optFns ..
 
 func (f *fakeLambda) DeleteFunction(_ context.Context, in *lambda.DeleteFunctionInput, _ ...func(*lambda.Options)) (*lambda.DeleteFunctionOutput, error) {
 	f.deleted = append(f.deleted, aws.ToString(in.FunctionName))
+	if len(f.deleteErrs) > 0 {
+		err := f.deleteErrs[0]
+		f.deleteErrs = f.deleteErrs[1:]
+		return nil, err
+	}
 	if f.deleteErr != nil {
 		return nil, f.deleteErr
 	}

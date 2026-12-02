@@ -26,6 +26,7 @@ const (
 	// IAM changes take a few seconds to reach Lambda; a new role may not be assumable yet.
 	createRetryAttempts = 10
 	invokeRetryAttempts = 10
+	deleteRetryAttempts = 5
 	maxBackoff          = 20 * time.Second
 	waitActiveTimeout   = 10 * time.Minute
 )
@@ -89,18 +90,18 @@ func (c *Client) Deploy(ctx context.Context, roleArn string, opts DeployOptions)
 	}
 	if err != nil {
 		err = fmt.Errorf("failed to create Lambda function %s: %w", name, err)
+		// A caller-supplied name may be someone else's existing function, which must never be
+		// claimed (and so deleted), whatever the error.
+		if opts.FunctionName != "" {
+			return nil, err
+		}
 		// An API error means AWS refused the request: nothing was created. Anything else
 		// (cancelled, timed out, connection dropped) has an unknown outcome, so return the name
 		// and let the caller's cleanup delete it if it exists.
 		// ResourceConflictException also means it may exist: the SDK retries a request whose
-		// response was lost, and the retry finds the function the first attempt created. That
-		// holds only for a name Deploy generated: a caller-supplied name may be someone else's
-		// existing function, which must never be claimed (and so deleted).
+		// response was lost, and the retry finds the function the first attempt created.
 		var apiErr smithy.APIError
-		if !errors.As(err, &apiErr) {
-			return &Function{Name: name}, err
-		}
-		if apiErr.ErrorCode() == "ResourceConflictException" && opts.FunctionName == "" {
+		if !errors.As(err, &apiErr) || apiErr.ErrorCode() == "ResourceConflictException" {
 			return &Function{Name: name}, err
 		}
 		return nil, err
@@ -169,7 +170,8 @@ func (c *Client) invokeOnce(ctx context.Context, in *lambda.InvokeInput, optFns 
 }
 
 // Invoke runs the function synchronously with ev and returns the decoded result. It retries
-// ResourceConflictException (function still Pending). A function error (bad event) is an error.
+// ResourceConflictException (function still Pending) and TooManyRequestsException (concurrency
+// limit). A function error (bad event) is an error.
 func (c *Client) Invoke(ctx context.Context, name string, ev Event) (*Result, error) {
 	payload, err := json.Marshal(ev)
 	if err != nil {
@@ -190,8 +192,7 @@ func (c *Client) Invoke(ctx context.Context, name string, ev Event) (*Result, er
 	backoff := 2 * time.Second
 	for attempt := 1; ; attempt++ {
 		out, err = c.invokeOnce(ctx, in, noRetry)
-		var conflict *lambdatypes.ResourceConflictException
-		if err == nil || !errors.As(err, &conflict) || attempt == invokeRetryAttempts {
+		if err == nil || !isRetryableLambdaError(err) || attempt == invokeRetryAttempts {
 			break
 		}
 		if serr := c.sleep(ctx, backoff); serr != nil {
@@ -217,16 +218,36 @@ func (c *Client) Invoke(ctx context.Context, name string, ev Event) (*Result, er
 	return &res, nil
 }
 
-// Cleanup deletes the function (only the function; the role is kept). A function that is already
-// gone is not an error. On failure the error carries the command to delete it by hand.
+// isRetryableLambdaError reports a function still Pending or updating (ResourceConflictException)
+// or throttled by the concurrency limit (TooManyRequestsException).
+func isRetryableLambdaError(err error) bool {
+	var conflict *lambdatypes.ResourceConflictException
+	var throttled *lambdatypes.TooManyRequestsException
+	return errors.As(err, &conflict) || errors.As(err, &throttled)
+}
+
+// Cleanup deletes the function (only the function; the role is kept), retrying while it is still
+// Pending or updating, or throttled. A function that is already gone is not an error. On failure
+// the error carries the command to delete it by hand.
 func (c *Client) Cleanup(ctx context.Context, name string) error {
-	_, err := c.Lambda.DeleteFunction(ctx, &lambda.DeleteFunctionInput{FunctionName: aws.String(name)})
-	if err == nil {
-		return nil
-	}
-	var nf *lambdatypes.ResourceNotFoundException
-	if errors.As(err, &nf) {
-		return nil
+	var err error
+	backoff := 2 * time.Second
+	for attempt := 1; ; attempt++ {
+		_, err = c.Lambda.DeleteFunction(ctx, &lambda.DeleteFunctionInput{FunctionName: aws.String(name)})
+		if err == nil {
+			return nil
+		}
+		var nf *lambdatypes.ResourceNotFoundException
+		if errors.As(err, &nf) {
+			return nil
+		}
+		if !isRetryableLambdaError(err) || attempt == deleteRetryAttempts {
+			break
+		}
+		if serr := c.sleep(ctx, backoff); serr != nil {
+			break
+		}
+		backoff = min(backoff*2, maxBackoff)
 	}
 	return fmt.Errorf("failed to delete Lambda function %s: %w; delete it manually with: %s", name, err, c.ManualDeleteCommand(name))
 }

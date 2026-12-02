@@ -7,6 +7,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	iamtypes "github.com/aws/aws-sdk-go-v2/service/iam/types"
+	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -18,15 +19,23 @@ func TestEnsureRole_Existing(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "arn:aws:iam::1:role/kcp-lambda-scanner", arn)
 	assert.Nil(t, f.createIn, "existing role is reused")
-	assert.Empty(t, f.attachIn, "an existing (possibly pre-provisioned) role is used as-is")
+	require.Len(t, f.attachIn, 1, "the policy is (re)attached to repair a half-created role")
+	assert.Equal(t, ENIManagementPolicyArn, aws.ToString(f.attachIn[0].PolicyArn))
 }
 
 // A pre-provisioned role works with only iam:GetRole (and iam:PassRole on create-function).
-func TestEnsureRole_ExistingNeedsNoAttach(t *testing.T) {
-	f := &fakeIAM{roleArn: "arn:aws:iam::1:role/kcp-lambda-scanner", attachErr: errors.New("AccessDenied")}
+func TestEnsureRole_ExistingAttachAccessDenied(t *testing.T) {
+	f := &fakeIAM{roleArn: "arn:aws:iam::1:role/kcp-lambda-scanner", attachErr: &smithy.GenericAPIError{Code: "AccessDenied", Message: "no"}}
 	arn, err := (&Client{IAM: f}).EnsureRole(context.Background(), DeployOptions{})
 	require.NoError(t, err)
 	assert.Equal(t, "arn:aws:iam::1:role/kcp-lambda-scanner", arn)
+	assert.Len(t, f.attachIn, 1)
+}
+
+func TestEnsureRole_ExistingAttachOtherError(t *testing.T) {
+	f := &fakeIAM{roleArn: "arn:aws:iam::1:role/kcp-lambda-scanner", attachErr: errors.New("throttled")}
+	_, err := (&Client{IAM: f}).EnsureRole(context.Background(), DeployOptions{})
+	require.ErrorContains(t, err, "failed to attach")
 }
 
 func TestEnsureRole_CreatesMissing(t *testing.T) {
@@ -66,5 +75,9 @@ func TestEnsureRole_Errors(t *testing.T) {
 	require.ErrorContains(t, err, "failed to create IAM role")
 
 	_, err = (&Client{IAM: &fakeIAM{getErr: &iamtypes.NoSuchEntityException{}, attachErr: errors.New("denied")}}).EnsureRole(context.Background(), DeployOptions{})
+	require.ErrorContains(t, err, "failed to attach")
+
+	// A role this run created must get the policy: AccessDenied is not tolerated here.
+	_, err = (&Client{IAM: &fakeIAM{getErr: &iamtypes.NoSuchEntityException{}, attachErr: &smithy.GenericAPIError{Code: "AccessDenied"}}}).EnsureRole(context.Background(), DeployOptions{})
 	require.ErrorContains(t, err, "failed to attach")
 }
