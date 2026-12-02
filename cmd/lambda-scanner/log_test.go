@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -271,15 +272,38 @@ echo ran
 }
 
 func TestLogHasWarningOnlyAfterOffset(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "kcp.log")
+	dir := t.TempDir()
+	p := filepath.Join(dir, "kcp.log")
 	first := "t WARN " + sources.SkippedClusterMsg + " cluster=a\n"
 	require.NoError(t, os.WriteFile(p, []byte(first+"t INFO ok\n"), 0o600))
-	assert.True(t, logHasWarning(p, 0, sources.SkippedClusterMsg))
-	assert.False(t, logHasWarning(p, int64(len(first)), sources.SkippedClusterMsg))
+	assert.True(t, logHasWarning(dir, 0, time.Time{}, sources.SkippedClusterMsg))
+	assert.False(t, logHasWarning(dir, int64(len(first)), time.Time{}, sources.SkippedClusterMsg))
 
-	other := filepath.Join(t.TempDir(), "kcp.log")
-	require.NoError(t, os.WriteFile(other, []byte("t WARN "+sources.SkippedClusterMsg+" link whose mirror topics could not be listed link=x\n"), 0o600))
-	assert.False(t, logHasWarning(other, 0, sources.SkippedClusterMsg))
+	other := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(other, "kcp.log"), []byte("t WARN "+sources.SkippedClusterMsg+" link whose mirror topics could not be listed link=x\n"), 0o600))
+	assert.False(t, logHasWarning(other, 0, time.Time{}, sources.SkippedClusterMsg))
+}
+
+// kcp.log rotated during the step: the warning is only in a (gzipped) backup written since the
+// step started.
+func TestLogHasWarningInRotatedBackup(t *testing.T) {
+	dir := t.TempDir()
+	start := time.Now()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "kcp.log"), []byte("t INFO after rotation\n"), 0o600))
+	gzipFile(t, filepath.Join(dir, "kcp-2026-01-01T00-00-00.000.log.gz"), "t WARN "+sources.SkippedClusterMsg+" cluster=a\n")
+	// The offset is past the new kcp.log's end: it is read from 0, and does not hold the warning.
+	assert.True(t, logHasWarning(dir, 1<<20, start, sources.SkippedClusterMsg))
+}
+
+// A backup last written before the step started holds an earlier step's lines.
+func TestLogHasWarningIgnoresOlderBackup(t *testing.T) {
+	dir := t.TempDir()
+	old := filepath.Join(dir, "kcp-2026-01-01T00-00-00.000.log")
+	require.NoError(t, os.WriteFile(old, []byte("t WARN "+sources.SkippedClusterMsg+" cluster=a\n"), 0o600))
+	start := time.Now()
+	require.NoError(t, os.Chtimes(old, start.Add(-time.Minute), start.Add(-time.Minute)))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "kcp.log"), []byte("t INFO ok\n"), 0o600))
+	assert.False(t, logHasWarning(dir, 0, start, sources.SkippedClusterMsg))
 }
 
 // Only the newest maxRaw bytes are read, across backups and inside one file.
@@ -321,7 +345,20 @@ func TestCollectLogRawCutCannotLeakSecretFragment(t *testing.T) {
 }
 
 func TestLogHasWarningAttributeOrder(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "kcp.log")
-	require.NoError(t, os.WriteFile(p, []byte("2026/01/01 00:00:00 WARN "+sources.SkippedClusterMsg+" error=boom cluster=a\n"), 0o600))
-	assert.True(t, logHasWarning(p, 0, sources.SkippedClusterMsg))
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "kcp.log"), []byte("2026/01/01 00:00:00 WARN "+sources.SkippedClusterMsg+" error=boom cluster=a\n"), 0o600))
+	assert.True(t, logHasWarning(dir, 0, time.Time{}, sources.SkippedClusterMsg))
+}
+
+// Once the budget is cut inside a file, older backups are not read into the bytes the dropped
+// partial line freed.
+func TestReadLogsStopsAfterCut(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "kcp-2026-01-01T00-00-00.000.log"), []byte("o\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "kcp.log"), []byte("partial-line\nnew\n"), 0o600))
+	// The budget cuts inside "partial-line"; dropping it leaves room for "o\n", which must stay out.
+	raw, truncated, err := readLogs(dir, len("line\nnew\n"))
+	require.NoError(t, err)
+	assert.True(t, truncated)
+	assert.Equal(t, "new\n", string(raw))
 }
