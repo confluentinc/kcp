@@ -295,6 +295,21 @@ func TestLogHasWarningInRotatedBackup(t *testing.T) {
 	assert.True(t, logHasWarning(dir, 1<<20, start, sources.SkippedClusterMsg))
 }
 
+// kcp.log rotated during the step and the new file already outgrew the old offset: it is still
+// read from 0, so a warning in its first off bytes is found.
+func TestLogHasWarningRotatedLogOutgrowsOffset(t *testing.T) {
+	dir := t.TempDir()
+	const off = 100
+	start := time.Now()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "kcp-2026-01-01T00-00-00.000.log"), []byte("t INFO before rotation\n"), 0o600))
+	warn := "t WARN " + sources.SkippedClusterMsg + " cluster=a\n"
+	require.Less(t, len(warn), off)
+	content := warn + strings.Repeat("t INFO filler\n", 20)
+	require.Greater(t, len(content), off)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "kcp.log"), []byte(content), 0o600))
+	assert.True(t, logHasWarning(dir, off, start, sources.SkippedClusterMsg))
+}
+
 // A backup last written before the step started holds an earlier step's lines.
 func TestLogHasWarningIgnoresOlderBackup(t *testing.T) {
 	dir := t.TempDir()
