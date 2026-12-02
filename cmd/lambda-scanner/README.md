@@ -78,7 +78,16 @@ and the state as either `state` (raw JSON, up to 3 MiB) or `state_gzip_b64` (gzi
 `credentials_yaml` is returned when `discover` ran, with usernames, passwords and client keys
 blanked (keep your own copy of any secrets you supplied); TLS `client_key` (like `ca_cert` and
 `client_cert`) is a file path, and is blanked anyway. Known secret values are also masked in
-logs and args. Responses over about 5.5 MB are replaced by an error result without state or logs.
+logs and args.
+
+`log_gzip_b64` is the whole invocation's `kcp.log` (every step, rotated backups included, oldest
+first), scrubbed of known secrets, gzipped and base64-encoded, so the caller can append it to its
+own `kcp.log`. It is capped at 1 MiB encoded: when the log is bigger, the oldest whole lines are
+dropped and `log_truncated` is `true`. It is omitted when kcp wrote no log.
+
+Responses over about 5.5 MB are cut down in this order until they fit, each noted in `error`:
+`log_gzip_b64` (and `log_truncated` set), then the per-step `log_tail` and `warnings`, then the
+state. The wire contract with the kcp CLI is pinned by the fixtures in `testdata/contract/`.
 Invalid events (bad JSON, validation errors) are reported as a Lambda function error.
 
 ## IAM

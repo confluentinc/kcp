@@ -1,0 +1,192 @@
+package main
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func decodeLog(t *testing.T, enc string) string {
+	t.Helper()
+	raw, err := base64.StdEncoding.DecodeString(enc)
+	require.NoError(t, err)
+	zr, err := gzip.NewReader(bytes.NewReader(raw))
+	require.NoError(t, err)
+	b, err := io.ReadAll(zr)
+	require.NoError(t, err)
+	return string(b)
+}
+
+// randomLines returns n incompressible log lines numbered 0..n-1.
+func randomLines(t *testing.T, n int) string {
+	t.Helper()
+	var sb strings.Builder
+	buf := make([]byte, 64)
+	for i := range n {
+		_, err := rand.Read(buf)
+		require.NoError(t, err)
+		fmt.Fprintf(&sb, "2026-01-01 INFO line %06d %s\n", i, hex.EncodeToString(buf))
+	}
+	return sb.String()
+}
+
+func TestHandleReturnsFullScrubbedLog(t *testing.T) {
+	h, _ := newTestHandler(t, "")
+	script := `#!/bin/sh
+echo "2026-01-01 INFO step $1 started" >> kcp.log
+echo "2026-01-01 WARN leak s3cret sekret tok3n" >> kcp.log
+if [ "$1" = "discover" ]; then
+  echo '{}' > kcp-state.json
+  printf 'regions:\n- name: us-east-1\n  clusters:\n  - name: demo\n    arn: ` + testArn + `\n' > msk-credentials.yaml
+fi
+`
+	require.NoError(t, os.WriteFile(h.kcpPath, []byte(script), 0o755))
+	res := h.handle(context.Background(), event{
+		ClusterArn: testArn, AccessKeyID: "AKIA", SecretAccessKey: "sekret", SessionToken: "tok3n",
+		Region: "us-east-1", Steps: []string{"discover", "scan-msk-connectors"}, CredentialsYAML: sampleCredentials,
+	})
+	require.Empty(t, res.Error)
+	require.NotEmpty(t, res.LogGzipB64)
+	assert.False(t, res.LogTruncated)
+
+	log := decodeLog(t, res.LogGzipB64)
+	// Every step's lines, in order: the log spans the whole invocation, not one step.
+	first, second := strings.Index(log, "step discover started"), strings.Index(log, "step scan started")
+	require.GreaterOrEqual(t, first, 0)
+	require.Greater(t, second, first)
+	for _, secret := range []string{"s3cret", "sekret", "tok3n"} {
+		assert.NotContains(t, log, secret)
+	}
+}
+
+func TestHandleNoLogNoField(t *testing.T) {
+	h, _ := newTestHandler(t, "")
+	require.NoError(t, os.WriteFile(h.kcpPath, []byte("#!/bin/sh\necho '{}' > kcp-state.json\n"), 0o755))
+	res := h.handle(context.Background(), event{ClusterArn: testArn, AccessKeyID: "AKIA", SecretAccessKey: "sek", Region: "us-east-1", Steps: []string{"discover"}})
+	assert.Empty(t, res.LogGzipB64)
+	assert.False(t, res.LogTruncated)
+	out, err := json.Marshal(res)
+	require.NoError(t, err)
+	assert.NotContains(t, string(out), "log_gzip_b64")
+}
+
+func TestCollectLogIncludesRotatedBackupsInOrder(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "kcp-2026-01-01T00-00-01.000.log"), []byte("b\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "kcp-2026-01-01T00-00-00.000.log"), []byte("a\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "kcp.log"), []byte("c\n"), 0o600))
+	enc, truncated, err := collectLog(dir, maxLogB64Bytes, scrubber{})
+	require.NoError(t, err)
+	assert.False(t, truncated)
+	assert.Equal(t, "a\nb\nc\n", decodeLog(t, enc))
+}
+
+func TestCollectLogKeepsNewestWholeLines(t *testing.T) {
+	dir := t.TempDir()
+	const n = 2000
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "kcp.log"), []byte(randomLines(t, n)), 0o600))
+	const limit = 16 << 10
+	enc, truncated, err := collectLog(dir, limit, scrubber{})
+	require.NoError(t, err)
+	assert.True(t, truncated)
+	assert.LessOrEqual(t, len(enc), limit)
+
+	log := decodeLog(t, enc)
+	lines := strings.Split(strings.TrimSuffix(log, "\n"), "\n")
+	require.NotEmpty(t, lines)
+	assert.Less(t, len(lines), n)
+	for _, l := range lines {
+		assert.True(t, strings.HasPrefix(l, "2026-01-01 INFO line "), "cut mid-line: %q", l)
+	}
+	assert.Contains(t, lines[len(lines)-1], "line 001999 ") // newest line kept
+}
+
+func TestCollectLogScrubsBeforeTruncating(t *testing.T) {
+	dir := t.TempDir()
+	content := randomLines(t, 500) + "2026-01-01 ERROR password=hunter2hunter2\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "kcp.log"), []byte(content), 0o600))
+	var sc scrubber
+	sc.add("hunter2hunter2")
+	enc, _, err := collectLog(dir, 8<<10, sc)
+	require.NoError(t, err)
+	log := decodeLog(t, enc)
+	assert.Contains(t, log, "ERROR password=")
+	assert.NotContains(t, log, "hunter2")
+}
+
+func TestFitResponseDropsFullLogFirst(t *testing.T) {
+	res := result{
+		Steps:      []stepResult{{Step: "scan-clusters", LogTail: "tail", Warnings: []string{"w"}}},
+		State:      json.RawMessage(`{"schema_version":"x"}`),
+		LogGzipB64: strings.Repeat("a", maxResponseBytes),
+	}
+	var got result
+	require.NoError(t, json.Unmarshal(fitResponse(res), &got))
+	assert.Empty(t, got.LogGzipB64)
+	assert.True(t, got.LogTruncated)
+	assert.Contains(t, got.Error, "log_gzip_b64 dropped")
+	// Tails, warnings and state survive when dropping the log is enough.
+	assert.Equal(t, "tail", got.Steps[0].LogTail)
+	assert.Equal(t, []string{"w"}, got.Steps[0].Warnings)
+	assert.JSONEq(t, `{"schema_version":"x"}`, string(got.State))
+}
+
+func TestFitResponseDropsLogThenTailsThenState(t *testing.T) {
+	// State alone fits, but not with the tails: log and tails go, state stays.
+	tails := result{
+		Steps:        []stepResult{{Step: "scan-clusters", LogTail: strings.Repeat("t", 3_000_000)}},
+		StateGzipB64: strings.Repeat("s", 3_000_000),
+		LogGzipB64:   strings.Repeat("l", 1000),
+	}
+	var got result
+	require.NoError(t, json.Unmarshal(fitResponse(tails), &got))
+	assert.Empty(t, got.LogGzipB64)
+	assert.Empty(t, got.Steps[0].LogTail)
+	assert.True(t, got.LogTruncated)
+	assert.NotEmpty(t, got.StateGzipB64)
+
+	// State alone is too big: everything but the step outcomes goes.
+	huge := tails
+	huge.StateGzipB64 = strings.Repeat("s", maxResponseBytes+1)
+	got = result{}
+	require.NoError(t, json.Unmarshal(fitResponse(huge), &got))
+	assert.Empty(t, got.StateGzipB64)
+	assert.Empty(t, got.LogGzipB64)
+	assert.True(t, got.LogTruncated)
+	assert.Contains(t, got.Error, "state and logs dropped")
+}
+
+// A large state plus a full log stays under the response limit end to end.
+func TestHandleLargeStateAndLogFit(t *testing.T) {
+	h, _ := newTestHandler(t, "")
+	logFile := filepath.Join(t.TempDir(), "big.log")
+	require.NoError(t, os.WriteFile(logFile, []byte(randomLines(t, 40_000)), 0o600)) // ~5 MB, incompressible
+	script := "#!/bin/sh\ncat '" + logFile + "' >> kcp.log\n"
+	require.NoError(t, os.WriteFile(h.kcpPath, []byte(script), 0o755))
+	state := `{"pad":"` + strings.Repeat("a", rawStateLimit-100) + `"}`
+	res := h.handle(context.Background(), event{
+		ClusterArn: testArn, AccessKeyID: "AKIA", SecretAccessKey: "sek", Region: "us-east-1", Steps: []string{"scan-msk-connectors"},
+		State: json.RawMessage(state),
+	})
+	assert.True(t, res.LogTruncated)
+	assert.LessOrEqual(t, len(res.LogGzipB64), maxLogB64Bytes)
+	out := fitResponse(res)
+	assert.LessOrEqual(t, len(out), maxResponseBytes)
+	var got result
+	require.NoError(t, json.Unmarshal(out, &got))
+	assert.NotEmpty(t, got.State)
+	assert.NotEmpty(t, got.LogGzipB64)
+}
