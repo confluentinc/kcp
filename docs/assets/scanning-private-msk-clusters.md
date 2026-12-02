@@ -115,7 +115,8 @@ aws iam create-role --role-name kcp-lambda-scanner \
 aws iam attach-role-policy --role-name kcp-lambda-scanner \
     --policy-arn arn:aws:iam::aws:policy/service-role/AWSLambdaENIManagementAccess
 ```
- The same list is in the `kcp scan clusters --help` output and the [command reference](command-reference/scan/clusters.md).
+
+The same list is in the `kcp scan clusters --help` output and the [command reference](command-reference/scan/clusters.md).
 
 ## State file
 
