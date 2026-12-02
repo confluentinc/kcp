@@ -315,9 +315,10 @@ func validateLambdaFlags(cmd *cobra.Command, lambdaOnlyOnCLI []string) error {
 	if metricsSource != "" {
 		return fmt.Errorf("--metrics cannot be used with --via-lambda")
 	}
-	// The Lambda handler always runs a full scan; it has no skip options.
-	for _, f := range []string{"skip-topics", "skip-acls", "skip-consumer-groups"} {
-		if cmd.Flags().Changed(f) {
+	// The Lambda handler always runs a full scan; it has no skip options. Checked by value, not
+	// Changed: env binding marks flags changed, and SKIP_TOPICS=false asks for a full scan anyway.
+	for f, on := range map[string]bool{"skip-topics": skipTopics, "skip-acls": skipACLs, "skip-consumer-groups": skipConsumerGroups} {
+		if on {
 			return fmt.Errorf("--%s cannot be used with --via-lambda", f)
 		}
 	}
