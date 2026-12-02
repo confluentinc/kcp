@@ -258,13 +258,26 @@ func TestCleanup_RetriesPendingAndThrottled(t *testing.T) {
 	assert.Equal(t, []time.Duration{2 * time.Second, 4 * time.Second}, *sleeps)
 }
 
-func TestCleanup_PendingGivesUpWithManualCommand(t *testing.T) {
+// A still-Pending function is retried past any fixed attempt count, until the cleanup ctx is done.
+func TestCleanup_PendingRetriesUntilCtxDone(t *testing.T) {
 	l := &fakeLambda{deleteErr: &lambdatypes.ResourceConflictException{Message: aws.String("Pending")}}
 	c, _ := newTestClient(l)
-	err := c.Cleanup(context.Background(), "kcp-scan-abc")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var sleeps []time.Duration
+	c.Sleep = func(ctx context.Context, d time.Duration) error {
+		sleeps = append(sleeps, d)
+		if len(sleeps) == 8 { // the deadline passes during the 8th wait
+			cancel()
+		}
+		return ctx.Err()
+	}
+	err := c.Cleanup(ctx, "kcp-scan-abc")
 	require.ErrorContains(t, err, "Pending")
 	require.ErrorContains(t, err, "aws lambda delete-function --function-name kcp-scan-abc")
-	assert.Len(t, l.deleted, deleteRetryAttempts)
+	assert.Len(t, l.deleted, 8)
+	assert.Equal(t, []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second,
+		20 * time.Second, 20 * time.Second, 20 * time.Second, 20 * time.Second}, sleeps)
 }
 
 func TestCleanup_PendingStopsOnCancel(t *testing.T) {

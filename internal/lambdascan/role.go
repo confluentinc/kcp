@@ -71,13 +71,26 @@ func (c *Client) EnsureRole(ctx context.Context, opts DeployOptions) (string, er
 			in.PermissionsBoundary = aws.String(opts.PermissionsBoundaryArn)
 		}
 		created, err := c.IAM.CreateRole(ctx, in)
-		if err != nil {
+		switch {
+		case err == nil:
+			if created.Role == nil {
+				return "", fmt.Errorf("iam:CreateRole returned no role for %s", name)
+			}
+			roleArn = aws.ToString(created.Role.Arn)
+		case isEntityAlreadyExists(err):
+			// Another run created it between our GetRole and CreateRole: use it as an existing role.
+			got, gerr := c.IAM.GetRole(ctx, &iam.GetRoleInput{RoleName: aws.String(name)})
+			if gerr != nil {
+				return "", fmt.Errorf("failed to get IAM role %s after a concurrent create: %w", name, gerr)
+			}
+			if got.Role == nil {
+				return "", fmt.Errorf("iam:GetRole returned no role for %s", name)
+			}
+			roleArn = aws.ToString(got.Role.Arn)
+			existed = true
+		default:
 			return "", fmt.Errorf("failed to create IAM role %s: %w", name, err)
 		}
-		if created.Role == nil {
-			return "", fmt.Errorf("iam:CreateRole returned no role for %s", name)
-		}
-		roleArn = aws.ToString(created.Role.Arn)
 	default:
 		return "", fmt.Errorf("failed to get IAM role %s: %w", name, err)
 	}
@@ -107,6 +120,11 @@ func isAccessDenied(err error) bool {
 func isNoSuchEntity(err error) bool {
 	var nse *iamtypes.NoSuchEntityException
 	return errors.As(err, &nse)
+}
+
+func isEntityAlreadyExists(err error) bool {
+	var eae *iamtypes.EntityAlreadyExistsException
+	return errors.As(err, &eae)
 }
 
 func iamTags(tags map[string]string) []iamtypes.Tag {

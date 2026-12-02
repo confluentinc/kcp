@@ -26,7 +26,6 @@ const (
 	// IAM changes take a few seconds to reach Lambda; a new role may not be assumable yet.
 	createRetryAttempts = 10
 	invokeRetryAttempts = 10
-	deleteRetryAttempts = 5
 	maxBackoff          = 20 * time.Second
 	waitActiveTimeout   = 10 * time.Minute
 )
@@ -227,12 +226,13 @@ func isRetryableLambdaError(err error) bool {
 }
 
 // Cleanup deletes the function (only the function; the role is kept), retrying while it is still
-// Pending or updating, or throttled. A function that is already gone is not an error. On failure
-// the error carries the command to delete it by hand.
+// Pending or updating, or throttled, until ctx is done: a VPC function can stay Pending for 1-3
+// minutes, so callers pass a ctx with a deadline sized for that. A function that is already gone
+// is not an error. On failure the error carries the command to delete it by hand.
 func (c *Client) Cleanup(ctx context.Context, name string) error {
 	var err error
 	backoff := 2 * time.Second
-	for attempt := 1; ; attempt++ {
+	for {
 		_, err = c.Lambda.DeleteFunction(ctx, &lambda.DeleteFunctionInput{FunctionName: aws.String(name)})
 		if err == nil {
 			return nil
@@ -241,7 +241,7 @@ func (c *Client) Cleanup(ctx context.Context, name string) error {
 		if errors.As(err, &nf) {
 			return nil
 		}
-		if !isRetryableLambdaError(err) || attempt == deleteRetryAttempts {
+		if !isRetryableLambdaError(err) {
 			break
 		}
 		if serr := c.sleep(ctx, backoff); serr != nil {

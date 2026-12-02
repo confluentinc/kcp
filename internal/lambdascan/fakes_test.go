@@ -19,6 +19,7 @@ import (
 )
 
 type fakeIAM struct {
+	getErrs   []error // returned in order before getErr
 	getErr    error
 	roleArn   string
 	createIn  *iam.CreateRoleInput
@@ -28,6 +29,14 @@ type fakeIAM struct {
 }
 
 func (f *fakeIAM) GetRole(_ context.Context, in *iam.GetRoleInput, _ ...func(*iam.Options)) (*iam.GetRoleOutput, error) {
+	if len(f.getErrs) > 0 {
+		err := f.getErrs[0]
+		f.getErrs = f.getErrs[1:]
+		if err != nil {
+			return nil, err
+		}
+		return &iam.GetRoleOutput{Role: &iamtypes.Role{RoleName: in.RoleName, Arn: aws.String(f.roleArn)}}, nil
+	}
 	if f.getErr != nil {
 		return nil, f.getErr
 	}
