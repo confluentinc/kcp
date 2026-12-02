@@ -1,0 +1,156 @@
+# Scanning private MSK clusters
+
+`kcp scan clusters --via-lambda` scans an MSK cluster from inside its VPC. kcp creates a temporary AWS Lambda function in the cluster's subnets, runs the scan there, and deletes the function. You do not need a bastion host or any other network path from your machine to the brokers.
+
+## When to use it
+
+Use `--via-lambda` when the MSK brokers are private and your machine cannot reach them. If your machine can reach the brokers (or you already use a bastion host), run `kcp scan clusters` as described in [Getting started](getting-started.md#31-clusters).
+
+`--via-lambda` is for the MSK source type only.
+
+## Run the scan
+
+Run [`kcp discover`](command-reference/index.md) first, so that `kcp-state.json` and `msk-credentials.yaml` exist and exactly one authentication method is enabled for the cluster. Then pass each cluster to scan with `--cluster-arn`:
+
+```shell
+kcp scan clusters --source-type msk \
+    --state-file kcp-state.json \
+    --credentials-file msk-credentials.yaml \
+    --via-lambda \
+    --cluster-arn arn:aws:kafka:eu-west-1:123456789012:cluster/orders/abcd-1234
+```
+
+`--cluster-arn` is required with `--via-lambda`. Repeat the flag, or separate the ARNs with commas, to scan more than one cluster.
+
+## What happens
+
+For each cluster, kcp:
+
+1. Creates the `kcp-lambda-scanner` IAM execution role if it does not exist. The role is kept after the scan.
+2. Downloads the Lambda code and creates a function named `kcp-scan-<random>` in the cluster's subnets and security groups.
+3. Invokes the function. It runs the scan and returns the result.
+4. Deletes the function. This also happens when the scan fails or you press Ctrl-C.
+5. Merges the scanned cluster into your state file.
+
+Clusters are scanned one after the other, with one function each.
+
+kcp sends the function only:
+
+- Temporary AWS credentials. Long-lived access keys are exchanged for temporary ones with `sts:GetSessionToken`.
+- The state and credentials entries of the cluster being scanned. Other clusters' entries are not sent.
+
+The function code is the `kcp-lambda-scanner.zip` asset of the kcp release that matches your kcp version. kcp checks it against `kcp_checksums.txt` from the same release before use. Development builds have no matching release, so pass `--lambda-zip` (see [Overrides](#overrides)).
+
+## Network requirements
+
+The function runs in the subnets and security groups you choose. They must allow:
+
+- Traffic to the MSK brokers.
+- Calls to the AWS APIs that the scan uses. The function runs inside the VPC, so the VPC needs a NAT gateway or VPC endpoints for these.
+
+By default kcp uses the cluster's own subnets and security groups, taken from the state file or from `kafka:DescribeClusterV2`. The brokers' security group must then allow traffic from itself. If it does not, use the overrides below.
+
+## Overrides
+
+| Flag | Purpose |
+| :--- | :--- |
+| `--lambda-subnet-ids` | Subnets for the function, instead of the cluster's own. |
+| `--lambda-security-group-ids` | Security groups for the function, instead of the cluster's own. |
+| `--lambda-zip` | Use a local Lambda zip instead of the release asset. Required for development builds. Build it with `make build-lambda-scanner`, which writes `dist/kcp-lambda-scanner.zip`. |
+
+These flags are only valid together with `--via-lambda`.
+
+## IAM permissions
+
+The permissions below are in addition to those `kcp scan clusters` needs. Your credentials create the function, and the function scans with credentials derived from them, so you also need the Kafka access that a normal scan needs.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "LambdaScanExecutionRole",
+      "Effect": "Allow",
+      "Action": [
+        "iam:GetRole",
+        "iam:CreateRole",
+        "iam:TagRole",
+        "iam:AttachRolePolicy",
+        "iam:PassRole"
+      ],
+      "Resource": "arn:aws:iam::<AWS ACCOUNT ID>:role/kcp-lambda-scanner"
+    },
+    {
+      "Sid": "LambdaScanFunction",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:CreateFunction",
+        "lambda:TagResource",
+        "lambda:GetFunction",
+        "lambda:InvokeFunction",
+        "lambda:DeleteFunction"
+      ],
+      "Resource": "arn:aws:lambda:<AWS REGION>:<AWS ACCOUNT ID>:function:kcp-scan-*"
+    },
+    {
+      "Sid": "LambdaScanNetworking",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeSecurityGroups",
+        "ec2:DescribeSubnets",
+        "ec2:DescribeVpcs",
+        "kafka:DescribeClusterV2",
+        "sts:GetSessionToken"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
+```
+
+`sts:GetSessionToken` is only used with long-lived access keys. The same list is in the `kcp scan clusters --help` output and the [command reference](command-reference/scan/clusters.md).
+
+## State file
+
+Only the scanned cluster is updated in `kcp-state.json`. Other clusters are left untouched. If a scan fails, the state file is not changed and kcp exits with a non-zero code.
+
+## Logs
+
+The function's `kcp.log` is appended to your local `kcp.log`, and each line is tagged `source=lambda`. The log is capped at 1 MiB compressed. When it is larger, the newest lines are kept.
+
+## Limits and unsupported cases
+
+kcp rejects these before it creates anything:
+
+- `--via-lambda` with `--source-type apache-kafka`.
+- TLS client-certificate authentication. The certificate files cannot be sent to the function. Enable another authentication method for the cluster in `msk-credentials.yaml`.
+- `--metrics`.
+- The `--skip-*` flags. The function always runs a full scan.
+
+Other limits:
+
+- A scan has 15 minutes per cluster, which is the Lambda maximum.
+- The function's response must fit in Lambda's 6 MB limit. Large state is compressed.
+- Clusters are scanned sequentially, with one function per cluster.
+
+## If cleanup fails
+
+If kcp cannot delete the function, it prints the command to delete it by hand and exits with a non-zero code, even if the scan itself succeeded. The command looks like this:
+
+```shell
+aws lambda delete-function --function-name kcp-scan-<random> --region <region>
+```
+
+## The kept IAM role
+
+kcp keeps the `kcp-lambda-scanner` role on purpose. Lambda releases a function's VPC network interfaces some minutes after the function is deleted, and it uses this role to do so. Deleting the role right away would leave those interfaces stranded.
+
+The role has only the `AWSLambdaENIManagementAccess` managed policy. It has no data access, and no CloudWatch log group is created.
+
+To remove it once you have finished scanning, wait at least 20 minutes after the last scan, then run:
+
+```shell
+aws iam detach-role-policy --role-name kcp-lambda-scanner \
+    --policy-arn arn:aws:iam::aws:policy/service-role/AWSLambdaENIManagementAccess
+aws iam delete-role --role-name kcp-lambda-scanner
+```
