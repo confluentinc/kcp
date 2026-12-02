@@ -43,6 +43,8 @@ const (
 	maxWarnLineLen      = 600
 	// maxLogB64Bytes caps log_gzip_b64 (base64 of the gzipped kcp.log); the newest lines are kept.
 	maxLogB64Bytes = 1 << 20
+	// maxRawLogBytes bounds how much of kcp.log (newest first) is read, scrubbed and compressed.
+	maxRawLogBytes = 32 << 20
 )
 
 // authMethods are the values accepted for auth_method (the auth_method keys of msk-credentials.yaml).
@@ -624,13 +626,12 @@ func (h *handler) handle(ctx context.Context, ev event) result {
 // scrubbed, gzipped and base64-encoded. If the encoding exceeds maxB64 it keeps the newest lines
 // that fit and reports truncated. No log yields "".
 func collectLog(dir string, maxB64 int, scrub scrubber) (string, bool, error) {
-	raw, err := readLogs(dir)
+	raw, truncated, err := readLogs(dir, maxRawLogBytes)
 	if err != nil || len(raw) == 0 {
 		return "", false, err
 	}
 	// Scrub before compressing or cutting, so a secret cannot be cut in half.
 	log := scrub.apply(string(raw))
-	truncated := false
 	for range 8 {
 		enc, err := gzipBase64([]byte(log))
 		if err != nil {
@@ -654,7 +655,10 @@ func collectLog(dir string, maxB64 int, scrub scrubber) (string, bool, error) {
 // readLogs concatenates kcp.log and its lumberjack backups, oldest first. lumberjack names a
 // backup kcp-<UTC timestamp>.log and gzips it to .log.gz in the background, so a backup can be in
 // either form (or both, if kcp exited mid-compression: the .log is then the complete copy).
-func readLogs(dir string) ([]byte, error) {
+//
+// Only the newest maxRaw bytes are read (kcp keeps every backup), which bounds the work done
+// after the steps; truncated reports that older lines were left out.
+func readLogs(dir string, maxRaw int) ([]byte, bool, error) {
 	plain, _ := filepath.Glob(filepath.Join(dir, "kcp-*.log"))
 	gz, _ := filepath.Glob(filepath.Join(dir, "kcp-*.log.gz"))
 	backups := slices.Clone(plain)
@@ -667,27 +671,42 @@ func readLogs(dir string) ([]byte, error) {
 	slices.SortFunc(backups, func(a, b string) int {
 		return strings.Compare(strings.TrimSuffix(a, ".gz"), strings.TrimSuffix(b, ".gz"))
 	})
-	var raw []byte
-	for _, f := range append(backups, filepath.Join(dir, "kcp.log")) {
+	files := backups
+	files = append(files, filepath.Join(dir, "kcp.log"))
+	// Newest first, until the budget is spent.
+	var parts [][]byte
+	total, truncated := 0, false
+	for i := len(files) - 1; i >= 0; i-- {
+		if total >= maxRaw {
+			truncated = true
+			break
+		}
+		f := files[i]
 		b, err := os.ReadFile(f)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if strings.HasSuffix(f, ".gz") {
 			zr, err := gzip.NewReader(bytes.NewReader(b))
 			if err != nil {
-				return nil, fmt.Errorf("failed to read %s: %w", filepath.Base(f), err)
+				return nil, false, fmt.Errorf("failed to read %s: %w", filepath.Base(f), err)
 			}
+			// A backup is at most lumberjack's MaxSize (25 MB) uncompressed.
 			if b, err = io.ReadAll(zr); err != nil {
-				return nil, fmt.Errorf("failed to read %s: %w", filepath.Base(f), err)
+				return nil, false, fmt.Errorf("failed to read %s: %w", filepath.Base(f), err)
 			}
 		}
-		raw = append(raw, b...)
+		if len(b) > maxRaw-total {
+			b, truncated = b[len(b)-(maxRaw-total):], true
+		}
+		parts = append(parts, b)
+		total += len(b)
 	}
-	return raw, nil
+	slices.Reverse(parts)
+	return bytes.Join(parts, nil), truncated, nil
 }
 
 // scrubber masks known secret values in anything returned to the caller.
@@ -733,13 +752,16 @@ func (ev event) secretArns(steps []string) []string {
 }
 
 // add registers v and the escaped forms it takes in logs (Go/JSON quoting, URL encoding), so
-// a secret logged inside a quoted string or a URL is masked too.
+// a secret logged inside a quoted string, a JSON value or a URL is masked too.
 func (sc *scrubber) add(v string) {
 	if v == "" {
 		return
 	}
 	quoted := strconv.Quote(v)
 	sc.secrets = append(sc.secrets, v, quoted[1:len(quoted)-1], url.QueryEscape(v), url.PathEscape(v))
+	if j, err := json.Marshal(v); err == nil {
+		sc.secrets = append(sc.secrets, string(j[1:len(j)-1]))
+	}
 }
 
 func (sc scrubber) apply(s string) string {
@@ -853,7 +875,9 @@ func logHasWarning(path string, off int64, msg string) bool {
 	if int64(len(b)) < off { // rotated: a new file
 		off = 0
 	}
-	return strings.Contains(string(b[off:]), " WARN "+msg+" ")
+	// The message is followed by its first attribute (cluster=...), so a longer message that
+	// starts with the same words does not match.
+	return strings.Contains(string(b[off:]), " WARN "+msg+" cluster=")
 }
 
 func tail(s string, n int) string {

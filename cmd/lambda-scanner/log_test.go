@@ -242,6 +242,7 @@ func TestScrubberMasksEscapedForms(t *testing.T) {
 		`password=p@ss"w/rd\x`,
 		`error: "p@ss\"w/rd\\x"`,
 		`url=https://u:p%40ss%22w%2Frd%5Cx@host`,
+		`{"password":"p@ss\"w/rd\\x"}`,
 	} {
 		out := sc.apply(in)
 		assert.Contains(t, out, redacted, in)
@@ -275,4 +276,31 @@ func TestLogHasWarningOnlyAfterOffset(t *testing.T) {
 	require.NoError(t, os.WriteFile(p, []byte(first+"t INFO ok\n"), 0o600))
 	assert.True(t, logHasWarning(p, 0, sources.SkippedClusterMsg))
 	assert.False(t, logHasWarning(p, int64(len(first)), sources.SkippedClusterMsg))
+
+	other := filepath.Join(t.TempDir(), "kcp.log")
+	require.NoError(t, os.WriteFile(other, []byte("t WARN "+sources.SkippedClusterMsg+" link whose mirror topics could not be listed link=x\n"), 0o600))
+	assert.False(t, logHasWarning(other, 0, sources.SkippedClusterMsg))
+}
+
+// Only the newest maxRaw bytes are read, across backups and inside one file.
+func TestReadLogsBounded(t *testing.T) {
+	dir := t.TempDir()
+	gzipFile(t, filepath.Join(dir, "kcp-2026-01-01T00-00-00.000.log.gz"), "old1\nold2\n")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "kcp-2026-01-01T00-00-01.000.log"), []byte("mid\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "kcp.log"), []byte("new\n"), 0o600))
+
+	raw, truncated, err := readLogs(dir, 1<<20)
+	require.NoError(t, err)
+	assert.False(t, truncated)
+	assert.Equal(t, "old1\nold2\nmid\nnew\n", string(raw))
+
+	raw, truncated, err = readLogs(dir, len("mid\nnew\n"))
+	require.NoError(t, err)
+	assert.True(t, truncated)
+	assert.Equal(t, "mid\nnew\n", string(raw))
+
+	raw, truncated, err = readLogs(dir, len("ld2\nmid\nnew\n"))
+	require.NoError(t, err)
+	assert.True(t, truncated)
+	assert.Equal(t, "ld2\nmid\nnew\n", string(raw))
 }
