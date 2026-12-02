@@ -236,6 +236,7 @@ func TestViaLambda_FlagValidation(t *testing.T) {
 		{[]string{"--skip-topics"}, "--skip-topics cannot be used with --via-lambda"},
 		{[]string{"--cluster-arn", "bogus"}, "invalid MSK cluster ARN"},
 		{[]string{"--cluster-arn", viaArnB, "--lambda-subnet-ids", "subnet-1"}, "apply to a single --cluster-arn"},
+		{[]string{"--cluster-arn", "arn:aws-cn:kafka:cn-north-1:123456789012:cluster/c/uuid-c"}, "aws partition only"},
 	} {
 		err := runViaLambda(t, f, statePath, credsPath, tc.extra...)
 		require.ErrorContains(t, err, tc.want, tc.extra)

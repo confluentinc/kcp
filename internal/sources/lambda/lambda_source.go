@@ -202,6 +202,9 @@ func (s *Source) scanCluster(ctx context.Context, state *types.State, arn string
 	if s.code == nil {
 		s.say("   Getting the Lambda code\n")
 		if s.code, err = sc.FetchCode(ctx, lambdascan.CodeOptions{ZipPath: s.opts.ZipPath, Version: s.opts.Version}); err != nil {
+			if s.opts.ZipPath == "" {
+				return nil, fmt.Errorf("%w; build the zip with make build-lambda-scanner and pass --lambda-zip", err)
+			}
 			return nil, err
 		}
 	}

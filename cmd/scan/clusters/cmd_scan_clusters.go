@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -315,6 +316,10 @@ func validateLambdaFlags(cmd *cobra.Command) error {
 	for _, arn := range lambdaClusterArns {
 		if _, err := lambdascan.RegionFromArn(arn); err != nil {
 			return err
+		}
+		// The execution role's managed policy ARN is in the aws partition.
+		if !strings.HasPrefix(arn, "arn:aws:kafka:") {
+			return fmt.Errorf("--via-lambda supports clusters in the aws partition only: %s", arn)
 		}
 	}
 	return nil
