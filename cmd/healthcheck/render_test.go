@@ -41,7 +41,7 @@ func buildKafkaAdminInfo(topics []types.TopicDetails, acls []types.Acls, brokers
 }
 
 func TestRenderClusterHealthcheck_EmptyCluster(t *testing.T) {
-	info := buildKafkaAdminInfo(nil, nil, []string{"broker1:9092"}, "test-cluster-id", "")
+	info := buildKafkaAdminInfo(nil, []types.Acls{}, []string{"broker1:9092"}, "test-cluster-id", "")
 	cluster := makeCluster("empty-cluster", info, []string{"broker1:9092"})
 
 	out := RenderClusterHealthcheck(cluster, fixedTime).String()
@@ -147,5 +147,19 @@ func TestRenderClusterHealthcheck_IsDeterministic(t *testing.T) {
 		if again != first {
 			t.Fatalf("render output is not deterministic\nfirst:\n%s\nlater (iteration %d):\n%s", first, i, again)
 		}
+	}
+}
+
+func TestRenderClusterHealthcheck_AclsNotScanned(t *testing.T) {
+	info := buildKafkaAdminInfo(nil, nil, []string{"broker1:9092"}, "test-cluster-id", "")
+	cluster := makeCluster("unscanned-acls", info, []string{"broker1:9092"})
+
+	out := RenderClusterHealthcheck(cluster, fixedTime).String()
+
+	if !strings.Contains(out, "_ACLs not scanned") {
+		t.Errorf("expected not-scanned ACL note\n---\n%s", out)
+	}
+	if strings.Contains(out, "_No ACLs found._") {
+		t.Errorf("nil ACLs rendered as none found\n---\n%s", out)
 	}
 }
