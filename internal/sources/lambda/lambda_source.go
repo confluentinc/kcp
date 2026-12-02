@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -299,7 +300,7 @@ func (s *Source) clusterResult(arn, name string, res *lambdascan.Result) (*sourc
 	}
 	if step.ExitCode != 0 {
 		for _, w := range step.Warnings {
-			_, _ = fmt.Fprintf(s.opts.Out, "   %s\n", w)
+			_, _ = fmt.Fprintf(s.opts.Out, "   %s\n", consoleLine(w))
 		}
 		if step.LogTail != "" {
 			_, _ = fmt.Fprintf(s.opts.Out, "\n--- scan-clusters log tail ---\n%s\n---\n", step.LogTail)
@@ -317,10 +318,10 @@ func (s *Source) clusterResult(arn, name string, res *lambdascan.Result) (*sourc
 	if err != nil {
 		return nil, fmt.Errorf("cluster %s missing from the state returned by the Lambda: %w", arn, err)
 	}
-	// Like a local scan's console WARN lines: shown on the terminal and recorded in kcp.log.
+	// Like a local scan's console WARN lines (no timestamp). They are already in kcp.log, copied
+	// from the Lambda's log by writeLog.
 	for _, w := range step.Warnings {
-		_, _ = fmt.Fprintf(s.opts.Out, "   %s\n", w)
-		logging.File().Warn(w, "source", "lambda", "cluster", arn)
+		_, _ = fmt.Fprintf(s.opts.Out, "   %s\n", consoleLine(w))
 	}
 	info := scanned.KafkaAdminClientInformation
 	// The event carries no earlier scan data (lambdascan.TrimState), so a cluster the Lambda
@@ -385,3 +386,10 @@ func clusterName(arn string) string {
 	}
 	return arn
 }
+
+// logTimestamp matches the "<date> <time> " prefix of a kcp.log line.
+var logTimestamp = regexp.MustCompile(`^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} `)
+
+// consoleLine renders a kcp.log line from the Lambda for the terminal: without its timestamp,
+// as console log lines are.
+func consoleLine(l string) string { return logTimestamp.ReplaceAllString(l, "") }
