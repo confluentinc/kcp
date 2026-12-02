@@ -1328,11 +1328,26 @@ func TestKafkaAdminClient_ListAcls_SurfacesResponseError(t *testing.T) {
 	}
 	md.AddBroker(seed.Addr(), 1)
 
+	topicAcl := &sarama.ResourceAcls{
+		Resource: sarama.Resource{ResourceType: sarama.AclResourceTopic, ResourceName: "orders", ResourcePatternType: sarama.AclPatternLiteral},
+		Acls:     []*sarama.Acl{{Principal: "User:app", Host: "*", Operation: sarama.AclOperationRead, PermissionType: sarama.AclPermissionAllow}},
+	}
+	groupAcl := &sarama.ResourceAcls{
+		Resource: sarama.Resource{ResourceType: sarama.AclResourceGroup, ResourceName: "g1", ResourcePatternType: sarama.AclPatternLiteral},
+		Acls:     []*sarama.Acl{{Principal: "User:app", Host: "*", Operation: sarama.AclOperationRead, PermissionType: sarama.AclPermissionAllow}},
+	}
+
 	tests := []struct {
 		name    string
 		rsp     *sarama.DescribeAclsResponse
 		wantErr error
+		want    []sarama.ResourceAcls
 	}{
+		{
+			name: "returned ACLs are converted",
+			rsp:  &sarama.DescribeAclsResponse{Version: 1, ResourceAcls: []*sarama.ResourceAcls{topicAcl, groupAcl}},
+			want: []sarama.ResourceAcls{*topicAcl, *groupAcl},
+		},
 		{
 			name:    "authorization failure is returned",
 			rsp:     &sarama.DescribeAclsResponse{Version: 1, Err: sarama.ErrClusterAuthorizationFailed},
@@ -1366,6 +1381,10 @@ func TestKafkaAdminClient_ListAcls_SurfacesResponseError(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.NotNil(t, got)
+			if tt.want != nil {
+				assert.Equal(t, tt.want, got)
+				return
+			}
 			assert.Empty(t, got)
 		})
 	}

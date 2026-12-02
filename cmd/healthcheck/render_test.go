@@ -163,3 +163,15 @@ func TestRenderClusterHealthcheck_AclsNotScanned(t *testing.T) {
 		t.Errorf("nil ACLs rendered as none found\n---\n%s", out)
 	}
 }
+
+func TestAclCount(t *testing.T) {
+	if got := aclCount(nil); got != "not recorded" {
+		t.Errorf("aclCount(nil) = %q", got)
+	}
+	if got := aclCount([]types.Acls{}); got != "0" {
+		t.Errorf("aclCount([]) = %q", got)
+	}
+	if got := aclCount([]types.Acls{{}, {}}); got != "2" {
+		t.Errorf("aclCount(2) = %q", got)
+	}
+}
