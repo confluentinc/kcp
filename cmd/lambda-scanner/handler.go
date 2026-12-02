@@ -44,7 +44,7 @@ const (
 	// maxLogB64Bytes caps log_gzip_b64 (base64 of the gzipped kcp.log); the newest lines are kept.
 	maxLogB64Bytes = 1 << 20
 	// maxRawLogBytes bounds how much of kcp.log (newest first) is read, scrubbed and compressed.
-	maxRawLogBytes = 32 << 20
+	maxRawLogBytes = 8 << 20
 )
 
 // authMethods are the values accepted for auth_method (the auth_method keys of msk-credentials.yaml).
