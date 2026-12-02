@@ -39,14 +39,11 @@ kcp sends the function only:
 - Temporary AWS credentials. Long-lived access keys are exchanged for temporary ones with `sts:GetSessionToken`.
 - The state and credentials entries of the cluster being scanned. Other clusters' entries are not sent.
 
-The function code is the `kcp-lambda-scanner.zip` asset of the kcp release that matches your kcp version. kcp checks it against `kcp_checksums.txt` from the same release before use. Development builds have no matching release, so pass `--lambda-zip` (see [Overrides](#overrides)).
+The function code is the `kcp-lambda-scanner.zip` asset of the kcp release that matches your kcp version. kcp checks it against `kcp_checksums.txt` from the same release before use. Development builds have no matching release, so pass `--lambda-zip` (see [Overrides](#overrides)). Releases include the zip from the first kcp release after this feature; for an older release, build the zip yourself and pass `--lambda-zip`.
 
 ## Network requirements
 
-The function runs in the subnets and security groups you choose. They must allow:
-
-- Traffic to the MSK brokers.
-- Calls to the AWS APIs that the scan uses. The function runs inside the VPC, so the VPC needs a NAT gateway or VPC endpoints for these.
+The function runs in the subnets and security groups you choose. They must allow traffic to the MSK brokers. The scan reads the broker addresses from the state file and signs MSK IAM authentication locally, so it makes no AWS API calls from inside the VPC: no NAT gateway or VPC endpoint is needed.
 
 By default kcp uses the cluster's own subnets and security groups, taken from the state file or from `kafka:DescribeClusterV2`. The brokers' security group must then allow traffic from itself. If it does not, use the overrides below.
 
