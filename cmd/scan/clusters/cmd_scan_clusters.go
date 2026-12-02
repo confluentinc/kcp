@@ -308,6 +308,10 @@ func validateLambdaFlags(cmd *cobra.Command) error {
 	}
 	// A cluster named twice is scanned once.
 	lambdaClusterArns = dedupe(lambdaClusterArns)
+	// Subnets and security groups belong to one VPC, so overrides apply to one cluster only.
+	if len(lambdaClusterArns) > 1 && (len(lambdaSubnetIDs) > 0 || len(lambdaSecurityGroupIDs) > 0) {
+		return fmt.Errorf("--lambda-subnet-ids and --lambda-security-group-ids apply to a single --cluster-arn; scan clusters that need overrides one per run")
+	}
 	for _, arn := range lambdaClusterArns {
 		if _, err := lambdascan.RegionFromArn(arn); err != nil {
 			return err
