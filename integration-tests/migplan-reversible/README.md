@@ -43,11 +43,9 @@ of the link.
 
 | Test | Covers |
 | ---- | ------ |
-| `TestReversiblePlanTowardTargetLive` | a never-reversed link, route on `cp`: reverse both on the target copy; the real filter value passes |
-| `TestReversibleBackOutLive` | `rev.a` reversed, fenced route on `cp`, `writableOn: cp`: reverse `rev.a` back on the source copy, switch `rev.b` |
-| `TestReversibleFullBackOutLive` | both reversed onto `cc`, fenced route on `cp`, `writableOn: cp`: reverse both back, no rollback |
+| `TestReversiblePlanTowardTargetLive` | the never-reversed link: the real `*` group filter passes, `g-rev` is in scope |
+| `TestReversibleStopPointsLive` | the plan at every point a run can stop: forward toward `cc` (not started; fenced with nothing, `rev.a` in flight, `rev.a` or both reversed; finished) and backing out to `cp` (fenced with nothing reversed; `rev.a` in flight refuses; `rev.a` or both reversed; a back-out stopped after `rev.a` went back) |
 | `TestReversibleReadyToUnfenceLive` | the unfence check onto each side: never reversed, mid-reversal, both reversed |
-| `TestReversibleReversalInFlightLive` | `rev.a` mid-reversal toward `cc`, fenced route on `cp`: await `rev.a`, reverse `rev.b`, no rollback; a back-out refuses until it settles; settled, `rev.a` only switches |
 | `TestReversiblePlanTowardSourceLive` | both reversed, route on `cc`, `writableOn: cp`: reverse both on the source copy |
 | `TestReversibleNothingToDoLive` | route on `cp`, unfenced, `writableOn: cp`: nothing to do |
 | `TestReversibleRefusesEmptySelectionLive` | a pattern matching no source topic, before and after a flip: refused |

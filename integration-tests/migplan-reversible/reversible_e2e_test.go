@@ -41,79 +41,18 @@ func selecting(topics ...string) func(*manifest.GatewayMigration) {
 	}
 }
 
-// The link as setup.sh leaves it, never reversed, with the route on cp: a flip
-// toward cc reverses both topics on the target copy. The group filter cp-server
-// returns must pass the semantic comparison.
+// The link as setup.sh leaves it, never reversed, with the route on cp: g-rev is
+// in scope, and the group filter cp-server returns passes the semantic
+// comparison. The plan itself is TestReversibleStopPointsLive's "not started".
 func TestReversiblePlanTowardTargetLive(t *testing.T) {
 	res, _ := reconcileWith(t, loadManifest(t, nil), "testdata/gateway-bound-cp.yaml")
 	rev := requirePlan(t, res)
-	assert.Equal(t, reconcile.SideTarget, rev.ReverseOn)
-	assert.Equal(t, []string{"rev.a", "rev.b"}, rev.Reverse)
 	assert.Contains(t, rev.InScopeGroups, "g-rev")
 	for _, p := range res.Report.Preconditions {
 		if p.Name == groupFilterCheck {
 			assert.True(t, p.OK, "the * filter as cp-server returns it: %s", p.Detail)
 		}
 	}
-}
-
-// A flip toward cc stopped after reversing rev.a, fenced, with the route still
-// on cp; writableOn set back to cp backs it out: rev.a reverses back on the
-// source copy and rev.b only switches (the fence comes off).
-func TestReversibleBackOutLive(t *testing.T) {
-	reverseAndSettle(t, false, "rev.a")
-	res, out := reconcileWith(t, loadManifest(t, writableOn("cp")), "testdata/gateway-bound-cp-fenced.yaml")
-	rev := requirePlan(t, res)
-	assert.True(t, rev.Sides.BackOut)
-	assert.Equal(t, reconcile.SideSource, rev.ReverseOn)
-	assert.Equal(t, []string{"rev.a"}, rev.Reverse)
-	assert.Equal(t, []string{"rev.b"}, rev.SwitchOnly)
-	assert.Contains(t, out, "Back-out: the route stays on cp")
-	assert.False(t, res.RollbackAllowed)
-}
-
-// Both topics reversed onto cc, the route still fenced on cp, writableOn cp:
-// unfencing on cp before the reversal back would send producers to read-only
-// mirrors, so the plan forbids a rollback.
-func TestReversibleFullBackOutLive(t *testing.T) {
-	reverseAndSettle(t, false, "rev.a", "rev.b")
-	res, _ := reconcileWith(t, loadManifest(t, writableOn("cp")), "testdata/gateway-bound-cp-fenced.yaml")
-	rev := requirePlan(t, res)
-	assert.True(t, rev.Sides.BackOut)
-	assert.Equal(t, reconcile.SideSource, rev.ReverseOn)
-	assert.Equal(t, []string{"rev.a", "rev.b"}, rev.Reverse)
-	assert.Empty(t, rev.SwitchOnly)
-	assert.True(t, res.FencedAtStart)
-	assert.False(t, res.RollbackAllowed)
-}
-
-// A flip toward cc that stopped right after reverse-and-start on rev.a, fenced
-// on cp. While rev.a is mid-reversal, a rerun awaits it and reverses only
-// rev.b, and a back-out refuses until it settles; once it settles, rev.a only
-// switches. cp-server holds the rows in transitional states for about 7 s, far
-// longer than a reconcile takes.
-func TestReversibleReversalInFlightLive(t *testing.T) {
-	settle := startReversal(t, false, "rev.a")
-
-	res, _ := reconcileWith(t, loadManifest(t, nil), "testdata/gateway-bound-cp-fenced.yaml")
-	rev := requirePlan(t, res)
-	assert.Equal(t, []string{"rev.a"}, rev.AwaitStopped)
-	assert.Equal(t, []string{"rev.b"}, rev.Reverse)
-	assert.Equal(t, []string{"rev.a"}, res.AwaitStopped)
-	assert.Equal(t, []string{"rev.a", "rev.b"}, res.MigrateTopics)
-	assert.True(t, res.FencedAtStart)
-	assert.False(t, res.RollbackAllowed)
-
-	back, _ := reconcileWith(t, loadManifest(t, writableOn("cp")), "testdata/gateway-bound-cp-fenced.yaml")
-	requireRefusedWith(t, back, "rev.a is mid-reversal toward the target cluster")
-
-	settle()
-	res, _ = reconcileWith(t, loadManifest(t, nil), "testdata/gateway-bound-cp-fenced.yaml")
-	rev = requirePlan(t, res)
-	assert.Equal(t, []string{"rev.a"}, rev.SwitchOnly)
-	assert.Equal(t, []string{"rev.b"}, rev.Reverse)
-	assert.Empty(t, rev.AwaitStopped)
-	assert.False(t, res.RollbackAllowed)
 }
 
 // A topic someone failed over is writable on both clusters, whether the link
