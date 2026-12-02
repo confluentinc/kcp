@@ -26,7 +26,7 @@ kcp scan clusters --source-type msk \
 
 For each cluster, kcp:
 
-1. Creates the `kcp-lambda-scanner` IAM execution role if it does not exist. The role is kept after the scan.
+1. Creates the `kcp-lambda-scanner` IAM execution role if it does not exist, and attaches the `AWSLambdaENIManagementAccess` policy to it. The role is kept after the scan.
 2. Downloads the Lambda code and creates a function named `kcp-scan-<random>` in the cluster's subnets and security groups.
 3. Invokes the function. It runs the scan and returns the result.
 4. Deletes the function. This also happens when the scan fails or you press Ctrl-C.
@@ -105,7 +105,7 @@ The permissions below are in addition to those `kcp scan clusters` needs. Your c
 }
 ```
 
-`sts:GetSessionToken` is only used with long-lived access keys. `iam:CreateRole`, `iam:TagRole` and `iam:AttachRolePolicy` are only used when the `kcp-lambda-scanner` role does not exist yet. kcp uses an existing role as-is, so an administrator can create it in advance and grant you only `iam:GetRole` and `iam:PassRole` on it. The same list is in the `kcp scan clusters --help` output and the [command reference](command-reference/scan/clusters.md).
+`sts:GetSessionToken` is only used with long-lived access keys. `iam:CreateRole` and `iam:TagRole` are only used when the `kcp-lambda-scanner` role does not exist yet. kcp also attaches the policy to an existing role, which repairs a role that an earlier failed scan left without it. If you are not allowed to attach it, kcp uses the existing role as-is, so an administrator can create it in advance and grant you only `iam:GetRole` and `iam:PassRole` on it. The same list is in the `kcp scan clusters --help` output and the [command reference](command-reference/scan/clusters.md).
 
 ## State file
 
