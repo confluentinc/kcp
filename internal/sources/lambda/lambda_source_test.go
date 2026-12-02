@@ -39,10 +39,14 @@ type fakeScanner struct {
 	invoke      func(ctx context.Context, ev lambdascan.Event) (*lambdascan.Result, error)
 	cleanupErr  error
 	cleanupCtxs []error // ctx.Err() seen by Cleanup
+	creds       *aws.Credentials
 }
 
 func (f *fakeScanner) TemporaryCredentials(context.Context) (aws.Credentials, error) {
 	f.calls = append(f.calls, "creds")
+	if f.creds != nil {
+		return *f.creds, nil
+	}
 	return aws.Credentials{AccessKeyID: "ASIATEMP", SecretAccessKey: "temp-secret", SessionToken: "temp-token"}, nil
 }
 
@@ -156,7 +160,7 @@ func TestScan_Success(t *testing.T) {
 	require.Len(t, res.Clusters, 1)
 	assert.Equal(t, arnA, res.Clusters[0].Identifier.UniqueID)
 	assert.Equal(t, "scanned", res.Clusters[0].KafkaAdminInfo.ClusterID)
-	assert.Equal(t, []string{"creds", "code", "role", "deploy", "wait", "invoke", "cleanup"}, f.calls)
+	assert.Equal(t, []string{"code", "role", "deploy", "wait", "creds", "invoke", "cleanup"}, f.calls)
 
 	// The cluster's own network from the state.
 	assert.Equal(t, []string{"subnet-a"}, f.deployOpts[0].SubnetIDs)
@@ -237,6 +241,9 @@ func TestScan_CleanupOnEveryFailure(t *testing.T) {
 	cases := map[string]func(f *fakeScanner){
 		"invoke error": func(f *fakeScanner) { f.invokeErr = errors.New("read timeout") },
 		"wait error":   func(f *fakeScanner) { f.waitErr = errors.New("Failed") },
+		"credentials expire too soon": func(f *fakeScanner) {
+			f.creds = &aws.Credentials{AccessKeyID: "ASIA", SecretAccessKey: "s", SessionToken: "t", CanExpire: true, Expires: time.Now().Add(5 * time.Minute)}
+		},
 		"no step": func(f *fakeScanner) {
 			f.invoke = func(context.Context, lambdascan.Event) (*lambdascan.Result, error) {
 				return &lambdascan.Result{Error: "bad event"}, nil
@@ -300,8 +307,8 @@ func TestScan_MultipleClustersSequential(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, res.Clusters, 2)
 	assert.Equal(t, []string{
-		"creds", "code", "role", "deploy", "wait", "invoke", "cleanup",
-		"creds", "role", "deploy", "wait", "invoke", "cleanup",
+		"code", "role", "deploy", "wait", "creds", "invoke", "cleanup",
+		"role", "deploy", "wait", "creds", "invoke", "cleanup",
 	}, f.calls, "code fetched once; one function per cluster, deleted before the next")
 	assert.Equal(t, arnB, f.events[1].ClusterArn)
 }
