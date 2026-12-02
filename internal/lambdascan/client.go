@@ -66,13 +66,17 @@ type Client struct {
 	PollInterval time.Duration
 }
 
-// New returns a Client using cfg for every AWS call. The Lambda client's HTTP timeout is raised
-// to InvokeReadTimeout so a full-length synchronous invocation is not cut off.
+// New returns a Client using cfg for every AWS call. When the Lambda client's HTTP client is the
+// SDK's buildable client, its timeout is raised to InvokeReadTimeout so a full-length synchronous
+// invocation is not cut off, keeping its transport options (AWS_CA_BUNDLE, proxy). A caller's own
+// HTTP client is used unchanged; Invoke bounds each call with a context deadline instead.
 func New(cfg aws.Config) *Client {
 	return &Client{
 		IAM: iam.NewFromConfig(cfg),
 		Lambda: lambda.NewFromConfig(cfg, func(o *lambda.Options) {
-			o.HTTPClient = awshttp.NewBuildableClient().WithTimeout(InvokeReadTimeout)
+			if b, ok := o.HTTPClient.(*awshttp.BuildableClient); ok {
+				o.HTTPClient = b.WithTimeout(InvokeReadTimeout)
+			}
 		}),
 		STS:            sts.NewFromConfig(cfg),
 		Credentials:    cfg.Credentials,
