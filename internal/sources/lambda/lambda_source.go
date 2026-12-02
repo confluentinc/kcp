@@ -323,6 +323,9 @@ func (s *Source) clusterResult(arn, name string, res *lambdascan.Result) (*sourc
 func (s *Source) cleanup(sc Scanner, name string) {
 	ctx, cancel := context.WithTimeout(context.Background(), s.opts.CleanupTimeout)
 	defer cancel()
+	// A function that is still starting cannot be deleted yet and is retried, so say so: after
+	// a Ctrl+C this can take minutes with nothing else on screen.
+	s.say("   Deleting Lambda function %s (retried while it is still starting, up to %s)\n", name, s.opts.CleanupTimeout)
 	if err := sc.Cleanup(ctx, name); err != nil {
 		slog.Error("failed to delete Lambda function", "function", name, "error", err)
 		s.cleanupErrs = append(s.cleanupErrs, err)
