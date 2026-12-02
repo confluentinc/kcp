@@ -201,7 +201,7 @@ func TestScan_SuccessShowsWarnings(t *testing.T) {
 			warned = append(warned, r.Message)
 		}
 	}
-	assert.Equal(t, []string{"WARN boom"}, warned)
+	assert.Empty(t, warned, "the warning is already in kcp.log via the copied Lambda log; not written twice")
 }
 
 func TestScan_OnlyTemporaryCredentialsAndTargetClusterInEvent(t *testing.T) {
@@ -441,4 +441,9 @@ func TestScan_NoClusterIDMeansNotScanned(t *testing.T) {
 	_, err := s.Scan(context.Background(), sources.ScanOptions{State: testState()})
 	require.ErrorContains(t, err, "returned no scan results")
 	assert.Equal(t, "cleanup", f.calls[len(f.calls)-1])
+}
+
+func TestConsoleLineDropsTimestamp(t *testing.T) {
+	assert.Equal(t, "WARN skipping consumer groups cluster=a", consoleLine("2026/01/02 03:04:05 WARN skipping consumer groups cluster=a"))
+	assert.Equal(t, "no timestamp here", consoleLine("no timestamp here"))
 }
