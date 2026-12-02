@@ -161,8 +161,13 @@ func mergeConsumerGroups(newGroups, oldGroups *ConsumerGroups) *ConsumerGroups {
 	}
 }
 
-// mergeAcls merges two ACL slices, deduplicating by all fields
+// mergeAcls merges two ACL slices, deduplicating by all fields. nil means "not scanned" and
+// [] means "scanned, none": a rescan that could not read ACLs (nil) keeps what was recorded
+// before, including an earlier [].
 func mergeAcls(newAcls, oldAcls []Acls) []Acls {
+	if newAcls == nil {
+		return oldAcls
+	}
 	if len(oldAcls) == 0 {
 		return newAcls
 	}
