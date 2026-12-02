@@ -29,14 +29,14 @@ For each cluster, kcp:
 1. Creates the `kcp-lambda-scanner` IAM execution role if it does not exist, and attaches the `AWSLambdaENIManagementAccess` policy to it. The role is kept after the scan.
 2. Downloads the Lambda code and creates a function named `kcp-scan-<random>` in the cluster's subnets and security groups.
 3. Invokes the function. It runs the scan and returns the result.
-4. Deletes the function. This also happens when the scan fails or you press Ctrl+C. Pressing Ctrl+C a second time exits at once, without deleting the function: delete it with the command in [If cleanup fails](#if-cleanup-fails), using the `kcp-scan-<random>` name kcp printed while it waited for the function to become active.
+4. Deletes the function. This also happens when the scan fails or you press Ctrl+C. Pressing Ctrl+C a second time exits at once, without deleting the function: delete it with the command in [If cleanup fails](#if-cleanup-fails). To find its name, list the functions kcp created: `aws lambda list-functions --region <region> --query "Functions[?starts_with(FunctionName, 'kcp-scan-')].FunctionName"`.
 5. Merges the scanned cluster into your state file.
 
 Clusters are scanned one after the other, with one function each.
 
 kcp sends the function only:
 
-- Temporary AWS credentials. Long-lived access keys are exchanged for temporary ones with `sts:GetSessionToken`. Credentials that expire within 5 minutes are refused, and kcp warns when they expire before the function's 15-minute timeout.
+- Temporary AWS credentials. Long-lived access keys are exchanged for temporary ones with `sts:GetSessionToken`. When your credentials report an expiry time, kcp refuses them if they expire within 5 minutes and warns if they expire before the function's 15-minute timeout.
 - The state and credentials entries of the cluster being scanned. Other clusters' entries are not sent.
 
 The function code is the `kcp-lambda-scanner.zip` asset of the kcp release that matches your kcp version. kcp checks it against `kcp_checksums.txt` from the same release before use. Development builds have no matching release, so pass `--lambda-zip` (see [Overrides](#overrides)). If your kcp release has no `kcp-lambda-scanner.zip` asset, build the zip and pass `--lambda-zip`.
@@ -107,7 +107,15 @@ The permissions below are in addition to those `kcp scan clusters` needs. Your c
 }
 ```
 
-`sts:GetSessionToken` is only used with long-lived access keys. `iam:CreateRole` and `iam:TagRole` are only used when the `kcp-lambda-scanner` role does not exist yet. kcp also attaches the policy to an existing role, which repairs a role that an earlier failed scan left without it. If you are not allowed to attach it, kcp uses the existing role as-is, so an administrator can create it in advance and grant you only `iam:GetRole` and `iam:PassRole` on it. The same list is in the `kcp scan clusters --help` output and the [command reference](command-reference/scan/clusters.md).
+`sts:GetSessionToken` is only used with long-lived access keys. `iam:CreateRole` and `iam:TagRole` are only used when the `kcp-lambda-scanner` role does not exist yet. kcp also attaches the policy to an existing role, which repairs a role that an earlier failed scan left without it. If you are not allowed to attach it, kcp uses the existing role as-is, so an administrator can create it in advance and grant you only `iam:GetRole` and `iam:PassRole` on it. To create it, an administrator runs:
+
+```shell
+aws iam create-role --role-name kcp-lambda-scanner \
+    --assume-role-policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
+aws iam attach-role-policy --role-name kcp-lambda-scanner \
+    --policy-arn arn:aws:iam::aws:policy/service-role/AWSLambdaENIManagementAccess
+```
+ The same list is in the `kcp scan clusters --help` output and the [command reference](command-reference/scan/clusters.md).
 
 ## State file
 
