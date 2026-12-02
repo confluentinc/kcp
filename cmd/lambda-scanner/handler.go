@@ -22,6 +22,7 @@ import (
 
 	"github.com/goccy/go-yaml"
 
+	"github.com/confluentinc/kcp/internal/sources"
 	"github.com/confluentinc/kcp/internal/types"
 )
 
@@ -442,6 +443,9 @@ func (h *handler) handle(ctx context.Context, ev event) result {
 			err := cmd.Run()
 			sr.DurationMs = time.Since(t).Milliseconds()
 			sr.Warnings = warnLines(logPath, off, maxWarnings, scrub)
+			// kcp skips a cluster it fails to scan and still exits 0; this step scans exactly one
+			// cluster, so a skip is a failure.
+			skipped := name == stepScanClusters && logHasWarning(logPath, off, sources.SkippedClusterMsg)
 			// Scrub the full output before truncating so a secret cannot be cut in half.
 			sr.LogTail += tail(scrub.apply(out.String()), tailN)
 			if err != nil {
@@ -458,6 +462,9 @@ func (h *handler) handle(ctx context.Context, ev event) result {
 					r.addError("Lambda deadline reached during " + name)
 				}
 				sr.LogTail += "\n" + err.Error()
+			} else if skipped {
+				sr.ExitCode = 1
+				sr.LogTail += "\nkcp skipped the cluster (see warnings): the scan failed"
 			}
 		}
 		r.Steps = append(r.Steps, sr)
@@ -834,6 +841,19 @@ func warnLines(path string, off int64, max int, scrub scrubber) []string {
 		out[i] = l
 	}
 	return out
+}
+
+// logHasWarning reports whether a WARN line whose message starts with msg was written to the log
+// after offset off.
+func logHasWarning(path string, off int64, msg string) bool {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	if int64(len(b)) < off { // rotated: a new file
+		off = 0
+	}
+	return strings.Contains(string(b[off:]), " WARN "+msg+" ")
 }
 
 func tail(s string, n int) string {

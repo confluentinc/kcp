@@ -79,7 +79,7 @@ func (s *MSKSource) Scan(ctx context.Context, opts sources.ScanOptions) (*source
 		for _, clusterAuth := range regionAuth.Clusters {
 			clusterResult, err := s.scanCluster(regionAuth.Name, clusterAuth, opts)
 			if err != nil {
-				slog.Warn("skipping cluster", "cluster", clusterAuth.Name, "error", err)
+				slog.Warn(sources.SkippedClusterMsg, "cluster", clusterAuth.Name, "error", err)
 				continue
 			}
 			result.Clusters = append(result.Clusters, *clusterResult)
