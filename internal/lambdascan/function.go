@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/aws/smithy-go"
 	"strings"
 	"time"
 
@@ -94,16 +93,11 @@ func (c *Client) Deploy(ctx context.Context, roleArn string, opts DeployOptions)
 		if opts.FunctionName != "" {
 			return nil, err
 		}
-		// An API error means AWS refused the request: nothing was created. Anything else
-		// (cancelled, timed out, connection dropped) has an unknown outcome, so return the name
-		// and let the caller's cleanup delete it if it exists.
-		// ResourceConflictException also means it may exist: the SDK retries a request whose
-		// response was lost, and the retry finds the function the first attempt created.
-		var apiErr smithy.APIError
-		if !errors.As(err, &apiErr) || apiErr.ErrorCode() == "ResourceConflictException" {
-			return &Function{Name: name}, err
-		}
-		return nil, err
+		// The name is ours (random), so whatever the error, the function may exist: the SDK
+		// retries a request whose response was lost, and the retry can fail with any API error
+		// after the first attempt created it. Return the name so the caller's cleanup deletes
+		// it; DeleteFunction treats NotFound as success.
+		return &Function{Name: name}, err
 	}
 
 	fn := &Function{Name: name, Arn: aws.ToString(out.FunctionArn)}

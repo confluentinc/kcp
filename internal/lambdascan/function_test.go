@@ -297,10 +297,17 @@ func TestDeploy_CreateErrorOutcome(t *testing.T) {
 	c, _ := newTestClient(refused)
 	fn, err := c.Deploy(context.Background(), "arn:role", deployOpts())
 	require.Error(t, err)
-	assert.Nil(t, fn)
+	assert.Nil(t, fn, "a caller-named function is never claimed")
 
 	generated := deployOpts()
 	generated.FunctionName = ""
+
+	// Generated name: any API error may follow an SDK retry of a create that succeeded.
+	refusedGen := &fakeLambda{createErrs: []error{&smithy.GenericAPIError{Code: "ServiceException", Message: "5xx"}}}
+	c, _ = newTestClient(refusedGen)
+	fn, err = c.Deploy(context.Background(), "arn:role", generated)
+	require.Error(t, err)
+	require.NotNil(t, fn)
 	conflict := &fakeLambda{createErrs: []error{&smithy.GenericAPIError{Code: "ResourceConflictException", Message: "Function already exist"}}}
 	c, _ = newTestClient(conflict)
 	fn, err = c.Deploy(context.Background(), "arn:role", generated)
