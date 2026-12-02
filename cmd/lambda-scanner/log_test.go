@@ -190,3 +190,61 @@ func TestHandleLargeStateAndLogFit(t *testing.T) {
 	assert.NotEmpty(t, got.State)
 	assert.NotEmpty(t, got.LogGzipB64)
 }
+
+func gzipFile(t *testing.T, path, content string) {
+	t.Helper()
+	var b bytes.Buffer
+	zw := gzip.NewWriter(&b)
+	_, err := zw.Write([]byte(content))
+	require.NoError(t, err)
+	require.NoError(t, zw.Close())
+	require.NoError(t, os.WriteFile(path, b.Bytes(), 0o600))
+}
+
+// lumberjack (Compress: true) gzips backups to .log.gz; a .log left beside its .gz (kcp exited
+// mid-compression) is the complete copy and wins.
+func TestCollectLogReadsCompressedBackups(t *testing.T) {
+	dir := t.TempDir()
+	gzipFile(t, filepath.Join(dir, "kcp-2026-01-01T00-00-00.000.log.gz"), "a\n")
+	gzipFile(t, filepath.Join(dir, "kcp-2026-01-01T00-00-01.000.log.gz"), "partial")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "kcp-2026-01-01T00-00-01.000.log"), []byte("b\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "kcp.log"), []byte("c\n"), 0o600))
+	enc, truncated, err := collectLog(dir, maxLogB64Bytes, scrubber{})
+	require.NoError(t, err)
+	assert.False(t, truncated)
+	assert.Equal(t, "a\nb\nc\n", decodeLog(t, enc))
+}
+
+// A single line longer than the budget is cut by bytes rather than dropped silently.
+func TestCollectLogLongSingleLine(t *testing.T) {
+	dir := t.TempDir()
+	line := strings.TrimSuffix(randomLines(t, 1), "\n") + strings.Repeat(hex.EncodeToString([]byte("0123456789abcdef")), 2000)
+	b := make([]byte, 40_000)
+	_, err := rand.Read(b)
+	require.NoError(t, err)
+	line += hex.EncodeToString(b) + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "kcp.log"), []byte(line), 0o600))
+	enc, truncated, err := collectLog(dir, 8<<10, scrubber{})
+	require.NoError(t, err)
+	assert.True(t, truncated)
+	assert.LessOrEqual(t, len(enc), 8<<10)
+	got := decodeLog(t, enc)
+	assert.NotEmpty(t, got)
+	assert.True(t, strings.HasSuffix(line, got))
+}
+
+func TestScrubberMasksEscapedForms(t *testing.T) {
+	var sc scrubber
+	sc.add(`p@ss"w/rd\x`)
+	for _, in := range []string{
+		`password=p@ss"w/rd\x`,
+		`error: "p@ss\"w/rd\\x"`,
+		`url=https://u:p%40ss%22w%2Frd%5Cx@host`,
+	} {
+		out := sc.apply(in)
+		assert.Contains(t, out, redacted, in)
+		for _, frag := range []string{`ss"w`, `ss\"w`, `ss%22w`} {
+			assert.NotContains(t, out, frag, in)
+		}
+	}
+}
