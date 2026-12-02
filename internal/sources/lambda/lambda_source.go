@@ -28,9 +28,13 @@ import (
 // until it leaves Pending.
 const DefaultCleanupTimeout = 3 * time.Minute
 
-// minCredentialLifetime is how long the credentials sent to the function must stay valid: the
-// function's 15-minute timeout plus a margin.
-const minCredentialLifetime = 16 * time.Minute
+// minCredentialLifetime is the least lifetime the credentials sent to the function must have;
+// a typical scan takes a few minutes. Below fullScanLifetime (the function's 15-minute timeout)
+// kcp only warns: assume-role sessions default to 15 minutes.
+const (
+	minCredentialLifetime = 5 * time.Minute
+	fullScanLifetime      = 15 * time.Minute
+)
 
 // Scanner is the subset of *lambdascan.Client the source uses.
 type Scanner interface {
@@ -234,9 +238,14 @@ func (s *Source) scanCluster(ctx context.Context, state *types.State, arn string
 	if err != nil {
 		return nil, err
 	}
-	if tmp.CanExpire && time.Until(tmp.Expires) < minCredentialLifetime {
-		return nil, fmt.Errorf("cluster %s: your AWS credentials expire in %s, but a scan can take up to %s; refresh them (for example aws sso login) and rerun",
-			arn, time.Until(tmp.Expires).Round(time.Second), minCredentialLifetime)
+	if tmp.CanExpire {
+		left := time.Until(tmp.Expires).Round(time.Second)
+		if left < minCredentialLifetime {
+			return nil, fmt.Errorf("cluster %s: your AWS credentials expire in %s; refresh them (for example aws sso login) and rerun", arn, left)
+		}
+		if left < fullScanLifetime {
+			slog.Warn("AWS credentials expire before the Lambda timeout; a scan that runs longer fails", "expires_in", left.String(), "lambda_timeout", fullScanLifetime.String())
+		}
 	}
 	ev, err := lambdascan.BuildEvent(state, s.credentials, arn, tmp)
 	if err != nil {
