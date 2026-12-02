@@ -267,3 +267,11 @@ func TestLocalScanIgnoresClusterArnFromEnv(t *testing.T) {
 		assert.NotContains(t, err.Error(), "requires --via-lambda")
 	}
 }
+
+// An exported SKIP_TOPICS=false asks for a full scan, which --via-lambda always does.
+func TestViaLambda_SkipFlagFalseFromEnvAllowed(t *testing.T) {
+	statePath, credsPath := writeViaLambdaFiles(t)
+	t.Setenv("SKIP_TOPICS", "false")
+	f := &fakeLambdaScanner{setInfo: func(info *types.KafkaAdminClientInformation) { info.ClusterID = "id-a" }}
+	require.NoError(t, runViaLambda(t, f, statePath, credsPath))
+}
