@@ -2,18 +2,23 @@ package clusters
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/confluentinc/kcp/internal/build_info"
 	"github.com/confluentinc/kcp/internal/client"
+	"github.com/confluentinc/kcp/internal/lambdascan"
 	"github.com/confluentinc/kcp/internal/services/iampolicy"
 	jmx "github.com/confluentinc/kcp/internal/services/jmx"
 	prometheussvc "github.com/confluentinc/kcp/internal/services/prometheus"
 	"github.com/confluentinc/kcp/internal/sources"
+	lambdasource "github.com/confluentinc/kcp/internal/sources/lambda"
 	"github.com/confluentinc/kcp/internal/sources/msk"
 	"github.com/confluentinc/kcp/internal/sources/osk"
 	"github.com/confluentinc/kcp/internal/types"
@@ -34,6 +39,15 @@ var (
 	metricsDuration    string
 	metricsInterval    string
 	metricsRange       string
+
+	viaLambda              bool
+	lambdaClusterArns      []string
+	lambdaSubnetIDs        []string
+	lambdaSecurityGroupIDs []string
+	lambdaZip              string
+
+	// newLambdaScanner builds the lambdascan client per region; replaced in tests.
+	newLambdaScanner = lambdasource.DefaultScanner
 )
 
 func scanClustersIAMAnnotation() string {
@@ -54,6 +68,43 @@ func scanClustersIAMAnnotation() string {
 					"arn:aws:kafka:<AWS REGION>:<AWS ACCOUNT ID>:group/<MSK CLUSTER NAME>/<MSK CLUSTER ID>/*",
 					"arn:aws:kafka:<AWS REGION>:<AWS ACCOUNT ID>:cluster/<MSK CLUSTER NAME>/<MSK CLUSTER ID>",
 				},
+			},
+		},
+	) + "\n\n" + iampolicy.RenderStatements(
+		"Additionally required for `--via-lambda`. The caller's credentials create the function; the Lambda runs the scan with temporary credentials derived from them, so the caller also needs the Kafka access above. `sts:GetSessionToken` is only used with long-lived access keys. The `"+lambdascan.DefaultRoleName+"` execution role is created on first use and kept (deleting it right after the function strands the function's VPC network interfaces); it only has `AWSLambdaENIManagementAccess`, so no CloudWatch log group is created.",
+		[]iampolicy.Statement{
+			{
+				Sid: "LambdaScanExecutionRole",
+				Actions: []string{
+					"iam:GetRole",
+					"iam:CreateRole",
+					"iam:TagRole",
+					"iam:AttachRolePolicy",
+					"iam:PassRole",
+				},
+				Resources: []string{"arn:aws:iam::<AWS ACCOUNT ID>:role/" + lambdascan.DefaultRoleName},
+			},
+			{
+				Sid: "LambdaScanFunction",
+				Actions: []string{
+					"lambda:CreateFunction",
+					"lambda:TagResource",
+					"lambda:GetFunction",
+					"lambda:InvokeFunction",
+					"lambda:DeleteFunction",
+				},
+				Resources: []string{"arn:aws:lambda:<AWS REGION>:<AWS ACCOUNT ID>:function:kcp-scan-*"},
+			},
+			{
+				Sid: "LambdaScanNetworking",
+				Actions: []string{
+					"ec2:DescribeSecurityGroups",
+					"ec2:DescribeSubnets",
+					"ec2:DescribeVpcs",
+					"kafka:DescribeClusterV2",
+					"sts:GetSessionToken",
+				},
+				Resources: []string{"*"},
 			},
 		},
 	)
@@ -83,7 +134,17 @@ Metrics collection (Apache Kafka only):
 - ` + "`--metrics jolokia`" + ` polls each broker's Jolokia HTTP endpoint live for the duration set by ` + "`--metrics-duration`" + ` (interval: ` + "`--metrics-interval`" + `, default 10s).
 - ` + "`--metrics prometheus`" + ` queries a Prometheus server for historical metrics over ` + "`--metrics-range`" + ` (e.g. 7d, 30d).
 
-Both backends produce the same metric shape and feed reports and the UI. See [Apache Kafka configuration → Metrics collection](../../apache-kafka-configuration/metrics-collection.md) for the metric list, the counter-based rate calculation, and authentication options.`,
+Both backends produce the same metric shape and feed reports and the UI. See [Apache Kafka configuration → Metrics collection](../../apache-kafka-configuration/metrics-collection.md) for the metric list, the counter-based rate calculation, and authentication options.
+
+Scanning private MSK clusters (` + "`--via-lambda`" + `):
+
+- ` + "`--via-lambda`" + ` runs the scan inside a temporary AWS Lambda in the cluster's VPC, so kcp does not need a network path to the brokers. Pass each cluster with ` + "`--cluster-arn`" + ` (repeatable); clusters are scanned one after the other, one function each.
+- The function runs in the cluster's own subnets and security groups (from the state file, else ` + "`kafka:DescribeClusterV2`" + `); override them with ` + "`--lambda-subnet-ids`" + ` and ` + "`--lambda-security-group-ids`" + ` when the cluster's security group does not allow traffic from itself.
+- The function code is the ` + "`" + lambdascan.ReleaseAssetName + "`" + ` asset of the release matching this kcp version, checked against ` + "`" + lambdascan.ChecksumAssetName + "`" + `. Development builds must pass ` + "`--lambda-zip`" + ` (built with ` + "`make build-lambda-scanner`" + `).
+- Only temporary AWS credentials are sent to the function (long-lived keys are exchanged with ` + "`sts:GetSessionToken`" + `), with only the scanned cluster's entries from the state and credentials files. TLS (client certificate) authentication is not supported.
+- The function is deleted at the end, also on failure and Ctrl-C; if that fails kcp prints the ` + "`aws lambda delete-function`" + ` command and exits non-zero. The ` + "`" + lambdascan.DefaultRoleName + "`" + ` IAM role is created once and kept.
+- A failed scan leaves the state file unchanged and exits non-zero. The Lambda's kcp.log is appended to the local kcp.log, each line tagged ` + "`source=lambda`" + `.
+- Limits: 15 minutes per cluster; ` + "`--metrics`" + ` and the ` + "`--skip-*`" + ` flags are not supported.`,
 		Example: `  # Scan an MSK cluster (credentials from kcp discover)
   kcp scan clusters --source-type msk --state-file kcp-state.json --credentials-file msk-credentials.yaml
 
@@ -98,7 +159,11 @@ Both backends produce the same metric shape and feed reports and the UI. See [Ap
   # Apache Kafka with historical Prometheus metrics
   kcp scan clusters --source-type apache-kafka --state-file kcp-state.json \
       --credentials-file apache-kafka-credentials.yaml \
-      --metrics prometheus --metrics-range 30d`,
+      --metrics prometheus --metrics-range 30d
+
+  # Private MSK cluster, scanned from a temporary Lambda in its VPC
+  kcp scan clusters --source-type msk --state-file kcp-state.json --credentials-file msk-credentials.yaml \
+      --via-lambda --cluster-arn arn:aws:kafka:eu-west-1:123456789012:cluster/orders/abcd-1234`,
 		Annotations: map[string]string{
 			iampolicy.AnnotationKey: scanClustersIAMAnnotation(),
 		},
@@ -130,6 +195,15 @@ Both backends produce the same metric shape and feed reports and the UI. See [Ap
 	metricsFlags.StringVar(&metricsRange, "metrics-range", "", "Day range to query from Prometheus (e.g. 7d, 30d). Required with --metrics prometheus.")
 	scanClustersCmd.Flags().AddFlagSet(metricsFlags)
 
+	lambdaFlags := pflag.NewFlagSet("lambda", pflag.ExitOnError)
+	lambdaFlags.SortFlags = false
+	lambdaFlags.BoolVar(&viaLambda, "via-lambda", false, "Run the scan in a temporary AWS Lambda in each cluster's VPC (MSK only)")
+	lambdaFlags.StringSliceVar(&lambdaClusterArns, "cluster-arn", []string{}, "MSK cluster ARN(s) to scan with --via-lambda (comma separated or repeated flag; required with --via-lambda)")
+	lambdaFlags.StringSliceVar(&lambdaSubnetIDs, "lambda-subnet-ids", []string{}, "Subnets for the Lambda (default: the cluster's own)")
+	lambdaFlags.StringSliceVar(&lambdaSecurityGroupIDs, "lambda-security-group-ids", []string{}, "Security groups for the Lambda (default: the cluster's own)")
+	lambdaFlags.StringVar(&lambdaZip, "lambda-zip", "", "Local Lambda zip (built with make build-lambda-scanner) instead of the release asset; required for development builds")
+	scanClustersCmd.Flags().AddFlagSet(lambdaFlags)
+
 	_ = scanClustersCmd.MarkFlagRequired("source-type")
 	_ = scanClustersCmd.MarkFlagRequired("credentials-file")
 
@@ -149,6 +223,10 @@ func preRunScanClusters(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	sourceType = string(normalizedSourceType)
+
+	if err := validateLambdaFlags(cmd); err != nil {
+		return err
+	}
 
 	// Validate credentials file naming convention
 	if sourceType == "msk" && filepath.Base(credentialsFile) != "msk-credentials.yaml" {
@@ -203,8 +281,47 @@ func preRunScanClusters(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+// validateLambdaFlags checks the --via-lambda flags.
+func validateLambdaFlags(cmd *cobra.Command) error {
+	if !viaLambda {
+		for _, f := range []string{"cluster-arn", "lambda-subnet-ids", "lambda-security-group-ids", "lambda-zip"} {
+			if cmd.Flags().Changed(f) {
+				return fmt.Errorf("--%s requires --via-lambda", f)
+			}
+		}
+		return nil
+	}
+	if sourceType != string(types.SourceTypeMSK) {
+		return fmt.Errorf("--via-lambda is only supported for --source-type msk")
+	}
+	if metricsSource != "" {
+		return fmt.Errorf("--metrics cannot be used with --via-lambda")
+	}
+	// The Lambda handler always runs a full scan; it has no skip options.
+	for _, f := range []string{"skip-topics", "skip-acls", "skip-consumer-groups"} {
+		if cmd.Flags().Changed(f) {
+			return fmt.Errorf("--%s cannot be used with --via-lambda", f)
+		}
+	}
+	if len(lambdaClusterArns) == 0 {
+		return fmt.Errorf("--cluster-arn is required with --via-lambda")
+	}
+	for _, arn := range lambdaClusterArns {
+		if _, err := lambdascan.RegionFromArn(arn); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func runScanClusters(cmd *cobra.Command, args []string) error {
-	ctx := context.Background()
+	parent := cmd.Context()
+	if parent == nil {
+		parent = context.Background()
+	}
+	// Ctrl-C / SIGTERM cancel the scan; a --via-lambda scan still deletes its function.
+	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
 	// Load or create state file
 	state, err := loadOrCreateState(stateFile)
@@ -214,10 +331,21 @@ func runScanClusters(cmd *cobra.Command, args []string) error {
 
 	// Create appropriate source based on source-type flag
 	var source sources.Source
-	switch sourceType {
-	case "msk":
+	var lambdaSource *lambdasource.Source
+	switch {
+	case viaLambda:
+		lambdaSource = lambdasource.New(lambdasource.Options{
+			ClusterArns:      lambdaClusterArns,
+			SubnetIDs:        lambdaSubnetIDs,
+			SecurityGroupIDs: lambdaSecurityGroupIDs,
+			ZipPath:          lambdaZip,
+			Version:          build_info.Version,
+			NewScanner:       newLambdaScanner,
+		})
+		source = lambdaSource
+	case sourceType == "msk":
 		source = msk.NewMSKSource()
-	case "osk":
+	case sourceType == "osk":
 		source = osk.NewOSKSource()
 	default:
 		return fmt.Errorf("unsupported source type: %s", sourceType)
@@ -253,6 +381,9 @@ func runScanClusters(cmd *cobra.Command, args []string) error {
 	slog.Info("starting cluster scan", "source", sourceType)
 	scanResult, err := source.Scan(ctx, scanOpts)
 	if err != nil {
+		if lambdaSource != nil {
+			err = errors.Join(err, lambdaSource.CleanupErr())
+		}
 		return fmt.Errorf("scan failed: %w", err)
 	}
 
@@ -279,6 +410,11 @@ func runScanClusters(cmd *cobra.Command, args []string) error {
 	fmt.Printf("   Scanned %d cluster(s)\n", len(scanResult.Clusters))
 	fmt.Printf("   State file: %s\n\n", stateFile)
 
+	if lambdaSource != nil {
+		if err := lambdaSource.CleanupErr(); err != nil {
+			return fmt.Errorf("scan succeeded but Lambda cleanup failed: %w", err)
+		}
+	}
 	return nil
 }
 
