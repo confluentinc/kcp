@@ -27,6 +27,10 @@ import (
 // happens after Ctrl-C.
 const DefaultCleanupTimeout = 2 * time.Minute
 
+// minCredentialLifetime is how long the credentials sent to the function must stay valid: the
+// function's 15-minute timeout plus a margin.
+const minCredentialLifetime = 16 * time.Minute
+
 // Scanner is the subset of *lambdascan.Client the source uses.
 type Scanner interface {
 	TemporaryCredentials(ctx context.Context) (aws.Credentials, error)
@@ -193,14 +197,6 @@ func (s *Source) scanCluster(ctx context.Context, state *types.State, arn string
 	if err != nil {
 		return nil, err
 	}
-	tmp, err := sc.TemporaryCredentials(ctx)
-	if err != nil {
-		return nil, err
-	}
-	ev, err := lambdascan.BuildEvent(state, s.credentials, arn, tmp)
-	if err != nil {
-		return nil, err
-	}
 	if s.code == nil {
 		s.say("   Getting the Lambda code\n")
 		if s.code, err = sc.FetchCode(ctx, lambdascan.CodeOptions{ZipPath: s.opts.ZipPath, Version: s.opts.Version}); err != nil {
@@ -231,6 +227,20 @@ func (s *Source) scanCluster(ctx context.Context, state *types.State, arn string
 	if err := sc.WaitActive(ctx, fn.Name, func(st string, elapsed time.Duration) {
 		s.say("   Waiting for %s to become Active: %s (%s)\n", fn.Name, st, elapsed.Round(time.Second))
 	}); err != nil {
+		return nil, err
+	}
+
+	// Fetched just before the invoke (deploying can take minutes) and must outlive it.
+	tmp, err := sc.TemporaryCredentials(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if tmp.CanExpire && time.Until(tmp.Expires) < minCredentialLifetime {
+		return nil, fmt.Errorf("cluster %s: your AWS credentials expire in %s, but a scan can take up to %s; refresh them (for example aws sso login) and rerun",
+			arn, time.Until(tmp.Expires).Round(time.Second), minCredentialLifetime)
+	}
+	ev, err := lambdascan.BuildEvent(state, s.credentials, arn, tmp)
+	if err != nil {
 		return nil, err
 	}
 
@@ -278,10 +288,10 @@ func (s *Source) clusterResult(arn, name string, res *lambdascan.Result) (*sourc
 	}
 	if step.ExitCode != 0 {
 		for _, w := range step.Warnings {
-			fmt.Fprintf(s.opts.Out, "   %s\n", w)
+			_, _ = fmt.Fprintf(s.opts.Out, "   %s\n", w)
 		}
 		if step.LogTail != "" {
-			fmt.Fprintf(s.opts.Out, "\n--- scan-clusters log tail ---\n%s\n---\n", step.LogTail)
+			_, _ = fmt.Fprintf(s.opts.Out, "\n--- scan-clusters log tail ---\n%s\n---\n", step.LogTail)
 		}
 		return nil, fmt.Errorf("cluster %s: scan-clusters failed in the Lambda (exit code %d); the state file was not changed", arn, step.ExitCode)
 	}
@@ -320,7 +330,7 @@ func (s *Source) cleanup(sc Scanner, name string) {
 // say prints terminal progress and mirrors it into kcp.log.
 func (s *Source) say(format string, a ...any) {
 	msg := fmt.Sprintf(format, a...)
-	fmt.Fprint(s.opts.Out, msg)
+	_, _ = fmt.Fprint(s.opts.Out, msg)
 	logging.File().Info(strings.TrimSpace(msg))
 }
 

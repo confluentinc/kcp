@@ -319,9 +319,14 @@ func runScanClusters(cmd *cobra.Command, args []string) error {
 	if parent == nil {
 		parent = context.Background()
 	}
-	// Ctrl-C / SIGTERM cancel the scan; a --via-lambda scan still deletes its function.
-	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	// With --via-lambda, Ctrl-C / SIGTERM cancel the scan so the function is still deleted.
+	// Local scans keep the default behaviour (the signal ends the process): they don't watch ctx.
+	ctx := parent
+	if viaLambda {
+		var stop context.CancelFunc
+		ctx, stop = signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
+		defer stop()
+	}
 
 	// Load or create state file
 	state, err := loadOrCreateState(stateFile)
