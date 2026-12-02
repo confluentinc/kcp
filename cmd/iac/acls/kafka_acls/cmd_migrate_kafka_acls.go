@@ -152,7 +152,7 @@ func parseMigrateKafkaAclsOpts() (*MigrateKafkaAclsOpts, error) {
 	}
 
 	if kafkaAdminInfo.Acls == nil {
-		return nil, fmt.Errorf("ACLs were not scanned for cluster %s in the state file %s (skipped, or the scanning principal is not authorized to describe ACLs); grant DESCRIBE on the CLUSTER resource and rerun kcp scan clusters", clusterName, stateFile)
+		return nil, fmt.Errorf("no ACLs recorded for cluster %s in the state file %s: they were not scanned (skipped, or the scanning principal is not authorized to describe ACLs) or were scanned by an older kcp; grant DESCRIBE on the CLUSTER resource if needed and rerun kcp scan clusters", clusterName, stateFile)
 	}
 	if len(kafkaAdminInfo.Acls) == 0 {
 		return nil, fmt.Errorf("cluster %s has no ACLs within the state file: %s", clusterName, stateFile)

@@ -583,6 +583,12 @@ func (k *KafkaAdminClient) ListAcls() ([]sarama.ResourceAcls, error) {
 		return nil, fmt.Errorf("failed to list ACLs: %w", err)
 	}
 
+	// SECURITY_DISABLED: the cluster has no authorizer, so it has no ACLs (and enforces none).
+	// That is "scanned, none", as sarama's own ListAcls reported it.
+	if rsp.Err == sarama.ErrSecurityDisabled {
+		slog.Debug("cluster has no authorizer configured (SECURITY_DISABLED); recording no ACLs")
+		return []sarama.ResourceAcls{}, nil
+	}
 	if rsp.Err != sarama.ErrNoError {
 		if rsp.ErrMsg != nil && *rsp.ErrMsg != "" {
 			return nil, fmt.Errorf("failed to list ACLs: %w: %s", rsp.Err, *rsp.ErrMsg)

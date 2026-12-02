@@ -1339,6 +1339,10 @@ func TestKafkaAdminClient_ListAcls_SurfacesResponseError(t *testing.T) {
 			wantErr: sarama.ErrClusterAuthorizationFailed,
 		},
 		{
+			name: "no authorizer (security disabled) returns empty, not an error",
+			rsp:  &sarama.DescribeAclsResponse{Version: 1, Err: sarama.ErrSecurityDisabled},
+		},
+		{
 			name: "no error and no ACLs returns empty",
 			rsp:  &sarama.DescribeAclsResponse{Version: 1},
 		},
@@ -1361,6 +1365,7 @@ func TestKafkaAdminClient_ListAcls_SurfacesResponseError(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
+			assert.NotNil(t, got)
 			assert.Empty(t, got)
 		})
 	}
