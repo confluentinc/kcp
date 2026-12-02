@@ -16,7 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -614,26 +614,12 @@ func (h *handler) handle(ctx context.Context, ev event) result {
 }
 
 // collectLog returns this invocation's kcp.log (rotated backups first, oldest to newest),
-// scrubbed, gzipped and base64-encoded. If the encoding exceeds maxB64 it keeps the newest whole
-// lines that fit and reports truncated. No log yields "".
+// scrubbed, gzipped and base64-encoded. If the encoding exceeds maxB64 it keeps the newest lines
+// that fit and reports truncated. No log yields "".
 func collectLog(dir string, maxB64 int, scrub scrubber) (string, bool, error) {
-	// lumberjack names backups kcp-<timestamp>.log, so a lexical sort is chronological.
-	files, _ := filepath.Glob(filepath.Join(dir, "kcp-*.log"))
-	sort.Strings(files)
-	files = append(files, filepath.Join(dir, "kcp.log"))
-	var raw []byte
-	for _, f := range files {
-		b, err := os.ReadFile(f)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return "", false, err
-		}
-		raw = append(raw, b...)
-	}
-	if len(raw) == 0 {
-		return "", false, nil
+	raw, err := readLogs(dir)
+	if err != nil || len(raw) == 0 {
+		return "", false, err
 	}
 	// Scrub before compressing or cutting, so a secret cannot be cut in half.
 	log := scrub.apply(string(raw))
@@ -646,18 +632,55 @@ func collectLog(dir string, maxB64 int, scrub scrubber) (string, bool, error) {
 		if len(enc) <= maxB64 {
 			return enc, truncated, nil
 		}
-		// Keep a proportional tail (with 10% headroom), cut at a line boundary.
-		keep := int(float64(len(log)) * float64(maxB64) / float64(len(enc)) * 0.9)
+		// Keep a proportional tail (with 10% headroom), cut at a line boundary when there is one
+		// (the text is already scrubbed, so a byte cut cannot expose part of a secret).
+		keep := max(int(float64(len(log))*float64(maxB64)/float64(len(enc))*0.9), 1)
 		cut := len(log) - keep
-		if i := strings.IndexByte(log[cut:], '\n'); i >= 0 {
+		if i := strings.IndexByte(log[cut:len(log)-1], '\n'); i >= 0 {
 			cut += i + 1
 		}
 		log, truncated = log[cut:], true
-		if log == "" {
-			break
+	}
+	return "", true, fmt.Errorf("log does not fit in %d bytes", maxB64)
+}
+
+// readLogs concatenates kcp.log and its lumberjack backups, oldest first. lumberjack names a
+// backup kcp-<UTC timestamp>.log and gzips it to .log.gz in the background, so a backup can be in
+// either form (or both, if kcp exited mid-compression: the .log is then the complete copy).
+func readLogs(dir string) ([]byte, error) {
+	plain, _ := filepath.Glob(filepath.Join(dir, "kcp-*.log"))
+	gz, _ := filepath.Glob(filepath.Join(dir, "kcp-*.log.gz"))
+	backups := slices.Clone(plain)
+	for _, g := range gz {
+		if !slices.Contains(plain, strings.TrimSuffix(g, ".gz")) {
+			backups = append(backups, g)
 		}
 	}
-	return "", true, nil
+	// The timestamp sorts lexically; compare without the .gz suffix.
+	slices.SortFunc(backups, func(a, b string) int {
+		return strings.Compare(strings.TrimSuffix(a, ".gz"), strings.TrimSuffix(b, ".gz"))
+	})
+	var raw []byte
+	for _, f := range append(backups, filepath.Join(dir, "kcp.log")) {
+		b, err := os.ReadFile(f)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if strings.HasSuffix(f, ".gz") {
+			zr, err := gzip.NewReader(bytes.NewReader(b))
+			if err != nil {
+				return nil, fmt.Errorf("failed to read %s: %w", filepath.Base(f), err)
+			}
+			if b, err = io.ReadAll(zr); err != nil {
+				return nil, fmt.Errorf("failed to read %s: %w", filepath.Base(f), err)
+			}
+		}
+		raw = append(raw, b...)
+	}
+	return raw, nil
 }
 
 // scrubber masks known secret values in anything returned to the caller.
@@ -665,11 +688,7 @@ type scrubber struct{ secrets []string }
 
 func newScrubber(ev event) scrubber {
 	var sc scrubber
-	add := func(v string) {
-		if v != "" {
-			sc.secrets = append(sc.secrets, v)
-		}
-	}
+	add := sc.add
 	add(ev.SecretAccessKey)
 	add(ev.SessionToken)
 	add(ev.ConnectAuth.Password)
@@ -706,10 +725,14 @@ func (ev event) secretArns(steps []string) []string {
 	return out
 }
 
+// add registers v and the escaped forms it takes in logs (Go/JSON quoting, URL encoding), so
+// a secret logged inside a quoted string or a URL is masked too.
 func (sc *scrubber) add(v string) {
-	if v != "" {
-		sc.secrets = append(sc.secrets, v)
+	if v == "" {
+		return
 	}
+	quoted := strconv.Quote(v)
+	sc.secrets = append(sc.secrets, v, quoted[1:len(quoted)-1], url.QueryEscape(v), url.PathEscape(v))
 }
 
 func (sc scrubber) apply(s string) string {
