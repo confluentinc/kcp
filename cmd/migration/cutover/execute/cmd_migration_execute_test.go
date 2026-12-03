@@ -875,6 +875,8 @@ func TestApplyPolicyOverrides_RejectsInapplicableFlag(t *testing.T) {
 		{"consumer-offset-sync-drain-duration", "5s", manifest.MigrationTypeDynamic},
 		{"detect-unrouted-commits-duration", "30s", manifest.MigrationTypeStatic},
 		{"offset-sync-concurrency", "4", manifest.MigrationTypeDynamic},
+		{"reverse-batch-size", "2", manifest.MigrationTypeDynamic},
+		{"reverse-batch-size", "2", manifest.MigrationTypeDynamicToStatic},
 	}
 	for _, c := range cases {
 		t.Run(c.flag+"/"+string(c.mt), func(t *testing.T) {
@@ -1158,6 +1160,14 @@ func TestApplyPolicyOverrides_ReversibleStatic(t *testing.T) {
 		RolloutTimeout:   3 * time.Minute,
 		CommonPolicies:   manifest.CommonPolicies{HotReloadTimeout: 20 * time.Second, GatewayConfigPort: 9181},
 	}, g.Spec.ReversibleStaticMigration.Policies)
+
+	cmd = newExecuteCmd(t)
+	require.NoError(t, cmd.Flags().Set("reverse-batch-size", "0"))
+	g = gatewayOf(t, manifest.MigrationTypeReversibleStatic)
+	g.Spec.ReversibleStaticMigration.Policies = manifest.ReversibleStaticPolicies{LagThreshold: 4, ReverseBatchSize: 9}
+	require.NoError(t, applyPolicyOverrides(cmd, g))
+	assert.Equal(t, 0, g.Spec.ReversibleStaticMigration.Policies.ReverseBatchSize)
+	assert.Equal(t, 4, g.Spec.ReversibleStaticMigration.Policies.LagThreshold)
 
 	cmd = newExecuteCmd(t)
 	require.NoError(t, cmd.Flags().Set("reverse-batch-size", "2"))
