@@ -26,11 +26,13 @@ kcp scan clusters --source-type msk \
 
 For each cluster, kcp:
 
-1. Creates the `kcp-lambda-scanner` IAM execution role if it does not exist, and attaches the `AWSLambdaENIManagementAccess` policy to it. The role is kept after the scan.
-2. Downloads the Lambda code and creates a function named `kcp-scan-<random>` in the cluster's subnets and security groups.
-3. Invokes the function. It runs the scan and returns the result.
-4. Deletes the function. This also happens when the scan fails or you press Ctrl+C. Pressing Ctrl+C a second time exits at once, without deleting the function: delete it with the command in [If cleanup fails](#if-cleanup-fails). To find its name, list the functions kcp created: `aws lambda list-functions --region <region> --query "Functions[?starts_with(FunctionName, 'kcp-scan-')].FunctionName"`.
-5. Merges the scanned cluster into your state file.
+1. Downloads the Lambda code (once per run) and checks its checksum.
+2. Creates the `kcp-lambda-scanner` IAM execution role if it does not exist, and attaches the `AWSLambdaENIManagementAccess` policy to it. The role is kept after the scan.
+3. Creates a function named `kcp-scan-<random>` in the cluster's subnets and security groups, and waits for it to become active (usually 1 to 3 minutes while Lambda sets up its network interfaces).
+4. Invokes the function. It runs the scan and returns the result.
+5. Deletes the function. This also happens when the scan fails or you press Ctrl+C. Pressing Ctrl+C a second time exits at once, without deleting the function: delete it with the command in [If cleanup fails](#if-cleanup-fails). To find its name, list the functions kcp created: `aws lambda list-functions --region <region> --query "Functions[?starts_with(FunctionName, 'kcp-scan-')].FunctionName"`.
+
+After the last cluster, kcp merges the scanned clusters into your state file.
 
 Clusters are scanned one after the other, with one function each.
 
@@ -124,7 +126,7 @@ Only the scanned cluster is updated in `kcp-state.json`. Other clusters are left
 
 ## Logs
 
-The function's `kcp.log` is appended to your local `kcp.log`, and each line is tagged `source=lambda`. Warnings from the scan are also printed to the terminal, as in a local scan, including when the scan succeeds. The log is capped at 1 MiB compressed. When it is larger, the newest lines are kept.
+The function's `kcp.log` is appended to your local `kcp.log`, and each line is tagged `source=lambda`. Warnings from the scan are also printed to the terminal, as in a local scan, including when the scan succeeds. The returned log is capped at 1 MiB (gzipped and base64-encoded). When it is larger, the newest lines are kept. If the whole response would exceed Lambda's 6 MB limit, the log is left out first, then the per-step log tails; kcp then says so in its output.
 
 ## Limits and unsupported cases
 
