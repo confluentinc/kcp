@@ -26,17 +26,7 @@ const (
 	batchSettledLine    = "%d topic(s) settled writable on "
 	batchWaitingLine    = "Waiting for the current batch of %d topic(s) to settle..."
 	sendingReverseDebug = "sending reverse-and-start"
-
-	pastLineRemediationFormat = "reverse-and-start was submitted, so kcp keeps the fence and does not undo it. Re-run the same command to finish the migration, or set writableOn to %q and re-run to move back"
-	rollbackForbiddenReason   = "reconcile did not allow a rollback for this run (a back-out, or a topic already reversed or reversing at the start). Resolve the failure, then re-run"
 )
-
-// pastLineRemediation is what a run toward the destination that keeps the fence
-// after submitting a reverse-and-start prints: moving back means writableOn the
-// source domain.
-func (e *env) pastLineRemediation() string {
-	return fmt.Sprintf(pastLineRemediationFormat, e.domains.Source)
-}
 
 // reverseBatchOf2 sends the four link topics in two reverse-and-start batches.
 var reverseBatchOf2 = []string{"--reverse-batch-size", "2"}
@@ -65,12 +55,12 @@ func (e *env) requireReversingOrReversedOnto(t *testing.T, side string, topics .
 func requireResumedTopics(t *testing.T, out string, topics []string) {
 	t.Helper()
 	for _, tp := range topics {
-		require.Regexpf(t, resumedTopic(tp), out, "%s must read awaiting reversal or switch (resume)", tp)
+		require.Truef(t, resumedTopic(out, tp), "%s must read awaiting reversal or switch (resume)", tp)
 	}
 }
 
-func resumedTopic(tp string) *regexp.Regexp {
-	return regexp.MustCompile(`(?m)^\s+(~|→)\s+` + regexp.QuoteMeta(tp) + `\s+(awaiting reversal|switch \(resume\))$`)
+func resumedTopic(out, tp string) bool {
+	return awaitingTopic(tp).MatchString(out) || switchOnlyTopic(tp).MatchString(out)
 }
 
 func awaitingTopic(tp string) *regexp.Regexp {
@@ -117,13 +107,16 @@ func runResumeCase(t *testing.T, name string, c resumeCase) {
 	e.snapshot(t, ctx, "before", "BEFORE (expect the route static on the source, every topic writable on the source)", seeds)
 
 	out, err := e.execute(t, "kcp-run-1-interrupted.log", mani, cancelAfter(c.state), nil)
-	requireInterrupted(t, out, err)
 	e.snapshot(t, ctx, "after-interrupt", "AFTER the interrupt at "+c.state, seeds)
+	requireInterrupted(t, out, err)
 	c.afterRun1(t, ctx, e, out)
 
+	specBefore := e.readSpec(t, ctx)
 	out, err = e.execute(t, "kcp-run-2-resume.log", mani, nil, nil)
+	e.snapshot(t, ctx, "after-resume", "AFTER the resume (expect the route static on the destination, every topic writable on the destination)", seeds)
 	if c.nothingToDo {
 		requireNothingToDo(t, out, err, id)
+		require.Equal(t, specBefore, e.readSpec(t, ctx), "a nothing-to-do run must not touch the gateway CR")
 	} else {
 		requireCompleted(t, out, err, id)
 	}
@@ -134,7 +127,6 @@ func runResumeCase(t *testing.T, name string, c resumeCase) {
 		requireResumedTopics(t, out, topics)
 		require.NotRegexp(t, `reverse-and-start accepted for \d+ topics`, out, "run 2 must not reverse anything again")
 	}
-	e.snapshot(t, ctx, "after-resume", "AFTER the resume (expect the route static on the destination, every topic writable on the destination)", seeds)
 	e.requireEndState(t, ctx, seeds, "after the resume")
 	t.Logf("\nRESULT: interrupted after %s, the re-run finished the migration with the baseline's end state.", c.state)
 }
@@ -197,7 +189,7 @@ func TestResume_AfterReverseAccepted(t *testing.T) {
 		state: killpoint.AfterReverseAccepted,
 		afterRun1: func(t *testing.T, ctx context.Context, e *env, out string) {
 			require.Contains(t, out, fmt.Sprintf(acceptedLine, 4))
-			require.Contains(t, out, e.pastLineRemediation())
+			require.Contains(t, out, rs.PastLineRemediation(e.domains.Source))
 			require.NotContains(t, out, unfencedLine, "past the line the run must not unfence")
 			fencedReversing(t, ctx, e, out)
 		},
@@ -269,16 +261,16 @@ func TestReversible_Batched(t *testing.T) {
 	e.snapshot(t, ctx, "before", "BEFORE (expect the route static on the source, every topic writable on the source)", seeds)
 
 	out, err := e.execute(t, "kcp-run-1-forward.log", toDest, nil, reverseBatchOf2)
+	e.snapshot(t, ctx, "after-forward", "AFTER the batched forward flip (expect the route static on the destination, every topic writable on the destination)", seeds)
 	requireCompleted(t, out, err, id)
 	requireTwoBatches(t, out)
-	e.snapshot(t, ctx, "after-forward", "AFTER the batched forward flip (expect the route static on the destination, every topic writable on the destination)", seeds)
 	e.requireEndState(t, ctx, seeds, "after the batched forward flip")
 
 	toSource, backID := e.writeManifest(t, "batched-back", e.domains.Source)
 	out, err = e.execute(t, "kcp-run-2-back.log", toSource, nil, reverseBatchOf2)
+	e.snapshot(t, ctx, "after", "AFTER the batched flip back (expect the route static on the source, every topic writable on the source)", nil)
 	requireCompleted(t, out, err, backID)
 	requireTwoBatches(t, out)
-	e.snapshot(t, ctx, "after", "AFTER the batched flip back (expect the route static on the source, every topic writable on the source)", nil)
 	e.requireStaticOn(t, ctx, e.domains.Source, "after the batched flip back")
 	e.requireWritableOn(t, sourceSide, topics...)
 	t.Logf("\nRESULT: each flip reversed the topics in two batches of 2, the second sent after the first settled.")
@@ -293,21 +285,22 @@ func (e *env) interruptMidBatch(t *testing.T, ctx context.Context, mani string) 
 	topics := e.linkTopics()
 	first, second = topics[:2], topics[2:]
 	out, err := e.execute(t, "kcp-run-1-interrupted.log", mani, cancelAfter(killpoint.AfterReverseAccepted), reverseBatchOf2)
+	e.snapshot(t, ctx, "after-interrupt", "AFTER the interrupt after the first batch (expect fenced, the first 2 topics reversing, the other 2 writable on the source)", nil)
 	requireInterrupted(t, out, err)
 	require.Equal(t, 1, strings.Count(out, fmt.Sprintf(acceptedLine, 2)), "run 1 must stop after its first batch")
-	require.Contains(t, out, e.pastLineRemediation())
+	require.Contains(t, out, rs.PastLineRemediation(e.domains.Source))
 	require.NotContains(t, out, unfencedLine, "past the line the run must not unfence")
 	e.requireFenced(t, ctx, e.domains.Source, "interrupted after the first batch")
 	e.requireReversingOrReversedOnto(t, destSide, first...)
 	e.requireWritableOn(t, sourceSide, second...)
-	e.snapshot(t, ctx, "after-interrupt", "AFTER the interrupt after the first batch (expect fenced, the first 2 topics reversing, the other 2 writable on the source)", nil)
 	return first, second
 }
 
 // TestResume_MidBatch: run 1 stops after its first batch is accepted. Run 2
 // (debug output on, to see what it sends) completes: it treats the first batch
-// as already sent, waits for it to settle when its plan still sees it reversing,
-// and sends one request, for the other 2 topics only.
+// as already sent, waits for it to settle, and sends one request, for the other
+// 2 topics only. It skips when the first batch settled before run 2 planned, as
+// there is then nothing in flight to wait for.
 func TestResume_MidBatch(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
@@ -317,6 +310,7 @@ func TestResume_MidBatch(t *testing.T) {
 	first, second := e.interruptMidBatch(t, ctx, mani)
 
 	out, err := e.execute(t, "kcp-run-2-resume.log", mani, nil, append([]string{"--verbose"}, reverseBatchOf2...))
+	e.snapshot(t, ctx, "after-resume", "AFTER the resume (expect the route static on the destination, every topic writable on the destination)", nil)
 	requireCompleted(t, out, err, id)
 	requireResumedTopics(t, out, first)
 	for _, tp := range second {
@@ -328,26 +322,28 @@ func TestResume_MidBatch(t *testing.T) {
 	require.Regexp(t, regexp.QuoteMeta(sendingReverseDebug)+`.*topics=\[`+regexp.QuoteMeta(strings.Join(second, " "))+`\]`, out,
 		"run 2's one request must carry the second batch only")
 
-	stillReversing := true
+	var awaiting []string
 	for _, tp := range first {
-		stillReversing = stillReversing && awaitingTopic(tp).MatchString(out)
-	}
-	if stillReversing {
-		settled := strings.Index(out, fmt.Sprintf(batchSettledLine, 2))
-		require.GreaterOrEqualf(t, settled, 0, "run 2 must confirm the first batch settled")
-		require.Lessf(t, settled, strings.Index(out, accepted), "run 2 must wait for the first batch to settle before it sends the second")
-		t.Logf("run 2's plan saw the first batch still reversing; it waited for it (%q seen: %v) before sending the second",
-			fmt.Sprintf(batchWaitingLine, 2), strings.Contains(out, fmt.Sprintf(batchWaitingLine, 2)))
-	} else {
-		for _, tp := range first {
-			require.Regexpf(t, switchOnlyTopic(tp), out, "%s must read awaiting reversal or switch (resume)", tp)
+		if awaitingTopic(tp).MatchString(out) {
+			awaiting = append(awaiting, tp)
+			continue
 		}
-		t.Logf("the first batch settled before run 2 planned, so run 2 had nothing in flight to wait for")
+		require.Regexpf(t, switchOnlyTopic(tp), out, "%s must read awaiting reversal or switch (resume)", tp)
+	}
+	if len(awaiting) == 0 {
+		e.requireEndState(t, ctx, nil, "after the mid-batch resume")
+		t.Skipf("first batch settled before run 2 planned; the batch wait was not exercised")
 	}
 
-	e.snapshot(t, ctx, "after-resume", "AFTER the resume (expect the route static on the destination, every topic writable on the destination)", nil)
+	waiting, settled := fmt.Sprintf(batchWaitingLine, len(awaiting)), fmt.Sprintf(batchSettledLine, len(awaiting))
+	waitedAt, settledAt := strings.Index(out, waiting), strings.Index(out, settled)
+	require.GreaterOrEqualf(t, waitedAt, 0, "run 2 must wait for %v, still reversing in its plan", awaiting)
+	require.GreaterOrEqualf(t, settledAt, 0, "run 2 must confirm %v settled", awaiting)
+	require.Lessf(t, waitedAt, settledAt, "run 2 must wait for %v before it confirms them settled", awaiting)
+	require.Lessf(t, settledAt, strings.Index(out, accepted), "run 2 must wait for %v to settle before it sends the second batch", awaiting)
+
 	e.requireEndState(t, ctx, nil, "after the mid-batch resume")
-	t.Logf("\nRESULT: interrupted after the first batch, the re-run sent only the second batch and finished the migration.")
+	t.Logf("\nRESULT: interrupted after the first batch, the re-run waited for %v to settle, sent only the second batch and finished the migration.", awaiting)
 }
 
 // TestResume_MidBatchFailAtVerifyFenceKeepsFence: after run 1 stops past its
@@ -363,12 +359,12 @@ func TestResume_MidBatchFailAtVerifyFenceKeepsFence(t *testing.T) {
 	first, second := e.interruptMidBatch(t, ctx, mani)
 
 	out, err := e.execute(t, "kcp-run-2-fails.log", mani, failAt(rs.EventVerifyFence), reverseBatchOf2)
+	e.snapshot(t, ctx, "after-failure", "AFTER run 2's failure (expect fenced, the first 2 topics reversed, the other 2 writable on the source)", nil)
 	requireFailedAt(t, out, err, rs.EventVerifyFence)
 	require.Contains(t, out, killpoint.FailEnvVar+"="+rs.EventVerifyFence, "the failure must be the hook's")
-	require.Contains(t, out, "Verifying fence failed — keeping the fence: "+rollbackForbiddenReason)
+	require.Contains(t, out, "Verifying fence failed — keeping the fence: "+rs.RollbackForbiddenReason)
 	require.NotContains(t, out, unfencedLine, "a forbidden rollback must not unfence")
 	require.NotRegexp(t, `reverse-and-start accepted for \d+ topics`, out, "a run failing at verify_fence must not reverse anything")
-	e.snapshot(t, ctx, "after-failure", "AFTER run 2's failure (expect fenced, the first 2 topics reversed, the other 2 writable on the source)", nil)
 	e.requireFenced(t, ctx, e.domains.Source, "a forbidden rollback keeps the fence")
 	e.requireReversingOrReversedOnto(t, destSide, first...)
 	e.requireWritableOn(t, sourceSide, second...)

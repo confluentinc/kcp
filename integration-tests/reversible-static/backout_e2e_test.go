@@ -39,8 +39,8 @@ func (e *env) clusterLabel(side string) string {
 func (e *env) interruptAfterSettled(t *testing.T, ctx context.Context, mani string, seeds []seed) {
 	t.Helper()
 	out, err := e.execute(t, "kcp-run-1-interrupted.log", mani, cancelAfter(rs.StateSettled), nil)
-	requireInterrupted(t, out, err)
 	e.snapshot(t, ctx, "after-interrupt", "AFTER the interrupt at settled (expect fenced on the source, every topic writable on the destination)", seeds)
+	requireInterrupted(t, out, err)
 	e.requireFenced(t, ctx, e.domains.Source, "interrupted after the reversal settled")
 	e.requireWritableOn(t, destSide, e.linkTopics()...)
 }
@@ -75,8 +75,8 @@ func TestBackOut_AfterSettled(t *testing.T) {
 
 	toSource, backID := e.writeManifest(t, "backout-settled-back", e.domains.Source)
 	out, err := e.execute(t, "kcp-run-2-backout.log", toSource, nil, nil)
-	requireCompleted(t, out, err, backID)
 	e.snapshot(t, ctx, "after", "AFTER the back-out (expect the route static on the source and unfenced, every topic writable on the source)", seeds)
+	requireCompleted(t, out, err, backID)
 	e.requireBackedOut(t, ctx, out, seeds)
 	t.Logf("\nRESULT: after a flip stopped at settled, the back-out reversed every topic home and unfenced onto the source.")
 }
@@ -116,17 +116,17 @@ func TestBackOut_RightAfterReverseAccepted(t *testing.T) {
 	c.kill(t)
 	requireInterrupted(t, out, err)
 	require.Contains(t, out, fmt.Sprintf(acceptedLine, len(topics)))
-	require.Contains(t, out, e.pastLineRemediation())
+	require.Contains(t, out, rs.PastLineRemediation(e.domains.Source))
 	e.requireFenced(t, ctx, e.domains.Source, "interrupted past the line")
 
 	toSource, backID := e.writeManifest(t, "backout-early-back", e.domains.Source)
 	out, err = e.execute(t, "kcp-run-2-refused.log", toSource, nil, nil)
+	e.snapshot(t, ctx, "after-refusal", "AFTER the refused back-out (expect fenced on the source, every topic reversing or reversed onto the destination)", seeds)
 	require.Error(t, err, "a back-out sent while the flip is still settling must be refused")
 	require.Contains(t, out, planRefusedLine)
 	require.Regexp(t, e.backOutRefusal(group), out, "the refusal must name the in-flight reversal or the group still on the source")
 	require.NotRegexp(t, `reverse-and-start accepted for \d+ topics`, out, "a refused back-out must not reverse anything")
 	require.NotContains(t, out, unfencedLine, "a refused back-out must not unfence")
-	e.snapshot(t, ctx, "after-refusal", "AFTER the refused back-out (expect fenced on the source, every topic reversing or reversed onto the destination)", seeds)
 	e.requireFenced(t, ctx, e.domains.Source, "a refused back-out keeps the fence")
 	e.requireReversingOrReversedOnto(t, destSide, topics...)
 
@@ -141,8 +141,8 @@ func TestBackOut_RightAfterReverseAccepted(t *testing.T) {
 	e.waitGroupState(t, sourceSide, group, "Empty", 2*time.Minute)
 
 	out, err = e.execute(t, "kcp-run-3-backout.log", toSource, nil, nil)
-	requireCompleted(t, out, err, backID)
 	e.snapshot(t, ctx, "after", "AFTER the back-out (expect the route static on the source and unfenced, every topic writable on the source)", seeds[:1])
+	requireCompleted(t, out, err, backID)
 	// The consumer committed seeds[1]'s group past its seed while it ran.
 	e.requireBackedOut(t, ctx, out, seeds[:1])
 	t.Logf("\nRESULT: a back-out sent right after the reverse-and-start was refused with the fence kept; once the reversal settled and the session timed out, a re-run backed out.")
@@ -162,18 +162,18 @@ func TestBackOut_FailureKeepsFence(t *testing.T) {
 
 	toSource, backID := e.writeManifest(t, "backout-fail-back", e.domains.Source)
 	out, err := e.execute(t, "kcp-run-2-fails.log", toSource, failAt(rs.EventVerifyFence), nil)
+	e.snapshot(t, ctx, "after-failure", "AFTER the failed back-out (expect fenced on the source, every topic writable on the destination)", seeds)
 	requireHookFailedAt(t, out, err, rs.EventVerifyFence)
 	require.Contains(t, out, fmt.Sprintf(backOutLine, e.domains.Source))
-	require.Contains(t, out, "Verifying fence failed — keeping the fence: "+rollbackForbiddenReason)
+	require.Contains(t, out, "Verifying fence failed — keeping the fence: "+rs.RollbackForbiddenReason)
 	require.NotContains(t, out, unfencedLine, "a back-out's failure must not unfence")
 	require.NotRegexp(t, `reverse-and-start accepted for \d+ topics`, out, "a run failing at verify_fence must not reverse anything")
-	e.snapshot(t, ctx, "after-failure", "AFTER the failed back-out (expect fenced on the source, every topic writable on the destination)", seeds)
 	e.requireFenced(t, ctx, e.domains.Source, "a failed back-out keeps the fence")
 	e.requireWritableOn(t, destSide, e.linkTopics()...)
 
 	out, err = e.execute(t, "kcp-run-3-backout.log", toSource, nil, nil)
-	requireCompleted(t, out, err, backID)
 	e.snapshot(t, ctx, "after", "AFTER the re-run (expect the route static on the source and unfenced, every topic writable on the source)", seeds)
+	requireCompleted(t, out, err, backID)
 	e.requireBackedOut(t, ctx, out, seeds)
 	t.Logf("\nRESULT: a back-out failing at verify_fence kept the fence and reversed nothing, and a plain re-run backed out.")
 }
