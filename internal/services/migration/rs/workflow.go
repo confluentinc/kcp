@@ -231,18 +231,27 @@ func (a *RSActions) Fence(ctx context.Context, config *migrun.MigrationConfig) e
 	}).ErrMarkedWith(migrun.ErrFenceUnconfirmed)
 }
 
-// ErrNotReadyToUnfence is returned when the unfence check refuses: unfencing would send clients to topics that are
-// not writable on the cluster the route would point at.
+// ErrUnfencePastLine is returned by an unfence once the run submitted a reverse-and-start.
 var ErrUnfencePastLine = errors.New("reverse-and-start was submitted, so kcp does not unfence onto the bound side")
 
+// ErrNotReadyToUnfence is returned when the unfence check refuses: unfencing would send clients to topics that are
+// not writable on the cluster the route would point at.
 var ErrNotReadyToUnfence = errors.New("the topics are not settled writable on the cluster the route would point at")
 
+// errUnfenceCheckRead marks an unfence check that could not read the topics.
+var errUnfenceCheckRead = errors.New("checking the topics before unfencing")
+
+// unfenceCheckFailed reports whether err is the unfence check refusing or failing to read, so no patch was sent.
+func unfenceCheckFailed(err error) bool {
+	return errors.Is(err, ErrNotReadyToUnfence) || errors.Is(err, errUnfenceCheckRead)
+}
+
 // checkReadyToUnfence reads afresh whether every topic the run moves is settled writable on onto. A refusal is
-// ErrNotReadyToUnfence and a read failure a plain error; the caller keeps the fence on either.
+// ErrNotReadyToUnfence and a read failure errUnfenceCheckRead; the caller keeps the fence on either.
 func (a *RSActions) checkReadyToUnfence(ctx context.Context, c *migrun.MigrationConfig, onto reconcile.Side) error {
 	report, err := a.deps.ReadyToUnfence(ctx, onto, c.MigrateTopics)
 	if err != nil {
-		return fmt.Errorf("checking the topics before unfencing: %w", err)
+		return fmt.Errorf("%w: %w", errUnfenceCheckRead, err)
 	}
 	if report.Refused() {
 		return fmt.Errorf("%w, %s:\n%s", ErrNotReadyToUnfence, a.deps.Input.ClusterLabel(onto), strings.Join(failedChecks(report), "\n"))

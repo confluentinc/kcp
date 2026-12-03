@@ -167,18 +167,19 @@ func (o *RSOrchestrator) Execute(ctx context.Context, res *migplan.Result, p Pol
 
 // handleStepFailure maps a failed step to its compensation, in this order:
 //   - a changed gateway CR stops the run with no further gateway write;
-//   - a fence that may have landed unconfirmed is removed, if reconcile allows a rollback;
+//   - a fence that may have landed unconfirmed is removed, if the run is not past the line, the context is live and
+//     reconcile allows a rollback;
 //   - a switch failure keeps the fence, whatever reached the CR;
-//   - once a reverse-and-start was submitted, any failure keeps the fence: a submitted request may still land
-//     after any check kcp could make, so unfencing onto the bound side could send clients to topics that are no
-//     longer writable there. This holds on a cancelled context too;
+//   - past the line (see pastTheLine) any failure keeps the fence: a submitted request may still land after any
+//     check kcp could make, so unfencing onto the bound side could send clients to topics that are no longer
+//     writable there. This holds on a cancelled context too;
 //   - otherwise a failure while a fence is up rolls back, along abort_fence for this run's fence or by a direct
-//     unfence for an earlier run's fence before this run's fence step, if reconcile allows it and the context is
-//     live.
+//     unfence for an earlier run's fence before this run's fence step, if the context is live and reconcile allows
+//     it.
 //
-// Every unfence runs the unfence check on fresh facts first. A failed or refused compensation is folded into the
-// returned error, which main logs, and keeps the fence. It is fired outside the FSM callbacks: the FSM's event
-// lock is not reentrant, and abort_fence is an event.
+// Every stop that keeps a fence says why. Every unfence runs the unfence check on fresh facts first. A failed or
+// refused compensation is folded into the returned error, which main logs, and keeps the fence. It is fired outside
+// the FSM callbacks: the FSM's event lock is not reentrant, and abort_fence is an event.
 func (o *RSOrchestrator) handleStepFailure(ctx context.Context, step WorkflowStep, stepErr error) error {
 	stepFailure := fmt.Errorf("failed during %s: %w", step.Description, stepErr)
 
@@ -187,8 +188,12 @@ func (o *RSOrchestrator) handleStepFailure(ctx context.Context, step WorkflowSte
 	}
 
 	if errors.Is(stepErr, migrun.ErrFenceUnconfirmed) {
-		if o.actions.ReverseSubmitted() {
+		if o.pastTheLine() {
 			return o.keepFencePastLine(stepFailure)
+		}
+		if ctx.Err() != nil {
+			o.reporter.warn("%s", gateway.FenceKeptWarning(cancelledReason))
+			return stepFailure
 		}
 		if !o.config.RollbackAllowed {
 			o.reporter.warn("%s", gateway.FenceKeptWarning(rollbackForbiddenReason))
@@ -202,17 +207,21 @@ func (o *RSOrchestrator) handleStepFailure(ctx context.Context, step WorkflowSte
 			o.reporter.warn("%s", gateway.SwitchUnconfirmedWarning("the route on "+o.actions.reversal.Sides.WritableDomain, "the fenced route"))
 			return stepFailure
 		}
-		o.reporter.warn("Switch failed — keeping the fence: %v", fsmCause(stepErr))
+		o.reporter.warn("Switch failed — keeping the fence: %v. Resolve the failure, then re-run the same command to finish the switch", fsmCause(stepErr))
 		return stepFailure
 	}
 
-	if o.actions.ReverseSubmitted() {
+	if o.pastTheLine() {
 		return o.keepFencePastLine(stepFailure)
 	}
 
 	thisRunsFence := o.fsm.Can(EventAbortFence)
 	earlierRunsFence := o.config.FencedAtStart && beforeFenceStep(o.fsm.Current())
-	if (!thisRunsFence && !earlierRunsFence) || ctx.Err() != nil {
+	if !thisRunsFence && !earlierRunsFence {
+		return stepFailure
+	}
+	if ctx.Err() != nil {
+		o.reporter.warn("%s", cancelledKeepsFence)
 		return stepFailure
 	}
 
@@ -243,12 +252,36 @@ func (o *RSOrchestrator) handleStepFailure(ctx context.Context, step WorkflowSte
 	if errors.Is(rollbackErr, gateway.ErrGatewayChanged) {
 		return o.stopOnGatewayChange(stepFailure, rollbackErr, o.stoppedAt())
 	}
+	if unfenceCheckFailed(rollbackErr) {
+		return o.fenceKeptUnchecked(stepFailure, fsmCause(rollbackErr))
+	}
 	if rollbackErr != nil {
 		slog.Debug("failed to remove the fence during rollback", "error", rollbackErr)
 		return fmt.Errorf("%w; additionally, removing the fence failed: %w; the route may still block every topic, so inspect the gateway before re-running", stepFailure, fsmCause(rollbackErr))
 	}
 	o.reporter.warn("%s — the fence was removed", reason)
 	return stepFailure
+}
+
+// pastTheLine reports whether the run may no longer unfence onto the bound side: it submitted a reverse-and-start,
+// or it reached reversed or later. The second covers a resume whose reversal an earlier run submitted: such a run
+// passes the reverse step without submitting anything, and reconcile forbids its rollback, but the request it
+// inherits may still land.
+func (o *RSOrchestrator) pastTheLine() bool {
+	return o.actions.ReverseSubmitted() || (!beforeFenceStep(o.fsm.Current()) && !o.fsm.Can(EventAbortFence))
+}
+
+// cancelledKeepsFence is what a cancelled run that leaves a fence on the route before the line tells the user.
+const cancelledKeepsFence = "Run cancelled — keeping the fence (every topic on the route is blocked). Re-run the same command to continue"
+
+// cancelledReason is why an unconfirmed fence is kept on a cancelled run, for gateway.FenceKeptWarning.
+const cancelledReason = "the run was cancelled. Re-run the same command to continue"
+
+// fenceKeptUnchecked folds an unfence check that refused or could not read into stepFailure: no patch was sent, so
+// the fence is still on the route.
+func (o *RSOrchestrator) fenceKeptUnchecked(stepFailure, err error) error {
+	return fmt.Errorf("%w; kcp kept the fence because the topics could not be confirmed writable on %s: %w",
+		stepFailure, o.actions.deps.Input.ClusterLabel(o.actions.reversal.Sides.Bound), err)
 }
 
 // rollbackForbiddenReason is why a failure keeps the fence when reconcile forbade a rollback.
@@ -274,7 +307,7 @@ func (o *RSOrchestrator) keepFencePastLine(stepFailure error) error {
 }
 
 // removeUnconfirmedFence puts the start-of-run route back after a fence that reached the cluster but could not be
-// confirmed. A failed or refused removal is reported with the fence's own failure.
+// confirmed. A failed or refused removal is folded into the fence's own failure.
 func (o *RSOrchestrator) removeUnconfirmedFence(ctx context.Context, stepFailure error) error {
 	ctx, rollback := tracing.Start(ctx, tracerName, "migration.rollback",
 		attribute.String("kcp.rollback.path", migrun.RollbackPathUnconfirmedFence))
@@ -286,6 +319,9 @@ func (o *RSOrchestrator) removeUnconfirmedFence(ctx context.Context, stepFailure
 		rollbackErr = err
 		if errors.Is(err, gateway.ErrGatewayChanged) {
 			return o.stopOnGatewayChange(stepFailure, err, gateway.UnconfirmedFenceStopped)
+		}
+		if unfenceCheckFailed(err) {
+			return o.fenceKeptUnchecked(stepFailure, err)
 		}
 		slog.Debug("failed to remove an unconfirmed fence", "error", err)
 		return gateway.UnconfirmedFenceNotRestored(stepFailure, err, "removing the fence", "the fenced route")
@@ -311,7 +347,7 @@ func stoppedAt(state string, fencedAtStart, reverseSubmitted bool) string {
 		return "fence applied, not verified"
 	case StateFenceVerified:
 		if reverseSubmitted {
-			return "fence applied, reversal submitted but not confirmed"
+			return "fence applied, reversal submitted, not finished"
 		}
 		return "fence applied, nothing reversed"
 	case StateReversed:
@@ -327,13 +363,16 @@ func stoppedAt(state string, fencedAtStart, reverseSubmitted bool) string {
 
 // stopOnGatewayChange ends a run whose gateway CR is no longer the one kcp last knew (err Is
 // gateway.ErrGatewayChanged). kcp makes no further gateway write: it reports what it observed and where it stopped,
-// and leaves the gateway for the user to inspect. err is either the step's own error or a compensation's, in which
-// case it is joined onto stepFailure so both survive.
+// and leaves the gateway for the user to inspect, and past the line says why it keeps the fence. err is either the
+// step's own error or a compensation's, in which case it is joined onto stepFailure so both survive.
 func (o *RSOrchestrator) stopOnGatewayChange(stepFailure, err error, stopped string) error {
 	var gce *gateway.GenerationChangedError
 	if errors.As(err, &gce) {
 		o.reporter.warn("%s", gce.Summary(stopped))
 		o.reporter.Remediation("%s", gce.Remediation())
+	}
+	if o.pastTheLine() {
+		o.reporter.Remediation("%s", pastLineRemediation(o.actions.reversal.Sides))
 	}
 	slog.Debug("stopping on a changed gateway CR", "stopped", stopped, "error", err)
 	if errors.Is(stepFailure, err) {

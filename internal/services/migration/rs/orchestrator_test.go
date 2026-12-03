@@ -5,11 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/confluentinc/kcp/internal/services/clusterlink"
 	"github.com/confluentinc/kcp/internal/services/gateway"
 	"github.com/confluentinc/kcp/internal/services/gateway/gatewaytest"
 	"github.com/confluentinc/kcp/internal/services/migplan"
@@ -80,6 +83,34 @@ func backOut(w *world) *migplan.Result {
 	r := *res.Reversal
 	w.plan.Reversal = &r
 	return res
+}
+
+// resumeInFlight is a rerun after an earlier run submitted the reversal of a and b, which is still settling.
+func resumeInFlight(w *world) *migplan.Result {
+	res := fencedAtStart(w)
+	res.RollbackAllowed = false
+	res.Reversal.Reverse, res.Reversal.AwaitStopped = nil, []string{"a", "b"}
+	w.plan.Reversal.Reverse, w.plan.Reversal.AwaitStopped = nil, []string{"a", "b"}
+	return res
+}
+
+// changedOnPatch makes the n-th (1-based) route patch find the CR moved on by someone else. The refused patch is
+// logged as "patch-refused", not "patch:".
+func changedOnPatch(w *world, gw *gatewaytest.Fake, n int) {
+	patch := gw.PatchRouteGenFn
+	var mu sync.Mutex
+	patches := 0
+	gw.PatchRouteGenFn = func(ctx context.Context, ns, name string, rp gateway.RoutePatch, configID string, expected int64) (gateway.PatchResult, error) {
+		mu.Lock()
+		patches++
+		this := patches
+		mu.Unlock()
+		if this == n {
+			w.record("patch-refused")
+			return gateway.PatchResult{}, changedCR(expected, expected+1)
+		}
+		return patch(ctx, ns, name, rp, configID, expected)
+	}
 }
 
 // trackPodWaits makes the gateway roll its pods and records the pods each patch waits on. The fence's roll adds
@@ -357,6 +388,122 @@ func TestHandleStepFailure_EarlierRunsFenceRemovedDirectly(t *testing.T) {
 	assert.Equal(t, StateLagsOK, run.state(), "no FSM edge: the gateway alone is put right")
 }
 
+func TestHandleStepFailure_EarlierRunsFenceRollbackForbiddenKeepsFence(t *testing.T) {
+	t.Setenv(killpoint.FailEnvVar, EventFence)
+	w := readyWorld()
+	res := fencedAtStart(w)
+	res.RollbackAllowed = false
+	run := newTestRun(t, w, w.recordingGateway(7))
+
+	require.Error(t, run.execute(context.Background(), res))
+
+	assert.Equal(t, []string{"list:target"}, w.callLog(), "no unfence check and no unfence")
+	assert.Contains(t, run.out.String(), "Fencing route failed — keeping the fence: "+rollbackForbiddenReason)
+	assert.Equal(t, StateLagsOK, run.state())
+}
+
+func TestHandleStepFailure_EarlierRunsFenceUnfenceRefusedKeepsFence(t *testing.T) {
+	t.Setenv(killpoint.FailEnvVar, EventFence)
+	w := readyWorld()
+	w.unfence = aNotSettled
+	res := fencedAtStart(w)
+	run := newTestRun(t, w, w.recordingGateway(7))
+
+	err := run.execute(context.Background(), res)
+
+	require.ErrorIs(t, err, ErrNotReadyToUnfence)
+	assert.Contains(t, err.Error(), "; kcp kept the fence because the topics could not be confirmed writable on the source cluster (src-id): ")
+	assert.NotContains(t, err.Error(), "removing the fence failed")
+	assert.Equal(t, []string{"list:target", "unfence:source:a,b"}, w.callLog(), "no unfence patch")
+	assert.NotContains(t, run.out.String(), "the fence was removed")
+}
+
+func TestHandleStepFailure_GatewayChangedDuringRollbackStopsWithNoWrite(t *testing.T) {
+	tests := []struct {
+		name      string
+		failAt    string
+		res       func(w *world) *migplan.Result
+		edit      func(w *world, gw *gatewaytest.Fake)
+		stopped   string
+		wantCalls []string
+	}{
+		{
+			name:      "abort_fence",
+			failAt:    EventVerifyFence,
+			res:       func(*world) *migplan.Result { return planFixture() },
+			edit:      func(w *world, gw *gatewaytest.Fake) { changedOnPatch(w, gw, 2) },
+			stopped:   stoppedAt(StateFenced, false, false),
+			wantCalls: []string{"list:target", "patch:fence", "unfence:source:a,b", "patch-refused"},
+		},
+		{
+			name:      "the direct unfence of an earlier run's fence",
+			failAt:    EventFence,
+			res:       fencedAtStart,
+			edit:      func(w *world, gw *gatewaytest.Fake) { changedOnPatch(w, gw, 1) },
+			stopped:   stoppedAt(StateLagsOK, true, false),
+			wantCalls: []string{"list:target", "unfence:source:a,b", "patch-refused"},
+		},
+		{
+			name: "removing an unconfirmed fence",
+			res:  func(*world) *migplan.Result { return planFixture() },
+			edit: func(w *world, gw *gatewaytest.Fake) {
+				failingAccept(gw, 1)
+				changedOnPatch(w, gw, 2)
+			},
+			stopped:   gateway.UnconfirmedFenceStopped,
+			wantCalls: []string{"list:target", "patch:fence", "unfence:source:a,b", "patch-refused"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.failAt != "" {
+				t.Setenv(killpoint.FailEnvVar, tt.failAt)
+			}
+			w := readyWorld()
+			res := tt.res(w)
+			gw := w.recordingGateway(7)
+			tt.edit(w, gw)
+			run := newTestRun(t, w, gw)
+
+			err := run.execute(context.Background(), res)
+
+			require.ErrorIs(t, err, gateway.ErrGatewayChanged)
+			assert.Contains(t, err.Error(), "kcp made no further gateway write")
+			assert.Equal(t, tt.wantCalls, w.callLog())
+			out := run.out.String()
+			assert.Contains(t, out, "Stopping with no gateway write — "+tt.stopped+".")
+			assert.Contains(t, out, "Inspect the gateway:\n   kubectl -n confluent get gateway gateway-initial -o yaml")
+			assert.NotContains(t, out, "the fence was removed")
+			assert.NotContains(t, out, "Fence removed")
+			assert.NotContains(t, out, "reverse-and-start was submitted")
+		})
+	}
+}
+
+func TestHandleStepFailure_RollbackPatchFailedSaysInspect(t *testing.T) {
+	t.Setenv(killpoint.FailEnvVar, EventVerifyFence)
+	w := readyWorld()
+	gw := w.recordingGateway(7)
+	patch := gw.PatchRouteGenFn
+	patches := 0
+	gw.PatchRouteGenFn = func(ctx context.Context, ns, name string, rp gateway.RoutePatch, configID string, expected int64) (gateway.PatchResult, error) {
+		patches++
+		if patches == 2 {
+			return gateway.PatchResult{}, errors.New("admission webhook denied the patch")
+		}
+		return patch(ctx, ns, name, rp, configID, expected)
+	}
+	run := newTestRun(t, w, gw)
+
+	err := run.execute(context.Background(), planFixture())
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "; additionally, removing the fence failed: ")
+	assert.Contains(t, err.Error(), "admission webhook denied the patch")
+	assert.Contains(t, err.Error(), "the route may still block every topic, so inspect the gateway before re-running")
+	assert.NotContains(t, err.Error(), "kcp kept the fence because")
+}
+
 func TestHandleStepFailure_NotFencedAtStartFenceFailureLiftsNothing(t *testing.T) {
 	t.Setenv(killpoint.FailEnvVar, EventFence)
 	w := readyWorld()
@@ -409,6 +556,8 @@ func TestHandleStepFailure_UnfenceRefusedKeepsFence(t *testing.T) {
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), killpoint.FailEnvVar, "the step's own failure")
 			assert.Contains(t, err.Error(), tt.want, "the unfence's failure")
+			assert.Contains(t, err.Error(), "; kcp kept the fence because the topics could not be confirmed writable on the source cluster (src-id): "+tt.want)
+			assert.NotContains(t, err.Error(), "removing the fence failed")
 			if tt.wantIs != nil {
 				assert.ErrorIs(t, err, tt.wantIs)
 			}
@@ -479,6 +628,72 @@ func TestHandleStepFailure_PastLineKeepsFence(t *testing.T) {
 	}
 }
 
+func TestHandleStepFailure_ResumePastLineKeepsFence(t *testing.T) {
+	tests := []struct {
+		name string
+		res  func(w *world) *migplan.Result
+		env  string
+		edit func(w *world, cancel context.CancelFunc)
+	}{
+		{
+			name: "an earlier run's reversal in flight: a settle read error",
+			res:  resumeInFlight,
+			edit: func(w *world, _ context.CancelFunc) { w.unfence = readError },
+		},
+		{
+			name: "an earlier run's reversal in flight: cancelled in the settle wait",
+			res:  resumeInFlight,
+			edit: func(w *world, cancel context.CancelFunc) {
+				w.unfence = func(ctx context.Context, _ reconcile.Side, _ []string) (reconcile.Report, error) {
+					cancel()
+					return reconcile.Report{}, ctx.Err()
+				}
+			},
+		},
+		{
+			name: "an earlier run's reversal in flight: the await_settled failure hook",
+			res:  resumeInFlight,
+			env:  EventAwaitSettled,
+		},
+		{
+			name: "every topic already reversed: the await_settled failure hook",
+			res:  allSwitchOnly,
+			env:  EventAwaitSettled,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.env != "" {
+				t.Setenv(killpoint.FailEnvVar, tt.env)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			w := readyWorld()
+			res := tt.res(w)
+			if tt.edit != nil {
+				tt.edit(w, cancel)
+			}
+			run := newTestRun(t, w, w.recordingGateway(7))
+
+			require.Error(t, run.execute(ctx, res))
+
+			assert.False(t, run.orch.actions.ReverseSubmitted(), "this run sent no reverse-and-start")
+			assert.Equal(t, StateReversed, run.state())
+			assert.Empty(t, filtered(w.callLog(), "patch:"), "no patch")
+			for _, c := range w.unfenceCalls {
+				assert.Equal(t, reconcile.SideTarget, c.onto, "the settle reads only: no unfence check onto the bound side")
+			}
+			if tt.edit == nil {
+				assert.Empty(t, filtered(w.callLog(), "unfence:"), "no unfence check")
+			}
+			out := run.out.String()
+			assert.Contains(t, out, pastLineRemediation(res.Reversal.Sides))
+			assert.NotContains(t, out, "Run cancelled")
+			assert.NotContains(t, out, "the fence was removed")
+		})
+	}
+}
+
 func TestHandleStepFailure_UnconfirmedFencePastLineKeepsFence(t *testing.T) {
 	ctx := context.Background()
 	w := readyWorld()
@@ -514,22 +729,85 @@ func TestHandleStepFailure_CancelledPastLineKeepsFence(t *testing.T) {
 	assert.Equal(t, StateReversed, run.state())
 }
 
-func TestHandleStepFailure_CancelledBeforeTheLineLeavesTheFence(t *testing.T) {
+const cancelledKeepsFenceWarning = "Run cancelled — keeping the fence (every topic on the route is blocked). Re-run the same command to continue"
+
+func TestHandleStepFailure_CancelledBeforeTheLineKeepsTheFence(t *testing.T) {
+	t.Run("this run's fence", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		w := readyWorld()
+		run := newTestRun(t, w, w.recordingGateway(7))
+		run.orch.actions.deps.Gather = func(context.Context) (*reconcile.Plan, error) {
+			w.record("gather")
+			cancel()
+			return nil, context.Canceled
+		}
+
+		require.Error(t, run.execute(ctx, planFixture()))
+
+		assert.Equal(t, []string{"list:target", "patch:fence", "gather"}, w.callLog(), "no unfence on a dead context")
+		out := run.out.String()
+		assert.Contains(t, out, "[WARN] "+cancelledKeepsFenceWarning)
+		assert.NotContains(t, out, "fence was removed")
+		assert.NotContains(t, out, "reverse-and-start was submitted")
+		assert.Equal(t, StateFenced, run.state())
+	})
+
+	t.Run("an earlier run's fence", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		w := readyWorld()
+		res := fencedAtStart(w)
+		w.target.list = func(ctx context.Context, _ clusterlink.Config) ([]clusterlink.MirrorTopic, error) {
+			cancel()
+			return nil, ctx.Err()
+		}
+		run := newTestRun(t, w, w.recordingGateway(7))
+
+		require.ErrorIs(t, run.execute(ctx, res), context.Canceled)
+
+		assert.Equal(t, []string{"list:target"}, w.callLog(), "no unfence on a dead context")
+		out := run.out.String()
+		assert.Contains(t, out, "[WARN] "+cancelledKeepsFenceWarning)
+		assert.NotContains(t, out, "fence was removed")
+		assert.Equal(t, StateInitialized, run.state())
+	})
+
+	t.Run("no fence on the route", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		w := readyWorld()
+		w.target.list = func(ctx context.Context, _ clusterlink.Config) ([]clusterlink.MirrorTopic, error) {
+			cancel()
+			return nil, ctx.Err()
+		}
+		run := newTestRun(t, w, w.recordingGateway(7))
+
+		require.ErrorIs(t, run.execute(ctx, planFixture()), context.Canceled)
+
+		assert.Equal(t, []string{"list:target"}, w.callLog())
+		assert.NotContains(t, run.out.String(), "[WARN]")
+	})
+}
+
+func TestHandleStepFailure_FenceUnconfirmedOnACancelKeepsFence(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	w := readyWorld()
-	run := newTestRun(t, w, w.recordingGateway(7))
-	run.orch.actions.deps.Gather = func(context.Context) (*reconcile.Plan, error) {
-		w.record("gather")
+	gw := w.recordingGateway(7)
+	gw.WaitForGatewayAcceptedFn = func(context.Context, string, string, time.Duration, time.Duration) error {
 		cancel()
-		return nil, context.Canceled
+		return context.Canceled
 	}
+	run := newTestRun(t, w, gw)
 
-	require.Error(t, run.execute(ctx, planFixture()))
+	err := run.execute(ctx, planFixture())
 
-	assert.Equal(t, []string{"list:target", "patch:fence", "gather"}, w.callLog(), "no unfence on a dead context")
-	assert.NotContains(t, run.out.String(), "fence was removed")
-	assert.NotContains(t, run.out.String(), "reverse-and-start was submitted")
+	require.ErrorIs(t, err, migrun.ErrFenceUnconfirmed)
+	assert.Equal(t, []string{"list:target", "patch:fence"}, w.callLog(), "no unfence check and no patch")
+	out := run.out.String()
+	assert.Contains(t, out, "[WARN] Fence could not be confirmed on every gateway pod — keeping the fence: the run was cancelled. Re-run the same command to continue\n")
+	assert.NotContains(t, out, "attempting to remove it")
 }
 
 func TestHandleStepFailure_SwitchUnconfirmedWarnsOnly(t *testing.T) {
@@ -611,6 +889,7 @@ func TestHandleStepFailure_SwitchFailedKeepsFence(t *testing.T) {
 			assert.Empty(t, filtered(w.callLog(), "unfence:source"), "no rollback")
 			assert.Contains(t, run.out.String(), "Switch failed — keeping the fence: ")
 			assert.Contains(t, run.out.String(), tt.want)
+			assert.Contains(t, run.out.String(), ". Resolve the failure, then re-run the same command to finish the switch\n")
 			assert.NotContains(t, run.out.String(), "transition canceled")
 			assert.Equal(t, StateSettled, run.state())
 		})
@@ -649,21 +928,88 @@ func TestHandleStepFailure_FenceUnconfirmedRollsBackIfAllowed(t *testing.T) {
 		assert.Contains(t, run.out.String(), gateway.FenceKeptWarning(rollbackForbiddenReason))
 	})
 
-	t.Run("the unfence check refuses", func(t *testing.T) {
+	for name, tt := range map[string]struct {
+		unfence func(context.Context, reconcile.Side, []string) (reconcile.Report, error)
+		want    string
+		wantIs  error
+	}{
+		"the unfence check refuses": {
+			unfence: aNotSettled,
+			want:    "the topics are not settled writable on the cluster the route would point at",
+			wantIs:  ErrNotReadyToUnfence,
+		},
+		"the unfence check fails to read": {
+			unfence: readError,
+			want:    "checking the topics before unfencing: listing mirror topics: connection refused",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := readyWorld()
+			w.unfence = tt.unfence
+			gw := w.recordingGateway(7)
+			failingAccept(gw, 1)
+			run := newTestRun(t, w, gw)
+
+			err := run.execute(context.Background(), planFixture())
+
+			require.ErrorIs(t, err, migrun.ErrFenceUnconfirmed)
+			if tt.wantIs != nil {
+				require.ErrorIs(t, err, tt.wantIs)
+			}
+			assert.Contains(t, err.Error(), "; kcp kept the fence because the topics could not be confirmed writable on the source cluster (src-id): "+tt.want)
+			assert.NotContains(t, err.Error(), "additionally")
+			assert.Equal(t, []string{"list:target", "patch:fence", "unfence:source:a,b"}, w.callLog(), "no unfence patch")
+			assert.NotContains(t, run.out.String(), "Fence removed")
+		})
+	}
+
+	t.Run("the unfence patch fails", func(t *testing.T) {
 		w := readyWorld()
-		w.unfence = aNotSettled
 		gw := w.recordingGateway(7)
 		failingAccept(gw, 1)
+		patch := gw.PatchRouteGenFn
+		patches := 0
+		gw.PatchRouteGenFn = func(ctx context.Context, ns, name string, rp gateway.RoutePatch, configID string, expected int64) (gateway.PatchResult, error) {
+			patches++
+			if patches == 2 {
+				return gateway.PatchResult{}, errors.New("admission webhook denied the patch")
+			}
+			return patch(ctx, ns, name, rp, configID, expected)
+		}
 		run := newTestRun(t, w, gw)
 
 		err := run.execute(context.Background(), planFixture())
 
 		require.ErrorIs(t, err, migrun.ErrFenceUnconfirmed)
-		require.ErrorIs(t, err, ErrNotReadyToUnfence)
-		assert.Contains(t, err.Error(), "additionally, removing the fence failed")
-		assert.Equal(t, []string{"list:target", "patch:fence", "unfence:source:a,b"}, w.callLog(), "no unfence patch")
-		assert.NotContains(t, run.out.String(), "Fence removed")
+		assert.Contains(t, err.Error(), "; additionally, removing the fence failed: ")
+		assert.Contains(t, err.Error(), "the gateway may still hold the fenced route on some pods, so inspect it before re-running")
+		assert.NotContains(t, err.Error(), "kcp kept the fence because")
 	})
+}
+
+func TestExecute_HoldAfterWaitsForTheRelease(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "release")
+	t.Setenv(killpoint.HoldEnvVar, StateFenced)
+	t.Setenv(killpoint.HoldFileEnvVar, file)
+	w := readyWorld()
+	run := newTestRun(t, w, w.recordingGateway(7))
+
+	done := make(chan error, 1)
+	go func() { done <- run.execute(context.Background(), planFixture()) }()
+
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(file + ".held")
+		return err == nil
+	}, 5*time.Second, 5*time.Millisecond)
+	assert.Equal(t, []string{"list:target", "patch:fence"}, w.callLog(), "held right after the fence")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the run did not carry on after the release")
+	}
+	assert.Equal(t, StateSwitched, run.state())
 }
 
 func TestExecute_CancelAfterEachState(t *testing.T) {
@@ -761,7 +1107,7 @@ func TestStoppedAt_Table(t *testing.T) {
 		{StateFenced, false, false, "fence applied, not verified"},
 		{StateFenced, true, false, "fence applied, not verified"},
 		{StateFenceVerified, false, false, "fence applied, nothing reversed"},
-		{StateFenceVerified, true, true, "fence applied, reversal submitted but not confirmed"},
+		{StateFenceVerified, true, true, "fence applied, reversal submitted, not finished"},
 		{StateReversed, false, true, "fence applied, reversal accepted, not settled"},
 		{StateSettled, false, true, "fence applied, topics reversed, route not switched"},
 		{StateSwitched, false, true, "route switched"},
