@@ -1,0 +1,203 @@
+package rs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/confluentinc/kcp/internal/services/clusterlink"
+	"github.com/confluentinc/kcp/internal/services/gateway"
+	"github.com/confluentinc/kcp/internal/services/migplan"
+	"github.com/confluentinc/kcp/internal/services/migplan/reconcile"
+	"github.com/confluentinc/kcp/internal/services/migration/migrun"
+)
+
+const defaultPollInterval = 2 * time.Second
+
+// Policy is the reversible migration's execute-time policies.
+type Policy struct {
+	// LagThreshold is the most a topic's mirror lag, summed over its partitions, may be before the fence.
+	LagThreshold int
+	// ReverseBatchSize caps the topics per reverse-and-start request; 0 sends every topic in one request.
+	ReverseBatchSize int
+	// PollInterval is the lag and settle poll interval; 0 means 2s.
+	PollInterval time.Duration
+}
+
+func (p Policy) interval() time.Duration {
+	if p.PollInterval <= 0 {
+		return defaultPollInterval
+	}
+	return p.PollInterval
+}
+
+// LinkClient is what the state machine calls on one cluster's copy of the bidirectional link.
+type LinkClient interface {
+	ReverseAndStartMirrorTopics(ctx context.Context, cfg clusterlink.Config, topics []string, opts ...clusterlink.ReverseOption) (*clusterlink.ReverseMirrorTopicsResponse, error)
+	ListMirrorTopics(ctx context.Context, cfg clusterlink.Config) ([]clusterlink.MirrorTopic, error)
+}
+
+var _ LinkClient = (*clusterlink.ConfluentCloudService)(nil)
+
+// LinkCopy is one cluster's copy of the link: the client and the config addressing it.
+type LinkCopy struct {
+	Client LinkClient
+	Config clusterlink.Config
+}
+
+// PlanGatherer re-gathers every fact and reconciles the reversible plan afresh.
+type PlanGatherer func(ctx context.Context) (*reconcile.Plan, error)
+
+// UnfenceChecker reads afresh whether topics are settled writable on onto, the side an unfence would point the
+// route at.
+type UnfenceChecker func(ctx context.Context, onto reconcile.Side, topics []string) (reconcile.Report, error)
+
+// Dependencies is everything the state machine reads or writes besides the gateway. The command layer builds it
+// from the manifest; tests pass fakes.
+type Dependencies struct {
+	Input reconcile.ReversibleInput
+	// Gather re-reads the whole plan behind the fence (verify_fence).
+	Gather PlanGatherer
+	// ReadyToUnfence runs before every unfence, the switch's included.
+	ReadyToUnfence         UnfenceChecker
+	SourceLink, TargetLink LinkCopy
+	// Out receives a verify_fence refusal, rendered as --dry-run renders a report; os.Stdout when nil.
+	Out io.Writer
+}
+
+// Link returns side s's copy of the link.
+func (d Dependencies) Link(s reconcile.Side) LinkCopy {
+	if s == reconcile.SideSource {
+		return d.SourceLink
+	}
+	return d.TargetLink
+}
+
+func (d Dependencies) missing() []string {
+	var missing []string
+	if d.Input.Route == "" {
+		missing = append(missing, "Input.Route")
+	}
+	if d.Gather == nil {
+		missing = append(missing, "Gather")
+	}
+	if d.ReadyToUnfence == nil {
+		missing = append(missing, "ReadyToUnfence")
+	}
+	if d.SourceLink.Client == nil {
+		missing = append(missing, "SourceLink.Client")
+	}
+	if d.TargetLink.Client == nil {
+		missing = append(missing, "TargetLink.Client")
+	}
+	return missing
+}
+
+// RSActions holds the business logic behind each transition.
+type RSActions struct {
+	reporter *reporter
+	deps     Dependencies
+
+	// gw applies and confirms every gateway patch, and owns the bookkeeping that needs, including whether
+	// the gateway changed under kcp since the plan.
+	gw *gateway.Transitioner
+
+	reversal reconcile.Reversal
+
+	// reverseSubmitted is set before the first reverse-and-start request is sent, so a request whose answer
+	// is lost still counts: from then on the run never unfences onto the bound side.
+	reverseSubmitted bool
+}
+
+// NewRSActions creates the reversible migration's actions over gatewayTransitioner and deps.
+func NewRSActions(gatewayTransitioner gateway.TransitionerFactory, deps Dependencies) *RSActions {
+	if deps.Out == nil {
+		deps.Out = os.Stdout
+	}
+	a := &RSActions{reporter: newReporter(), deps: deps}
+	// The reporter is read at call time: tests replace a.reporter after construction.
+	if gatewayTransitioner != nil {
+		a.gw = gatewayTransitioner(func() gateway.Reporter { return a.reporter })
+	}
+	return a
+}
+
+func (a *RSActions) validate() error {
+	missing := a.deps.missing()
+	if a.gw == nil || !a.gw.HasClient() {
+		missing = append(missing, "GatewayService")
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("the reversible static migration is missing dependencies: %s", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+func (a *RSActions) target(config *migrun.MigrationConfig) gateway.Target {
+	return gateway.Target{
+		Namespace:        config.K8sNamespace,
+		Name:             config.InitialCrName,
+		StartRouteFenced: config.FencedAtStart,
+		GatewayCR:        []byte(config.GatewayYAML),
+		Route:            config.Route,
+		Fence:            fenceChange(config),
+		Switch:           switchChange(config),
+		PlanBaseline:     config.PlanBaseline,
+	}
+}
+
+// Initialize checks the reconcile result is a feasible reversible static plan with all its artifacts and copies
+// it onto config and the actions. A refused or malformed result fails before config is touched. Topics is
+// cleared: the reversal's own lists say what each step acts on.
+func (a *RSActions) Initialize(_ context.Context, config *migrun.MigrationConfig, res *migplan.Result) error {
+	if res == nil {
+		return errors.New("no reconcile result to initialize the reversible static migration from")
+	}
+	if res.Refused {
+		return fmt.Errorf("reconcile plan refused:\n%s", strings.Join(res.Reasons, "\n"))
+	}
+	if res.Mode != reconcile.ModeReversibleStatic {
+		return fmt.Errorf("the rs state machine runs a reversible static migration only; reconcile planned mode %q", res.Mode)
+	}
+	if res.Reversal == nil {
+		return errors.New("reconcile planned a reversible static migration without its reversal")
+	}
+	var missing []string
+	for name, v := range map[string]string{
+		"route name": res.Route,
+		"gateway CR": res.GatewayYAML,
+		"fence":      res.FenceYAML,
+		"switch":     res.SwitchoverYAML,
+		"rollback":   res.RollbackFenceYAML,
+	} {
+		if v == "" {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		return fmt.Errorf("reconcile planned a reversible static migration without its %s artifact(s)", strings.Join(missing, ", "))
+	}
+
+	config.Topics = nil
+	config.Route = res.Route
+	config.PlanBaseline = res.PlanBaseline
+	config.GatewayYAML = res.GatewayYAML
+	config.FenceYAML = res.FenceYAML
+	config.SwitchoverYAML = res.SwitchoverYAML
+	config.RollbackFenceYAML = res.RollbackFenceYAML
+	config.RollbackAllowed = res.RollbackAllowed
+	config.FencedAtStart = res.FencedAtStart
+	config.MigrateTopics = res.MigrateTopics
+	config.AwaitStopped = res.AwaitStopped
+	a.reversal = *res.Reversal
+
+	a.reporter.Success("Reversible static migration initialized for route %s: writable on %s (%s)",
+		res.Route, a.reversal.Sides.WritableDomain, a.reversal.Sides.Writable)
+	return nil
+}
