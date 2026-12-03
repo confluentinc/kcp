@@ -581,6 +581,19 @@
             "policies": {
               "type": "object",
               "properties": {
+                "lagThreshold": {
+                  "type": "integer",
+                  "description": "Total topic replication lag threshold (sum of all partition lags) before proceeding with the migration."
+                },
+                "reverseBatchSize": {
+                  "type": "integer",
+                  "description": "Maximum number of mirror topics to reverse per batch. 0 (the default) reverses all topics in one request. When set (\u003e0), each batch is reversed and confirmed settled on both clusters before the next batch is submitted."
+                },
+                "rolloutTimeout": {
+                  "type": "string",
+                  "description": "Maximum time to wait for the Confluent operator to report the gateway as Ready, and for the gateway pods it replaced to be gone, during fence and switchover, as a duration (e.g. 10m). 0 (the default) means no deadline — the wait runs until the operator converges or the user cancels, except that a replaced pod still listed more than 60s past its termination deadline fails the wait.",
+                  "pattern": "^[0-9]+(ns|us|ms|s|m|h)([0-9]+(ns|us|ms|s|m|h))*$"
+                },
                 "hotReloadTimeout": {
                   "type": "string",
                   "description": "Maximum time to wait for every gateway pod to report the new config revision when the gateway supports hot-reload, as a duration (e.g. 90s). Unlike rolloutTimeout this is never unbounded: a hot-reload moves no Kubernetes signal, so 0 (the default) uses the built-in 90s budget rather than waiting forever.",
