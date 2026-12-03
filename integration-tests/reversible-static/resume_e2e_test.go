@@ -22,7 +22,7 @@ const (
 	earlierFenceLine    = "Route already carries kcp's fence from an earlier run"
 	nothingToReverse    = "Nothing left to reverse"
 	nothingReversing    = "Nothing reversing; skipping the settle wait"
-	acceptedLine        = "reverse-and-start accepted for %d topics on "
+	acceptedLine        = "Reverse-and-start accepted for %d topics on "
 	batchSettledLine    = "%d topic(s) settled writable on "
 	batchWaitingLine    = "Waiting for the current batch of %d topic(s) to settle..."
 	sendingReverseDebug = "sending reverse-and-start"
@@ -125,7 +125,7 @@ func runResumeCase(t *testing.T, name string, c resumeCase) {
 	}
 	if c.resumed {
 		requireResumedTopics(t, out, topics)
-		require.NotRegexp(t, `reverse-and-start accepted for \d+ topics`, out, "run 2 must not reverse anything again")
+		require.NotRegexp(t, `Reverse-and-start accepted for \d+ topics`, out, "run 2 must not reverse anything again")
 	}
 	e.requireEndState(t, ctx, seeds, "after the resume")
 	t.Logf("\nRESULT: interrupted after %s, the re-run finished the migration with the baseline's end state.", c.state)
@@ -374,7 +374,7 @@ func TestResume_MidBatchFailAtVerifyFenceKeepsFence(t *testing.T) {
 	require.Contains(t, out, killpoint.FailEnvVar+"="+rs.EventVerifyFence, "the failure must be the hook's")
 	require.Contains(t, out, "Verifying fence failed — keeping the fence: "+rs.RollbackForbiddenReason)
 	require.NotContains(t, out, unfencedLine, "a forbidden rollback must not unfence")
-	require.NotRegexp(t, `reverse-and-start accepted for \d+ topics`, out, "a run failing at verify_fence must not reverse anything")
+	require.NotRegexp(t, `Reverse-and-start accepted for \d+ topics`, out, "a run failing at verify_fence must not reverse anything")
 	e.requireFenced(t, ctx, e.domains.Source, "a forbidden rollback keeps the fence")
 	e.requireReversingOrReversedOnto(t, destSide, first...)
 	e.requireWritableOn(t, sourceSide, second...)

@@ -160,7 +160,7 @@ func (a *RSActions) Reverse(ctx context.Context, config *migrun.MigrationConfig,
 			inFlight = append(inFlight, accepted...)
 		}
 		if len(accepted) > 0 {
-			a.reporter.Success("reverse-and-start accepted for %d topics on %s", len(accepted), label)
+			a.reporter.Success("Reverse-and-start accepted for %d topics on %s", len(accepted), label)
 		}
 
 		if exhausted != "" {
@@ -266,7 +266,11 @@ func (a *RSActions) AwaitSettled(ctx context.Context, config *migrun.MigrationCo
 			return fmt.Errorf("checking that the reversal settled: %w", err)
 		}
 		notYet := unsettledOf(report, topics)
-		a.reporter.Detail("%d of %d topics settled writable on %s", len(topics)-len(notYet), len(topics), label)
+		if !report.Refused() || checkedPerTopic(report) {
+			a.reporter.Detail("%d of %d topics settled writable on %s", len(topics)-len(notYet), len(topics), label)
+		} else {
+			a.reporter.Detail("Topics on %s not checked yet", label)
+		}
 		if !report.Refused() {
 			return nil
 		}
@@ -300,4 +304,14 @@ func (a *RSActions) notReady(report reconcile.Report, notYet []string) {
 			a.reporter.Detail("Not ready yet: %s: %s", pc.Name, pc.Detail)
 		}
 	}
+}
+
+// checkedPerTopic reports whether the per-topic settled check ran; it is skipped when the copies can't be read.
+func checkedPerTopic(report reconcile.Report) bool {
+	for _, pc := range report.Preconditions {
+		if pc.Name == reconcile.RsUnfenceCheckName {
+			return true
+		}
+	}
+	return false
 }

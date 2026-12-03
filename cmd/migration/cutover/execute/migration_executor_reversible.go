@@ -23,8 +23,8 @@ type reversibleServices struct {
 // reversibleServicesFunc builds a reversible static migration's services from the manifest.
 type reversibleServicesFunc func(g *manifest.GatewayMigration, gw *gateway.K8sService) (reversibleServices, error)
 
-// Skips buildExecutorServices: the reversible machine reads and writes both copies of the link itself and uses
-// no offset providers.
+// runReversibleBranch skips buildExecutorServices: the reversible machine reads and writes both copies of the
+// link itself and uses no offset providers.
 func runReversibleBranch(
 	cmd *cobra.Command,
 	g *manifest.GatewayMigration,

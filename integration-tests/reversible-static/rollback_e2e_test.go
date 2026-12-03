@@ -58,7 +58,7 @@ func runUnfencingRollback(t *testing.T, name, step string, run1Args []string, ru
 	require.Contains(t, out, fenceAppliedLine, "the run must have fenced before the failure")
 	require.Contains(t, out, rollbackLine(step))
 	require.Contains(t, out, unfencedLine)
-	require.NotRegexp(t, `reverse-and-start accepted for \d+ topics`, out, "nothing may be reversed before the rollback")
+	require.NotRegexp(t, `Reverse-and-start accepted for \d+ topics`, out, "nothing may be reversed before the rollback")
 	if run1Shows != nil {
 		run1Shows(t, out)
 	}

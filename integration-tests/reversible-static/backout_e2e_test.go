@@ -135,7 +135,7 @@ func TestBackOut_RightAfterReverseAccepted(t *testing.T) {
 				"%s was still reversing after run 2 (source row %s, destination row %s), so run 2 must refuse it as mid-reversal, not wait on it", tp, rowOf(src, tp), rowOf(dst, tp))
 		}
 	}
-	require.NotRegexp(t, `reverse-and-start accepted for \d+ topics`, out, "a refused back-out must not reverse anything")
+	require.NotRegexp(t, `Reverse-and-start accepted for \d+ topics`, out, "a refused back-out must not reverse anything")
 	require.NotContains(t, out, unfencedLine, "a refused back-out must not unfence")
 	e.requireFenced(t, ctx, e.domains.Source, "a refused back-out keeps the fence")
 	e.requireReversingOrReversedOnto(t, destSide, topics...)
@@ -177,7 +177,7 @@ func TestBackOut_FailureKeepsFence(t *testing.T) {
 	require.Contains(t, out, fmt.Sprintf(backOutLine, e.domains.Source))
 	require.Contains(t, out, "Verifying fence failed — keeping the fence: "+rs.RollbackForbiddenReason)
 	require.NotContains(t, out, unfencedLine, "a back-out's failure must not unfence")
-	require.NotRegexp(t, `reverse-and-start accepted for \d+ topics`, out, "a run failing at verify_fence must not reverse anything")
+	require.NotRegexp(t, `Reverse-and-start accepted for \d+ topics`, out, "a run failing at verify_fence must not reverse anything")
 	e.requireFenced(t, ctx, e.domains.Source, "a failed back-out keeps the fence")
 	e.requireWritableOn(t, destSide, e.linkTopics()...)
 

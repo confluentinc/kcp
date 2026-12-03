@@ -44,7 +44,7 @@ func TestHeld_GroupJoinsEnteredSideRefusesVerify(t *testing.T) {
 		"the refusal must name the group live on the destination")
 	require.Contains(t, out, "Reversible migration check failed after the fence — the fence was removed")
 	require.Contains(t, out, unfencedLine)
-	require.NotRegexp(t, `reverse-and-start accepted for \d+ topics`, out, "a refused verify_fence must not reverse anything")
+	require.NotRegexp(t, `Reverse-and-start accepted for \d+ topics`, out, "a refused verify_fence must not reverse anything")
 	e.requireStaticOn(t, ctx, e.domains.Source, "the refused verify_fence must remove the fence")
 	e.requireWritableOn(t, sourceSide, topics...)
 
@@ -83,7 +83,7 @@ func TestHeld_CRChangedBeforeReverseStopsWithNoWrite(t *testing.T) {
 	require.Contains(t, out, fmt.Sprintf(failedDuringLine, stepDescriptions[rs.EventReverse]))
 	require.NotContains(t, out, unfencedLine, "the run must not roll the fence back with a write")
 	require.NotContains(t, out, "the fence was removed", "the run must not roll the fence back with a write")
-	require.NotRegexp(t, `reverse-and-start accepted for \d+ topics`, out, "the run must stop before any reverse-and-start")
+	require.NotRegexp(t, `Reverse-and-start accepted for \d+ topics`, out, "the run must stop before any reverse-and-start")
 
 	require.Equal(t, bumped, e.crGeneration(t, ctx), "kcp must write nothing to the gateway CR after the change: metadata.generation is still the change's")
 	e.requireFenced(t, ctx, e.domains.Source, "a stop on a changed CR keeps kcp's fence")

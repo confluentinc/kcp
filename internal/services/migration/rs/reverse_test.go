@@ -216,7 +216,7 @@ func TestReverse_RefusedTopicRetriedThenFailsPastLine(t *testing.T) {
 	for i := 1; i <= 3; i++ {
 		assert.Contains(t, out.String(), "   [FAIL] Topic b reverse-and-start error (attempt "+string(rune('0'+i))+"/3): mirror topic is not in a reversible state\n")
 	}
-	assert.Contains(t, out.String(), "   [OK] reverse-and-start accepted for 1 topics on the target cluster (lkc-tgt)\n")
+	assert.Contains(t, out.String(), "   [OK] Reverse-and-start accepted for 1 topics on the target cluster (lkc-tgt)\n")
 }
 
 func TestReverse_RefusedTopicAcceptedOnRetry(t *testing.T) {
@@ -253,7 +253,7 @@ func TestReverse_RefusedButAlreadyReversingCountsAsAccepted(t *testing.T) {
 			assert.Equal(t, [][]string{{"a", "b"}}, reverseTopics(w.target), "no retry request")
 			assert.Equal(t, 1, w.target.listCount())
 			assert.NotContains(t, out.String(), "[FAIL]")
-			assert.Contains(t, out.String(), "   [OK] reverse-and-start accepted for 2 topics on the target cluster (lkc-tgt)\n")
+			assert.Contains(t, out.String(), "   [OK] Reverse-and-start accepted for 2 topics on the target cluster (lkc-tgt)\n")
 		})
 	}
 }
@@ -366,7 +366,7 @@ func TestReverse_UnbatchedSendsAllInOneRequest(t *testing.T) {
 	assert.Equal(t, [][]string{{"a", "b", "c", "d"}}, reverseTopics(w.target))
 	assert.Empty(t, w.settledCalls)
 	assert.Empty(t, w.unfenceCalls)
-	assert.Equal(t, "   [OK] reverse-and-start accepted for 4 topics on the target cluster (lkc-tgt)\n", out.String())
+	assert.Equal(t, "   [OK] Reverse-and-start accepted for 4 topics on the target cluster (lkc-tgt)\n", out.String())
 }
 
 func TestReverse_BatchesSettleBeforeTheNext(t *testing.T) {
@@ -697,7 +697,7 @@ func TestAwaitSettled_NamesARefusalThatIsNotPerTopic(t *testing.T) {
 
 	require.NoError(t, a.AwaitSettled(context.Background(), config, testPolicy()))
 
-	assert.Equal(t, "   ↳ 2 of 2 topics settled writable on the target cluster (lkc-tgt)\n"+
+	assert.Equal(t, "   ↳ Topics on the target cluster (lkc-tgt) not checked yet\n"+
 		"   ↳ Not ready yet: both copies of the link exist: the source copy of the link rev-link was not found\n"+
 		"   ↳ 2 of 2 topics settled writable on the target cluster (lkc-tgt)\n", out.String())
 }

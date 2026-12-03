@@ -99,7 +99,7 @@ func validateRefusals(requested []string, resp *clusterlink.ReverseMirrorTopicsR
 	}
 	for _, topic := range requested {
 		if !answered[topic] {
-			refusals = append(refusals, topic+": no answer from the cluster")
+			refusals = append(refusals, topic+": "+noAnswer)
 		}
 	}
 	sort.Strings(refusals)
