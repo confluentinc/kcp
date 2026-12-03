@@ -10,6 +10,7 @@ import (
 
 	"github.com/IBM/sarama"
 	"github.com/confluentinc/kcp/internal/manifest"
+	"github.com/confluentinc/kcp/internal/services/clusterlink"
 	"github.com/confluentinc/kcp/internal/services/gateway"
 	"github.com/confluentinc/kcp/internal/services/migplan/reconcile"
 	"github.com/stretchr/testify/assert"
@@ -590,16 +591,16 @@ func TestBuildReversibleLinkWriters_PerSideConfig(t *testing.T) {
 	assert.Equal(t, "http://src-rest:8090", src.Config.RestEndpoint)
 	assert.Equal(t, "src-id", src.Config.ClusterID)
 	assert.Equal(t, "rev-link", src.Config.LinkName)
-	assert.NotNil(t, src.Config.Auth)
+	assert.Equal(t, clusterlink.BasicAuth{Username: "SRC_KEY", Password: "SRC_SECRET"}, src.Config.Auth)
 	assert.Nil(t, src.Config.Topics)
 	assert.Equal(t, "http://tgt-rest:8090", tgt.Config.RestEndpoint)
 	assert.Equal(t, "tgt-id", tgt.Config.ClusterID)
 	assert.Equal(t, "rev-link", tgt.Config.LinkName)
-	assert.NotNil(t, tgt.Config.Auth)
+	assert.Equal(t, clusterlink.BasicAuth{Username: "TGT_KEY", Password: "TGT_SECRET"}, tgt.Config.Auth)
 	assert.Nil(t, tgt.Config.Topics)
 	require.NotNil(t, src.Service)
 	require.NotNil(t, tgt.Service)
-	assert.NotSame(t, src.Service, tgt.Service, "each side has its own REST service and HTTP client")
+	assert.NotSame(t, src.Service, tgt.Service, "each side has its own REST service")
 }
 
 func TestBuildReversibleLinkWriters_MissingTargetKafka(t *testing.T) {
@@ -668,6 +669,15 @@ func TestBuildReversibleProviders_ABadManifestIsAnErrorAndOpensNothing(t *testin
 	_, closer, err := BuildReversibleProviders(g, WithGatewayService(gateway.NewK8sService("")))
 
 	require.EqualError(t, err, "spec.target.kafka: required")
+	assert.Nil(t, closer)
+}
+
+func TestBuildReversibleProviders_AnotherMigrationTypeIsAnError(t *testing.T) {
+	g := gm("other", "cc", nil)
+
+	_, closer, err := BuildReversibleProviders(g, WithGatewayService(gateway.NewK8sService("")))
+
+	require.ErrorContains(t, err, "the manifest does not declare reversibleStaticMigration")
 	assert.Nil(t, closer)
 }
 

@@ -539,18 +539,18 @@ type ReversibleLinkWriter struct {
 // reads are built from these same legs.
 func BuildReversibleLinkWriters(g *manifest.GatewayMigration) (source, target ReversibleLinkWriter, err error) {
 	if g.Spec.Target.Kafka == nil {
-		return source, target, fmt.Errorf("spec.target.kafka: required")
+		return ReversibleLinkWriter{}, ReversibleLinkWriter{}, fmt.Errorf("spec.target.kafka: required")
 	}
 	srcCreds, err := g.SourceRestCredentials()
 	if err != nil {
-		return source, target, fmt.Errorf("resolving source REST credentials: %w", err)
+		return ReversibleLinkWriter{}, ReversibleLinkWriter{}, fmt.Errorf("resolving source REST credentials: %w", err)
 	}
 	if source, err = newLinkWriter(g.Spec.Source.RestEndpoint, g.Spec.Source.ClusterID, g.Spec.ClusterLink.Name, srcCreds); err != nil {
-		return ReversibleLinkWriter{}, target, fmt.Errorf("building source REST client: %w", err)
+		return ReversibleLinkWriter{}, ReversibleLinkWriter{}, fmt.Errorf("building source REST client: %w", err)
 	}
 	tgtCreds, err := g.RestCredentials()
 	if err != nil {
-		return ReversibleLinkWriter{}, target, fmt.Errorf("resolving destination REST credentials: %w", err)
+		return ReversibleLinkWriter{}, ReversibleLinkWriter{}, fmt.Errorf("resolving destination REST credentials: %w", err)
 	}
 	if target, err = newLinkWriter(g.Spec.Target.Kafka.RestEndpoint, g.Spec.Target.ClusterID, g.Spec.ClusterLink.Name, tgtCreds); err != nil {
 		return ReversibleLinkWriter{}, ReversibleLinkWriter{}, fmt.Errorf("building destination REST client: %w", err)
@@ -760,18 +760,21 @@ func BuildUnfenceProviders(g *manifest.GatewayMigration) (ReversibleProviders, i
 // and the secret check run over. The returned io.Closer closes every client it
 // opened; on an error nothing is left open and the closer is nil.
 func BuildReversibleProviders(g *manifest.GatewayMigration, opts ...Option) (ReversibleProviders, io.Closer, error) {
+	in, err := buildReversibleInput(g)
+	if err != nil {
+		return ReversibleProviders{}, nil, err
+	}
 	o := reconcileOptions{}
 	for _, opt := range opts {
 		opt(&o)
 	}
 	svc := o.svc
 	if svc == nil {
-		var err error
 		if svc, err = buildGatewayService(g); err != nil {
 			return ReversibleProviders{}, nil, err
 		}
 	}
-	gw := gatewaySourceOver(svc, g, g.Spec.DeclaredRoute().Name, false)
+	gw := gatewaySourceOver(svc, g, in.Route, false)
 	return buildReversibleProviders(g, gw, buildSecretExistenceChecker(g, svc))
 }
 
