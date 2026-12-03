@@ -397,6 +397,30 @@ func TestReverse_BatchesSettleBeforeTheNext(t *testing.T) {
 	assert.Contains(t, out.String(), "   ↳ Waiting for the current batch of 2 topic(s) to settle...\n")
 }
 
+func TestReverse_BatchWaitNamesARefusalThatIsNotPerTopic(t *testing.T) {
+	w := newWorld()
+	a, config := reversingActions(t, w, fourTopics(), w.recordingGateway(7))
+	checks := 0
+	w.batchSettled = func(context.Context, reconcile.Side, []string) (reconcile.Report, error) {
+		checks++
+		if checks == 1 {
+			return reconcile.Report{Preconditions: []reconcile.PreconditionResult{
+				{Name: "both copies of the link exist", Detail: "the source copy of the link rev-link was not found"},
+			}}, nil
+		}
+		return reconcile.Report{}, nil
+	}
+	r, out := capturingReporter(t)
+	a.reporter = r
+	p := testPolicy()
+	p.ReverseBatchSize = 2
+
+	require.NoError(t, a.Reverse(context.Background(), config, p))
+
+	assert.Contains(t, out.String(), "   ↳ Waiting for the current batch of 2 topic(s) to settle...\n"+
+		"   ↳ Not ready yet: both copies of the link exist: the source copy of the link rev-link was not found\n")
+}
+
 func TestReverse_BatchedSeedsInFlightFromEarlierRun(t *testing.T) {
 	w := newWorld()
 	res := planFixture()

@@ -83,6 +83,7 @@ func (a *RSActions) Reverse(ctx context.Context, config *migrun.MigrationConfig,
 			}
 			if report.Refused() {
 				a.reporter.Detail("Waiting for the current batch of %d topic(s) to settle...", len(inFlight))
+				a.notReady(report, unsettledOf(report, inFlight))
 				if err := tracing.Wait(ctx, "reverse_poll", p.interval()); err != nil {
 					return err
 				}
@@ -264,18 +265,39 @@ func (a *RSActions) AwaitSettled(ctx context.Context, config *migrun.MigrationCo
 			}
 			return fmt.Errorf("checking that the reversal settled: %w", err)
 		}
-		notYet := reconcile.UnsettledTopics(report)
+		notYet := unsettledOf(report, topics)
 		a.reporter.Detail("%d of %d topics settled writable on %s", len(topics)-len(notYet), len(topics), label)
 		if !report.Refused() {
 			return nil
 		}
-		for _, pc := range report.Preconditions {
-			if !pc.OK && (pc.Name != reconcile.RsUnfenceCheckName || len(notYet) == 0) {
-				a.reporter.Detail("Not ready yet: %s: %s", pc.Name, pc.Detail)
-			}
-		}
+		a.notReady(report, notYet)
 		if err := tracing.Wait(ctx, "settle_poll", p.interval()); err != nil {
 			return err
+		}
+	}
+}
+
+// unsettledOf is the topics, of the ones checked, that the report names as not yet settled.
+func unsettledOf(report reconcile.Report, topics []string) []string {
+	checked := make(map[string]bool, len(topics))
+	for _, t := range topics {
+		checked[t] = true
+	}
+	var out []string
+	for _, t := range reconcile.UnsettledTopics(report) {
+		if checked[t] {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// notReady names every failed check other than the per-topic one, whose topics the caller counts; that one
+// is named too when no topic could be read from it.
+func (a *RSActions) notReady(report reconcile.Report, notYet []string) {
+	for _, pc := range report.Preconditions {
+		if !pc.OK && (pc.Name != reconcile.RsUnfenceCheckName || len(notYet) == 0) {
+			a.reporter.Detail("Not ready yet: %s: %s", pc.Name, pc.Detail)
 		}
 	}
 }
