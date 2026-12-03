@@ -14,6 +14,7 @@ import (
 	"github.com/confluentinc/kcp/internal/services/migration/migrun"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 )
 
 func TestInitialize_Table(t *testing.T) {
@@ -243,4 +244,150 @@ func TestFence_UnconfirmedIsMarked(t *testing.T) {
 	assert.NotErrorIs(t, err, gateway.ErrGatewayChanged)
 	assert.Contains(t, err.Error(), "gateway spec not accepted")
 	assert.Equal(t, []string{"patch:fence"}, w.callLog())
+}
+
+func aNotSettled(context.Context, reconcile.Side, []string) (reconcile.Report, error) {
+	return notSettled("a"), nil
+}
+
+func switchActions(t *testing.T, w *world, gw *gatewaytest.Fake) (*RSActions, *migrun.MigrationConfig) {
+	t.Helper()
+	a := newActions(w, gw)
+	config := testConfig()
+	require.NoError(t, a.Initialize(context.Background(), config, planFixture()))
+	return a, config
+}
+
+func TestSwitch_ChecksGatewayThenTopicsThenPatches(t *testing.T) {
+	w := newWorld()
+	a, config := switchActions(t, w, w.recordingGateway(7))
+	r, out := capturingReporter(t)
+	a.reporter = r
+
+	require.NoError(t, a.Switch(context.Background(), config))
+
+	assert.Equal(t, []string{"verify-unchanged", "unfence:target:a,b", "patch:route"}, w.callLog())
+	assert.Equal(t, []unfenceCall{{onto: reconcile.SideTarget, topics: []string{"a", "b"}}}, w.unfenceCalls)
+	assert.Contains(t, out.String(), "[OK] Route switched to cc and fence removed")
+}
+
+func TestSwitch_GatewayChangedStopsBeforeTheCheck(t *testing.T) {
+	w := newWorld()
+	a, config := switchActions(t, w, w.recordingGateway(8))
+
+	err := a.Switch(context.Background(), config)
+
+	require.ErrorIs(t, err, gateway.ErrGatewayChanged)
+	assert.Equal(t, []string{"verify-unchanged"}, w.callLog(), "no unfence check and no patch")
+}
+
+func TestSwitch_NotReadyKeepsFence(t *testing.T) {
+	w := newWorld()
+	w.unfence = aNotSettled
+	a, config := switchActions(t, w, w.recordingGateway(7))
+
+	err := a.Switch(context.Background(), config)
+
+	require.ErrorIs(t, err, ErrNotReadyToUnfence)
+	assert.EqualError(t, err, "the topics are not settled writable on the cluster the route would point at on the target cluster (lkc-tgt):\n"+
+		reconcile.RsUnfenceCheckName+": "+notSettled("a").Preconditions[1].Detail)
+	assert.Equal(t, []string{"verify-unchanged", "unfence:target:a,b"}, w.callLog(), "no patch")
+}
+
+func TestSwitch_ReadErrorKeepsFence(t *testing.T) {
+	w := newWorld()
+	w.unfence = func(context.Context, reconcile.Side, []string) (reconcile.Report, error) {
+		return reconcile.Report{}, errors.New("listing mirror topics on the target cluster: connection refused")
+	}
+	a, config := switchActions(t, w, w.recordingGateway(7))
+
+	err := a.Switch(context.Background(), config)
+
+	require.EqualError(t, err, "checking the topics before unfencing: listing mirror topics on the target cluster: connection refused")
+	assert.NotErrorIs(t, err, ErrNotReadyToUnfence)
+	assert.Equal(t, []string{"verify-unchanged", "unfence:target:a,b"}, w.callLog(), "no patch")
+}
+
+func TestSwitch_UnconfirmedIsMarked(t *testing.T) {
+	t.Run("landed but not accepted", func(t *testing.T) {
+		w := newWorld()
+		gw := w.recordingGateway(7)
+		gw.WaitForGatewayAcceptedFn = func(context.Context, string, string, time.Duration, time.Duration) error {
+			return errors.New("gateway spec not accepted")
+		}
+		a, config := switchActions(t, w, gw)
+
+		err := a.Switch(context.Background(), config)
+
+		require.ErrorIs(t, err, migrun.ErrSwitchUnconfirmed)
+		assert.Contains(t, err.Error(), "gateway spec not accepted")
+	})
+
+	t.Run("never landed", func(t *testing.T) {
+		w := newWorld()
+		gw := w.recordingGateway(7)
+		gw.PatchRouteGenFn = func(context.Context, string, string, gateway.RoutePatch, string, int64) (gateway.PatchResult, error) {
+			return gateway.PatchResult{}, errors.New("admission webhook denied the patch")
+		}
+		a, config := switchActions(t, w, gw)
+
+		err := a.Switch(context.Background(), config)
+
+		require.Error(t, err)
+		assert.NotErrorIs(t, err, migrun.ErrSwitchUnconfirmed, "a patch that never reached the cluster is not unconfirmed")
+		assert.Contains(t, err.Error(), "admission webhook denied the patch")
+	})
+}
+
+// TestRollbackUnfence_ChecksBoundSide also pins RestoresStart through what it changes: on a rolling gateway the
+// unfence waits only on the pods the fence's roll created, not on the pods from before this run's fence.
+func TestRollbackUnfence_ChecksBoundSide(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld()
+	gw := w.recordingGateway(7)
+	captures := []map[k8stypes.UID]struct{}{{"pre-1": {}}, {"pre-1": {}, "fenced-1": {}}}
+	var waits []map[k8stypes.UID]struct{}
+	gw.GetGatewayPodUIDsFn = func(context.Context, string, string) (map[k8stypes.UID]struct{}, error) {
+		require.Less(t, len(waits), len(captures), "only the fence and the unfence capture pods")
+		return captures[len(waits)], nil
+	}
+	gw.WaitForGatewayPodsFn = func(_ context.Context, _, _ string, initial map[k8stypes.UID]struct{}, _ int64, _, _ time.Duration, _ func(gateway.PodRolloutProgress)) error {
+		waits = append(waits, initial)
+		return nil
+	}
+	a, config := switchActions(t, w, gw)
+	require.NoError(t, a.Fence(ctx, config))
+
+	require.NoError(t, a.unfenceGateway(ctx, config))
+
+	assert.Equal(t, []string{"patch:fence", "unfence:source:a,b", "patch:route"}, w.callLog())
+	assert.Equal(t, []unfenceCall{{onto: reconcile.SideSource, topics: []string{"a", "b"}}}, w.unfenceCalls)
+	require.Len(t, waits, 2)
+	assert.Equal(t, map[k8stypes.UID]struct{}{"fenced-1": {}}, waits[1], "the unfence patch carries RestoresStart")
+}
+
+func TestRollbackUnfence_NotReadyKeepsFence(t *testing.T) {
+	w := newWorld()
+	w.unfence = aNotSettled
+	a, config := switchActions(t, w, w.recordingGateway(7))
+
+	err := a.unfenceGateway(context.Background(), config)
+
+	require.ErrorIs(t, err, ErrNotReadyToUnfence)
+	assert.Contains(t, err.Error(), " on the source cluster (src-id):\n")
+	assert.Equal(t, []string{"unfence:source:a,b"}, w.callLog(), "no patch")
+}
+
+func TestRollbackUnfence_ReadErrorKeepsFence(t *testing.T) {
+	w := newWorld()
+	w.unfence = func(context.Context, reconcile.Side, []string) (reconcile.Report, error) {
+		return reconcile.Report{}, errors.New("listing mirror topics on the source cluster: connection refused")
+	}
+	a, config := switchActions(t, w, w.recordingGateway(7))
+
+	err := a.unfenceGateway(context.Background(), config)
+
+	require.EqualError(t, err, "checking the topics before unfencing: listing mirror topics on the source cluster: connection refused")
+	assert.NotErrorIs(t, err, ErrNotReadyToUnfence)
+	assert.Equal(t, []string{"unfence:source:a,b"}, w.callLog(), "no patch")
 }

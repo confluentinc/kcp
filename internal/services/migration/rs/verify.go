@@ -174,6 +174,12 @@ func (a *RSActions) refuse(config *migrun.MigrationConfig, report reconcile.Repo
 		Mode:         reconcile.ModeReversibleStatic,
 		Reversal:     fresh,
 	})
+	return fmt.Errorf("%w:\n%s", ErrVerifyRefused, strings.Join(failedChecks(report), "\n"))
+}
+
+// failedChecks is every failed precondition of report as "name: detail", then every fail-fast topic as
+// "topic: reason".
+func failedChecks(report reconcile.Report) []string {
 	var reasons []string
 	for _, pc := range report.Preconditions {
 		if !pc.OK {
@@ -183,5 +189,5 @@ func (a *RSActions) refuse(config *migrun.MigrationConfig, report reconcile.Repo
 	for _, tv := range report.FailFast {
 		reasons = append(reasons, tv.Topic+": "+tv.Reason)
 	}
-	return fmt.Errorf("%w:\n%s", ErrVerifyRefused, strings.Join(reasons, "\n"))
+	return reasons
 }

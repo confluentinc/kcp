@@ -224,3 +224,56 @@ func (a *RSActions) Fence(ctx context.Context, config *migrun.MigrationConfig) e
 		Applied: "Fenced gateway CR applied (every topic on the route blocked)",
 	}).ErrMarkedWith(migrun.ErrFenceUnconfirmed)
 }
+
+// ErrNotReadyToUnfence is returned when the unfence check refuses: unfencing would send clients to topics that are
+// not writable on the cluster the route would point at.
+var ErrNotReadyToUnfence = errors.New("the topics are not settled writable on the cluster the route would point at")
+
+// checkReadyToUnfence reads afresh whether every topic the run moves is settled writable on onto. A refusal is
+// ErrNotReadyToUnfence and a read failure a plain error; the caller keeps the fence on either.
+func (a *RSActions) checkReadyToUnfence(ctx context.Context, c *migrun.MigrationConfig, onto reconcile.Side) error {
+	report, err := a.deps.ReadyToUnfence(ctx, onto, c.MigrateTopics)
+	if err != nil {
+		return fmt.Errorf("checking the topics before unfencing: %w", err)
+	}
+	if report.Refused() {
+		return fmt.Errorf("%w on %s:\n%s", ErrNotReadyToUnfence, a.deps.Input.ClusterLabel(onto), strings.Join(failedChecks(report), "\n"))
+	}
+	return nil
+}
+
+// Switch points the route at the writable side and takes the fence out in one change, once the gateway is
+// confirmed unchanged since the plan and every topic is settled writable there. A patch that may have landed
+// unconfirmed is marked migrun.ErrSwitchUnconfirmed.
+func (a *RSActions) Switch(ctx context.Context, c *migrun.MigrationConfig) error {
+	target := a.target(c)
+	if err := a.gw.VerifyUnchangedSincePlan(ctx, target, "switch"); err != nil {
+		return err
+	}
+	if err := a.checkReadyToUnfence(ctx, c, a.reversal.Sides.Writable); err != nil {
+		return err
+	}
+	return a.gw.Apply(ctx, target, gateway.Transition{
+		Step:    "switchover",
+		Label:   "switch",
+		Change:  switchChange(c),
+		What:    "switchover gateway CR",
+		Applied: "Route switched to " + a.reversal.Sides.WritableDomain + " and fence removed",
+	}).ErrMarkedWith(migrun.ErrSwitchUnconfirmed)
+}
+
+// unfenceGateway puts the start-of-run route back, without the fence, once every topic is settled writable on the
+// side the route is bound to. It is the rollback, so only for a run that has not submitted a reverse-and-start.
+func (a *RSActions) unfenceGateway(ctx context.Context, c *migrun.MigrationConfig) error {
+	if err := a.checkReadyToUnfence(ctx, c, a.reversal.Sides.Bound); err != nil {
+		return err
+	}
+	return a.gw.Apply(ctx, a.target(c), gateway.Transition{
+		Step:          "unfence",
+		Label:         "unfence",
+		Change:        unfenceChange(c),
+		RestoresStart: true,
+		What:          "unfenced gateway CR",
+		Applied:       "Unfenced gateway CR applied",
+	}).Err
+}
