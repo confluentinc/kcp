@@ -233,6 +233,8 @@ func (a *RSActions) Fence(ctx context.Context, config *migrun.MigrationConfig) e
 
 // ErrNotReadyToUnfence is returned when the unfence check refuses: unfencing would send clients to topics that are
 // not writable on the cluster the route would point at.
+var ErrUnfencePastLine = errors.New("reverse-and-start was submitted, so kcp does not unfence onto the bound side")
+
 var ErrNotReadyToUnfence = errors.New("the topics are not settled writable on the cluster the route would point at")
 
 // checkReadyToUnfence reads afresh whether every topic the run moves is settled writable on onto. A refusal is
@@ -243,7 +245,7 @@ func (a *RSActions) checkReadyToUnfence(ctx context.Context, c *migrun.Migration
 		return fmt.Errorf("checking the topics before unfencing: %w", err)
 	}
 	if report.Refused() {
-		return fmt.Errorf("%w on %s:\n%s", ErrNotReadyToUnfence, a.deps.Input.ClusterLabel(onto), strings.Join(failedChecks(report), "\n"))
+		return fmt.Errorf("%w, %s:\n%s", ErrNotReadyToUnfence, a.deps.Input.ClusterLabel(onto), strings.Join(failedChecks(report), "\n"))
 	}
 	return nil
 }
@@ -271,6 +273,11 @@ func (a *RSActions) Switch(ctx context.Context, c *migrun.MigrationConfig) error
 // unfenceGateway puts the start-of-run route back, without the fence, once every topic is settled writable on the
 // side the route is bound to. It is the rollback, so only for a run that has not submitted a reverse-and-start.
 func (a *RSActions) unfenceGateway(ctx context.Context, c *migrun.MigrationConfig) error {
+	// A submitted reverse-and-start whose answer was lost can still land after the check below reads the
+	// rows as they were, so the check alone can't make unfencing onto the bound side safe past the line.
+	if a.reverseSubmitted {
+		return ErrUnfencePastLine
+	}
 	if err := a.checkReadyToUnfence(ctx, c, a.reversal.Sides.Bound); err != nil {
 		return err
 	}

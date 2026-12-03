@@ -292,7 +292,7 @@ func TestSwitch_NotReadyKeepsFence(t *testing.T) {
 	err := a.Switch(context.Background(), config)
 
 	require.ErrorIs(t, err, ErrNotReadyToUnfence)
-	assert.EqualError(t, err, "the topics are not settled writable on the cluster the route would point at on the target cluster (lkc-tgt):\n"+
+	assert.EqualError(t, err, "the topics are not settled writable on the cluster the route would point at, the target cluster (lkc-tgt):\n"+
 		reconcile.RsUnfenceCheckName+": "+notSettled("a").Preconditions[1].Detail)
 	assert.Equal(t, []string{"verify-unchanged", "unfence:target:a,b"}, w.callLog(), "no patch")
 }
@@ -350,9 +350,11 @@ func TestRollbackUnfence_ChecksBoundSide(t *testing.T) {
 	gw := w.recordingGateway(7)
 	captures := []map[k8stypes.UID]struct{}{{"pre-1": {}}, {"pre-1": {}, "fenced-1": {}}}
 	var waits []map[k8stypes.UID]struct{}
+	reads := 0
 	gw.GetGatewayPodUIDsFn = func(context.Context, string, string) (map[k8stypes.UID]struct{}, error) {
-		require.Less(t, len(waits), len(captures), "only the fence and the unfence capture pods")
-		return captures[len(waits)], nil
+		require.Less(t, reads, len(captures), "only the fence and the unfence capture pods")
+		reads++
+		return captures[reads-1], nil
 	}
 	gw.WaitForGatewayPodsFn = func(_ context.Context, _, _ string, initial map[k8stypes.UID]struct{}, _ int64, _, _ time.Duration, _ func(gateway.PodRolloutProgress)) error {
 		waits = append(waits, initial)
@@ -366,7 +368,44 @@ func TestRollbackUnfence_ChecksBoundSide(t *testing.T) {
 	assert.Equal(t, []string{"patch:fence", "unfence:source:a,b", "patch:route"}, w.callLog())
 	assert.Equal(t, []unfenceCall{{onto: reconcile.SideSource, topics: []string{"a", "b"}}}, w.unfenceCalls)
 	require.Len(t, waits, 2)
+	assert.Equal(t, 2, reads)
 	assert.Equal(t, map[k8stypes.UID]struct{}{"fenced-1": {}}, waits[1], "the unfence patch carries RestoresStart")
+}
+
+func TestSwitch_DoesNotRestoreStart(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld()
+	gw := w.recordingGateway(7)
+	captures := []map[k8stypes.UID]struct{}{{"pre-1": {}}, {"pre-1": {}, "fenced-1": {}}}
+	var waits []map[k8stypes.UID]struct{}
+	reads := 0
+	gw.GetGatewayPodUIDsFn = func(context.Context, string, string) (map[k8stypes.UID]struct{}, error) {
+		require.Less(t, reads, len(captures), "only the fence and the switch capture pods")
+		reads++
+		return captures[reads-1], nil
+	}
+	gw.WaitForGatewayPodsFn = func(_ context.Context, _, _ string, initial map[k8stypes.UID]struct{}, _ int64, _, _ time.Duration, _ func(gateway.PodRolloutProgress)) error {
+		waits = append(waits, initial)
+		return nil
+	}
+	a, config := switchActions(t, w, gw)
+	require.NoError(t, a.Fence(ctx, config))
+
+	require.NoError(t, a.Switch(ctx, config))
+
+	require.Len(t, waits, 2)
+	assert.Equal(t, map[k8stypes.UID]struct{}{"pre-1": {}, "fenced-1": {}}, waits[1], "the switch waits on every pod")
+}
+
+func TestRollbackUnfence_RefusedPastTheLine(t *testing.T) {
+	w := newWorld()
+	a, config := switchActions(t, w, w.recordingGateway(7))
+	a.reverseSubmitted = true
+
+	err := a.unfenceGateway(context.Background(), config)
+
+	require.ErrorIs(t, err, ErrUnfencePastLine)
+	assert.Empty(t, w.callLog(), "no check and no patch")
 }
 
 func TestRollbackUnfence_NotReadyKeepsFence(t *testing.T) {
@@ -377,7 +416,7 @@ func TestRollbackUnfence_NotReadyKeepsFence(t *testing.T) {
 	err := a.unfenceGateway(context.Background(), config)
 
 	require.ErrorIs(t, err, ErrNotReadyToUnfence)
-	assert.Contains(t, err.Error(), " on the source cluster (src-id):\n")
+	assert.Contains(t, err.Error(), ", the source cluster (src-id):\n")
 	assert.Equal(t, []string{"unfence:source:a,b"}, w.callLog(), "no patch")
 }
 
