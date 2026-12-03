@@ -182,13 +182,14 @@ func runMigrationExecute(cmd *cobra.Command, args []string, deps executorDepende
 	slog.Info("executing migration with effective policy", effectivePolicyLogArgs(id, g.Spec)...)
 
 	// migplan.Reconcile runs on every invocation: it is the single component
-	// that observes live state and decides what remains outstanding. Both FSMs
-	// start at uninitialized and apply this run's fresh result idempotently,
+	// that observes live state and decides what remains outstanding. Every FSM
+	// starts at uninitialized and applies this run's fresh result idempotently,
 	// and the route's mode comes from it.
 	//
 	// One gateway service serves the whole run: the plan read and the
-	// executors (and, for a conversion, its providers) share it, so the
-	// kubeconfig is resolved and the clients are built once.
+	// executors (and, for a conversion or a reversible static migration, its
+	// providers) share it, so the kubeconfig is resolved and the clients are
+	// built once.
 	svc, deps := shareGatewayService(g, deps)
 	reconcileResult, err := migplan.Reconcile(cmd.Context(), g, migplan.WithGatewayService(svc))
 	if err != nil {

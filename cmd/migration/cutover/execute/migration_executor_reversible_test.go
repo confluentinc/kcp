@@ -138,6 +138,8 @@ type reversibleWorld struct {
 	source, target *reversibleLink
 	builds         int
 	closes         int
+	// gatherErr, when set, fails the gather after the fence.
+	gatherErr error
 }
 
 func newReversibleWorld() *reversibleWorld {
@@ -162,6 +164,9 @@ func (w *reversibleWorld) services(g *manifest.GatewayMigration, _ *gateway.K8sS
 		deps: rs.Dependencies{
 			Input: in,
 			Gather: func(context.Context) (*reconcile.Plan, error) {
+				if w.gatherErr != nil {
+					return nil, w.gatherErr
+				}
 				r := fresh
 				return &reconcile.Plan{GatewayGeneration: 8, Mode: reconcile.ModeReversibleStatic, Reversal: &r}, nil
 			},
@@ -285,13 +290,34 @@ func TestExecutePlan_ReversibleStaticNothingToDo(t *testing.T) {
 
 func TestExecute_ReversibleStatic_RunsToCompletionOnStubbedServices(t *testing.T) {
 	w := newReversibleWorld()
+	gw := generationGateway()
+	var mu sync.Mutex
+	var patches []gateway.RoutePatch
+	patch := gw.PatchRouteGenFn
+	gw.PatchRouteGenFn = func(ctx context.Context, ns, name string, rp gateway.RoutePatch, configID string, expected int64) (gateway.PatchResult, error) {
+		mu.Lock()
+		patches = append(patches, rp)
+		mu.Unlock()
+		return patch(ctx, ns, name, rp, configID, expected)
+	}
+	deps := stubDeps(gw, nil)
+	deps.reversible = w.services
 
-	out, err := runReversibleBranchFor(t, context.Background(), loadReversible(t), reversibleDeps(w))
+	out, err := runReversibleBranchFor(t, context.Background(), loadReversible(t), deps)
 
 	require.NoError(t, err)
 	assert.Contains(t, out, "Migration completed: cp-to-cc")
 	assert.Equal(t, 1, w.builds)
 	assert.Equal(t, 1, w.closes, "the services are closed once the run ends")
+	require.Len(t, patches, 2, "a fence, then the switch")
+	assert.Equal(t, "fence", patches[0].Field)
+	assert.Empty(t, patches[1].Field, "the switch replaces the whole route")
+	route, ok := patches[1].Value.(map[string]any)
+	require.True(t, ok, "the switch patch is a route: %T", patches[1].Value)
+	domain, ok := route["streamingDomain"].(map[string]any)
+	require.True(t, ok, "the switched route names a streaming domain: %v", route)
+	assert.Equal(t, "cc", domain["name"])
+	assert.Equal(t, [][]string{reversibleTopics}, w.target.reversed(), "the target copy reverses the topics")
 	assert.Empty(t, w.source.reversed(), "nothing is reversed on the bound side's copy")
 }
 
@@ -337,8 +363,7 @@ func TestRunReversibleBranch_WiresPolicy(t *testing.T) {
 	})
 }
 
-// A services build failure leaves nothing for the branch to close, and names the reversible services.
-func TestRunReversibleBranch_BuildErrorClosesNothingOpen(t *testing.T) {
+func TestRunReversibleBranch_BuildErrorNamesTheReversibleServices(t *testing.T) {
 	deps := stubDeps(generationGateway(), nil)
 	deps.reversible = func(*manifest.GatewayMigration, *gateway.K8sService) (reversibleServices, error) {
 		return reversibleServices{}, errors.New("boom")
@@ -347,6 +372,16 @@ func TestRunReversibleBranch_BuildErrorClosesNothingOpen(t *testing.T) {
 	_, err := runReversibleBranchFor(t, context.Background(), loadReversible(t), deps)
 
 	require.EqualError(t, err, "failed to build reversible-migration services: boom")
+}
+
+func TestRunReversibleBranch_FailedRunClosesTheServicesOnce(t *testing.T) {
+	w := newReversibleWorld()
+	w.gatherErr = errors.New("gather failed")
+
+	_, err := runReversibleBranchFor(t, context.Background(), loadReversible(t), reversibleDeps(w))
+
+	require.Error(t, err)
+	assert.Equal(t, 1, w.closes)
 }
 
 type countingCloser struct{ closes int }
@@ -366,8 +401,8 @@ func TestBuildReversibleServices_ClosesWhatItOpened(t *testing.T) {
 			return migplan.ReversibleProviders{}, c, nil
 		}
 	}
-	withOpts := func(f func(*manifest.GatewayMigration) (migplan.ReversibleProviders, io.Closer, error)) func(*manifest.GatewayMigration, ...migplan.Option) (migplan.ReversibleProviders, io.Closer, error) {
-		return func(g *manifest.GatewayMigration, _ ...migplan.Option) (migplan.ReversibleProviders, io.Closer, error) {
+	withOpts := func(f func(*manifest.GatewayMigration) (migplan.ReversibleProviders, io.Closer, error)) func(*manifest.GatewayMigration, *gateway.K8sService) (migplan.ReversibleProviders, io.Closer, error) {
+		return func(g *manifest.GatewayMigration, _ *gateway.K8sService) (migplan.ReversibleProviders, io.Closer, error) {
 			return f(g)
 		}
 	}
@@ -407,6 +442,163 @@ func TestBuildReversibleServices_ClosesWhatItOpened(t *testing.T) {
 
 		require.ErrorContains(t, err, "dial")
 	})
+}
+
+// bindingReads records which provider set each read went to.
+type bindingReads struct{ sets []string }
+
+func (r *bindingReads) read(set string) { r.sets = append(r.sets, set) }
+
+func (r *bindingReads) take() []string {
+	out := r.sets
+	r.sets = nil
+	return out
+}
+
+type bindingGateway struct {
+	set   string
+	reads *bindingReads
+}
+
+func (b bindingGateway) Load(context.Context) (*reconcile.GatewayConfig, error) {
+	b.reads.read(b.set)
+	return nil, errors.New("gateway read")
+}
+
+type bindingTopics struct {
+	set   string
+	reads *bindingReads
+}
+
+func (b bindingTopics) ListTopics(context.Context) ([]string, error) {
+	b.reads.read(b.set)
+	return []string{"rev.a"}, nil
+}
+
+func (b bindingTopics) ClusterID(context.Context) (string, error) {
+	b.reads.read(b.set)
+	return "", nil
+}
+
+type bindingLinkCopy struct {
+	set   string
+	reads *bindingReads
+	copy  reconcile.LinkCopy
+}
+
+func (b bindingLinkCopy) LinkCopy(context.Context) (reconcile.LinkCopy, error) {
+	b.reads.read(b.set)
+	return b.copy, nil
+}
+
+// bindingProviders is a provider set named set. rev.a is settled writable on the target, and the target copy also
+// mirrors rev.b: settled for a check of rev.a alone, but a link mirror outside the selection.
+func bindingProviders(set string, reads *bindingReads) migplan.ReversibleProviders {
+	return migplan.ReversibleProviders{
+		Gateway: bindingGateway{set, reads},
+		Source:  bindingTopics{set, reads},
+		Target:  bindingTopics{set, reads},
+		SourceLink: bindingLinkCopy{set, reads, reconcile.LinkCopy{
+			Found: true,
+			Rows:  map[string]reconcile.MirrorRow{"rev.a": {Status: reconcile.RowActive}},
+		}},
+		TargetLink: bindingLinkCopy{set, reads, reconcile.LinkCopy{
+			Found: true,
+			Rows:  map[string]reconcile.MirrorRow{"rev.b": {Status: reconcile.RowActive}},
+		}},
+	}
+}
+
+func bindingBuilders(reads *bindingReads, fullGW **gateway.K8sService) reversibleProviderBuilders {
+	return reversibleProviderBuilders{
+		full: func(_ *manifest.GatewayMigration, gw *gateway.K8sService) (migplan.ReversibleProviders, io.Closer, error) {
+			if fullGW != nil {
+				*fullGW = gw
+			}
+			return bindingProviders("full", reads), &countingCloser{}, nil
+		},
+		unfence: func(*manifest.GatewayMigration) (migplan.ReversibleProviders, io.Closer, error) {
+			return bindingProviders("unfence", reads), &countingCloser{}, nil
+		},
+	}
+}
+
+func onlySet(t *testing.T, want string, got []string) {
+	t.Helper()
+	require.NotEmpty(t, got, "no read reached a provider set")
+	for _, s := range got {
+		assert.Equal(t, want, s)
+	}
+}
+
+func TestBuildReversibleServices_Wiring(t *testing.T) {
+	g := loadGateway(t, reversibleManifest(t))
+
+	t.Run("each link copy addresses its own side", func(t *testing.T) {
+		svc, err := bindingBuilders(&bindingReads{}, nil).services(g, nil)
+		require.NoError(t, err)
+
+		src := svc.deps.Link(reconcile.SideSource).Config
+		assert.Equal(t, "http://localhost:18190", src.RestEndpoint)
+		assert.Equal(t, "src-cluster", src.ClusterID)
+		assert.Equal(t, "rev-link", src.LinkName)
+		tgt := svc.deps.Link(reconcile.SideTarget).Config
+		assert.Equal(t, "http://localhost:28190", tgt.RestEndpoint)
+		assert.Equal(t, "tgt-cluster", tgt.ClusterID)
+		assert.Equal(t, "rev-link", tgt.LinkName)
+	})
+	t.Run("the re-gather reads the full providers, the unfence checks the unfence providers", func(t *testing.T) {
+		reads := &bindingReads{}
+		svc, err := bindingBuilders(reads, nil).services(g, nil)
+		require.NoError(t, err)
+		ctx := context.Background()
+		selected := []string{"rev.a"}
+
+		_, err = svc.deps.Gather(ctx)
+		require.ErrorContains(t, err, "gateway read")
+		onlySet(t, "full", reads.take())
+
+		ready, err := svc.deps.ReadyToUnfence(ctx, reconcile.SideTarget, selected)
+		require.NoError(t, err)
+		onlySet(t, "unfence", reads.take())
+		assert.True(t, ready.Refused(), "ReadyToUnfence refuses the mirror of rev.b outside the selection")
+
+		settled, err := svc.deps.BatchSettled(ctx, reconcile.SideTarget, selected)
+		require.NoError(t, err)
+		onlySet(t, "unfence", reads.take())
+		assert.False(t, settled.Refused(), "BatchSettled judges only the selected topics: %+v", settled.Preconditions)
+	})
+	t.Run("the full providers get the run's gateway service", func(t *testing.T) {
+		gw := gateway.NewK8sService("")
+		var got *gateway.K8sService
+
+		_, err := bindingBuilders(&bindingReads{}, &got).services(g, gw)
+
+		require.NoError(t, err)
+		assert.Same(t, gw, got)
+	})
+}
+
+// The reversible branch hands its services the gateway service the run shares with the plan read.
+func TestRunReversibleBranch_SharesTheRunsGatewayService(t *testing.T) {
+	g := loadReversible(t)
+	var built, got *gateway.K8sService
+	deps := stubDeps(generationGateway(), nil)
+	deps.k8s = func(*manifest.GatewayMigration) (*gateway.K8sService, error) {
+		built = gateway.NewK8sService("")
+		return built, nil
+	}
+	deps.reversible = func(_ *manifest.GatewayMigration, gw *gateway.K8sService) (reversibleServices, error) {
+		got = gw
+		return reversibleServices{}, errors.New("stop")
+	}
+	_, shared := shareGatewayService(g, deps)
+
+	_, err := runReversibleBranchFor(t, context.Background(), g, shared)
+
+	require.Error(t, err)
+	require.NotNil(t, built)
+	assert.Same(t, built, got)
 }
 
 func TestBuildReversibleServices_RefusesAnotherMigrationType(t *testing.T) {

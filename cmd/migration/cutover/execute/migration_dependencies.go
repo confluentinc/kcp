@@ -331,14 +331,17 @@ func buildConvertServices(g *manifest.GatewayMigration, gw *gateway.K8sService) 
 }
 
 // reversibleProviderBuilders opens the reads a reversible static migration's
-// services are built over. Tests replace them to see what is closed.
+// services are built over. Tests replace them to see what is closed and which
+// set each service reads. full gets the run's shared gateway service.
 type reversibleProviderBuilders struct {
-	full    func(*manifest.GatewayMigration, ...migplan.Option) (migplan.ReversibleProviders, io.Closer, error)
+	full    func(*manifest.GatewayMigration, *gateway.K8sService) (migplan.ReversibleProviders, io.Closer, error)
 	unfence func(*manifest.GatewayMigration) (migplan.ReversibleProviders, io.Closer, error)
 }
 
 var liveReversibleProviders = reversibleProviderBuilders{
-	full:    migplan.BuildReversibleProviders,
+	full: func(g *manifest.GatewayMigration, gw *gateway.K8sService) (migplan.ReversibleProviders, io.Closer, error) {
+		return migplan.BuildReversibleProviders(g, migplan.WithGatewayService(gw))
+	},
 	unfence: migplan.BuildUnfenceProviders,
 }
 
@@ -363,7 +366,7 @@ func (b reversibleProviderBuilders) services(g *manifest.GatewayMigration, gw *g
 	if err != nil {
 		return reversibleServices{}, err
 	}
-	full, fullCloser, err := b.full(g, migplan.WithGatewayService(gw))
+	full, fullCloser, err := b.full(g, gw)
 	if err != nil {
 		return reversibleServices{}, err
 	}
