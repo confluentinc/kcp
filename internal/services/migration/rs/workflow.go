@@ -65,7 +65,10 @@ type Dependencies struct {
 	// Gather re-reads the whole plan behind the fence (verify_fence).
 	Gather PlanGatherer
 	// ReadyToUnfence runs before every unfence, the switch's included.
-	ReadyToUnfence         UnfenceChecker
+	ReadyToUnfence UnfenceChecker
+	// BatchSettled decides whether one batch of a batched reversal has settled. It must not refuse over mirrors
+	// outside the batch, as ReadyToUnfence does: the later batches are still mirrors on the link.
+	BatchSettled           UnfenceChecker
 	SourceLink, TargetLink LinkCopy
 	// Out receives a verify_fence refusal, rendered as --dry-run renders a report; os.Stdout when nil.
 	Out io.Writer
@@ -89,6 +92,9 @@ func (d Dependencies) missing() []string {
 	}
 	if d.ReadyToUnfence == nil {
 		missing = append(missing, "ReadyToUnfence")
+	}
+	if d.BatchSettled == nil {
+		missing = append(missing, "BatchSettled")
 	}
 	for _, l := range []struct {
 		name string

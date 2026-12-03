@@ -215,6 +215,7 @@ func mirrorsWithLag(lag int, topics ...string) []clusterlink.MirrorTopic {
 //
 //	gather                    Gather
 //	unfence:<side>:<topics>   ReadyToUnfence onto side
+//	settled:<side>:<topics>   BatchSettled onto side
 //	list:<side>               ListMirrorTopics on side's copy
 //	validate:<side>:<topics>  ReverseAndStartMirrorTopics with ValidateOnly on side's copy
 //	reverse:<side>:<topics>   ReverseAndStartMirrorTopics on side's copy
@@ -227,6 +228,8 @@ type world struct {
 	gathers        int
 	unfence        func(ctx context.Context, onto reconcile.Side, topics []string) (reconcile.Report, error)
 	unfenceCalls   []unfenceCall
+	batchSettled   func(ctx context.Context, onto reconcile.Side, topics []string) (reconcile.Report, error)
+	settledCalls   []unfenceCall
 
 	mu    sync.Mutex
 	calls []string
@@ -296,6 +299,14 @@ func (w *world) deps() Dependencies {
 			w.unfenceCalls = append(w.unfenceCalls, unfenceCall{onto: onto, topics: append([]string(nil), topics...)})
 			if w.unfence != nil {
 				return w.unfence(ctx, onto, topics)
+			}
+			return reconcile.Report{}, nil
+		},
+		BatchSettled: func(ctx context.Context, onto reconcile.Side, topics []string) (reconcile.Report, error) {
+			w.record("settled:" + string(onto) + ":" + strings.Join(topics, ","))
+			w.settledCalls = append(w.settledCalls, unfenceCall{onto: onto, topics: append([]string(nil), topics...)})
+			if w.batchSettled != nil {
+				return w.batchSettled(ctx, onto, topics)
 			}
 			return reconcile.Report{}, nil
 		},

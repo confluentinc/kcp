@@ -74,8 +74,11 @@ func (a *RSActions) Reverse(ctx context.Context, config *migrun.MigrationConfig,
 		polls++
 
 		if len(inFlight) > 0 {
-			report, err := a.deps.ReadyToUnfence(ctx, writable, inFlight)
+			report, err := a.deps.BatchSettled(ctx, writable, inFlight)
 			if err != nil {
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return ctxErr
+				}
 				return fmt.Errorf("checking the reversed batch: %w", err)
 			}
 			if report.Refused() {
@@ -110,6 +113,9 @@ func (a *RSActions) Reverse(ctx context.Context, config *migrun.MigrationConfig,
 		slog.Debug("sending reverse-and-start", "cluster", label, "topics", batch)
 		resp, err := link.Client.ReverseAndStartMirrorTopics(ctx, link.Config, batch, clusterlink.ReverseCheckBeforeResend(checkUnchanged))
 		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
 			return fmt.Errorf("reverse-and-start on %s: %w", label, err)
 		}
 
@@ -117,6 +123,9 @@ func (a *RSActions) Reverse(ctx context.Context, config *migrun.MigrationConfig,
 		if len(refused) > 0 {
 			reversing, err := a.alreadyReversing(ctx, link, refused)
 			if err != nil {
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return ctxErr
+				}
 				return fmt.Errorf("reading the mirror status on %s after reverse-and-start refused %s: %w",
 					label, strings.Join(sortedKeys(refused), ", "), err)
 			}
@@ -255,7 +264,7 @@ func (a *RSActions) AwaitSettled(ctx context.Context, config *migrun.MigrationCo
 			}
 			return fmt.Errorf("checking that the reversal settled: %w", err)
 		}
-		notYet := unsettled(report, topics)
+		notYet := reconcile.UnsettledTopics(report)
 		a.reporter.Detail("%d of %d topics settled writable on %s", len(topics)-len(notYet), len(topics), label)
 		if !report.Refused() {
 			return nil
@@ -269,22 +278,4 @@ func (a *RSActions) AwaitSettled(ctx context.Context, config *migrun.MigrationCo
 			return err
 		}
 	}
-}
-
-// unsettled is the topics the unfence check's per-topic precondition names as not settled. Its detail joins one
-// problem per topic with "; ", each starting with the topic name; Kafka topic names hold neither spaces nor ';'.
-func unsettled(report reconcile.Report, topics []string) []string {
-	var out []string
-	for _, pc := range report.Preconditions {
-		if pc.OK || pc.Name != reconcile.RsUnfenceCheckName {
-			continue
-		}
-		for _, t := range topics {
-			prefix := t + " is not settled writable on "
-			if strings.HasPrefix(pc.Detail, prefix) || strings.Contains(pc.Detail, "; "+prefix) {
-				out = append(out, t)
-			}
-		}
-	}
-	return out
 }

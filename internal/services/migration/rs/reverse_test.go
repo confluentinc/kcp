@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/confluentinc/kcp/internal/services/clusterlink"
 	"github.com/confluentinc/kcp/internal/services/gateway"
@@ -193,6 +196,7 @@ func TestReverse_TransportErrorIsPastTheLine(t *testing.T) {
 func TestReverse_RefusedTopicRetriedThenFailsPastLine(t *testing.T) {
 	w := newWorld()
 	a, config := reversingActions(t, w, planFixture(), w.recordingGateway(7))
+	a.deps.TargetLink.Config.Topics = []string{"a"}
 	r, out := capturingReporter(t)
 	a.reporter = r
 	w.target.reverse = refusing(t, "b", "mirror topic is not in a reversible state", func(int) bool { return true })
@@ -360,6 +364,7 @@ func TestReverse_UnbatchedSendsAllInOneRequest(t *testing.T) {
 	require.NoError(t, a.Reverse(context.Background(), config, testPolicy()))
 
 	assert.Equal(t, [][]string{{"a", "b", "c", "d"}}, reverseTopics(w.target))
+	assert.Empty(t, w.settledCalls)
 	assert.Empty(t, w.unfenceCalls)
 	assert.Equal(t, "   [OK] reverse-and-start accepted for 4 topics on the target cluster (lkc-tgt)\n", out.String())
 }
@@ -368,7 +373,7 @@ func TestReverse_BatchesSettleBeforeTheNext(t *testing.T) {
 	w := newWorld()
 	a, config := reversingActions(t, w, fourTopics(), w.recordingGateway(7))
 	checks := 0
-	w.unfence = func(_ context.Context, _ reconcile.Side, topics []string) (reconcile.Report, error) {
+	w.batchSettled = func(_ context.Context, _ reconcile.Side, topics []string) (reconcile.Report, error) {
 		checks++
 		if checks == 1 {
 			return notSettled(topics...), nil
@@ -384,11 +389,11 @@ func TestReverse_BatchesSettleBeforeTheNext(t *testing.T) {
 
 	assert.Equal(t, []string{
 		"reverse:target:a,b",
-		"unfence:target:a,b",
-		"unfence:target:a,b",
+		"settled:target:a,b",
+		"settled:target:a,b",
 		"reverse:target:c,d",
-		"unfence:target:c,d",
-	}, filtered(w.callLog(), "reverse:", "unfence:"))
+		"settled:target:c,d",
+	}, filtered(w.callLog(), "reverse:", "settled:", "unfence:"))
 	assert.Contains(t, out.String(), "   ↳ Waiting for the current batch of 2 topic(s) to settle...\n")
 }
 
@@ -406,10 +411,10 @@ func TestReverse_BatchedSeedsInFlightFromEarlierRun(t *testing.T) {
 	require.NoError(t, a.Reverse(context.Background(), config, p))
 
 	assert.Equal(t, []string{
-		"unfence:target:a",
+		"settled:target:a",
 		"reverse:target:b,c",
-		"unfence:target:b,c",
-	}, filtered(w.callLog(), "reverse:", "unfence:"))
+		"settled:target:b,c",
+	}, filtered(w.callLog(), "reverse:", "settled:", "unfence:"))
 	assert.Equal(t, [][]string{{"b", "c"}}, reverseTopics(w.target))
 }
 
@@ -424,14 +429,14 @@ func TestReverse_UnbatchedDoesNotWaitForAnEarlierRunsReversal(t *testing.T) {
 
 	require.NoError(t, a.Reverse(context.Background(), config, testPolicy()))
 
-	assert.Equal(t, []string{"reverse:target:b,c"}, filtered(w.callLog(), "reverse:", "unfence:"))
+	assert.Equal(t, []string{"reverse:target:b,c"}, filtered(w.callLog(), "reverse:", "settled:", "unfence:"))
 }
 
 func TestReverse_BatchSettleReadErrorFailsAtOnce(t *testing.T) {
 	w := newWorld()
 	a, config := reversingActions(t, w, fourTopics(), w.recordingGateway(7))
 	readErr := errors.New("listing mirror topics: 500")
-	w.unfence = func(context.Context, reconcile.Side, []string) (reconcile.Report, error) {
+	w.batchSettled = func(context.Context, reconcile.Side, []string) (reconcile.Report, error) {
 		return reconcile.Report{}, readErr
 	}
 	p := testPolicy()
@@ -442,7 +447,8 @@ func TestReverse_BatchSettleReadErrorFailsAtOnce(t *testing.T) {
 	require.ErrorIs(t, err, readErr)
 	assert.Equal(t, "checking the reversed batch: listing mirror topics: 500", err.Error())
 	assert.Equal(t, [][]string{{"a", "b"}}, reverseTopics(w.target))
-	assert.Len(t, w.unfenceCalls, 1)
+	assert.Len(t, w.settledCalls, 1)
+	assert.Empty(t, w.unfenceCalls)
 	assert.True(t, a.ReverseSubmitted())
 }
 
@@ -459,6 +465,7 @@ func TestReverse_KillPointAfterAccepted(t *testing.T) {
 	assert.NotErrorIs(t, err, context.Canceled)
 	assert.Contains(t, err.Error(), killpoint.AfterReverseAccepted)
 	assert.Equal(t, [][]string{{"a", "b"}}, reverseTopics(w.target), "the second batch is not sent")
+	assert.Empty(t, w.settledCalls)
 	assert.Empty(t, w.unfenceCalls)
 	assert.True(t, a.ReverseSubmitted())
 }
@@ -478,6 +485,150 @@ func TestReverse_KillPointWaitsForAnAcceptedRequest(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), killpoint.AfterReverseAccepted)
 	assert.Equal(t, [][]string{{"a"}, {"a"}}, reverseTopics(w.target), "a request that accepted nothing does not fire it")
+}
+
+// reversingWorld backs a world's ReadyToUnfence and BatchSettled with the real reconcile checks over one
+// link whose target copy mirrors every topic, never reversed. A reverse-and-start on the target's copy starts
+// its topics reversing (target PENDING_SYNCHRONIZE, source PENDING_MIRROR); each check after that settles them
+// (target STOPPED, source ACTIVE), so a batch is refused once and then passes.
+type reversingWorld struct {
+	mu       sync.Mutex
+	in       reconcile.ReversibleInput
+	topics   []string
+	source   map[string]reconcile.MirrorRow
+	target   map[string]reconcile.MirrorRow
+	reversed map[string]bool
+}
+
+func newReversingWorld(w *world, topics ...string) *reversingWorld {
+	rw := &reversingWorld{in: testInput(), topics: topics,
+		source: map[string]reconcile.MirrorRow{}, target: map[string]reconcile.MirrorRow{}, reversed: map[string]bool{}}
+	rw.in.Topics = topics
+	for _, topic := range topics {
+		rw.target[topic] = reconcile.MirrorRow{Status: reconcile.RowActive, Raw: clusterlink.MirrorStatusActive}
+	}
+	w.target.reverse = func(_ context.Context, batch []string, _ clusterlink.ReverseOptions) (*clusterlink.ReverseMirrorTopicsResponse, error) {
+		rw.mu.Lock()
+		defer rw.mu.Unlock()
+		for _, topic := range batch {
+			rw.target[topic] = reconcile.MirrorRow{Status: reconcile.RowPendingSynchronize, Raw: clusterlink.MirrorStatusPendingSynchronize}
+			rw.source[topic] = reconcile.MirrorRow{Status: reconcile.RowPendingMirror, Raw: "PENDING_MIRROR"}
+			rw.reversed[topic] = true
+		}
+		return acceptAll(batch), nil
+	}
+	w.unfence = rw.check(reconcile.CheckReadyToUnfence)
+	w.batchSettled = rw.check(reconcile.CheckSettled)
+	return rw
+}
+
+func (rw *reversingWorld) check(decide func(reconcile.ReversibleInput, reconcile.Side, reconcile.ReversibleFacts, []string) reconcile.Report) func(context.Context, reconcile.Side, []string) (reconcile.Report, error) {
+	return func(_ context.Context, onto reconcile.Side, topics []string) (reconcile.Report, error) {
+		rw.mu.Lock()
+		defer rw.mu.Unlock()
+		f := reconcile.ReversibleFacts{
+			SourceTopics: rw.topics,
+			TargetTopics: rw.topics,
+			SourceLink:   reconcile.LinkCopy{Found: true, Rows: maps.Clone(rw.source)},
+			TargetLink:   reconcile.LinkCopy{Found: true, Rows: maps.Clone(rw.target)},
+		}
+		rep := decide(rw.in, onto, f, topics)
+		for topic := range rw.reversed {
+			rw.target[topic] = reconcile.MirrorRow{Status: reconcile.RowStopped, Raw: clusterlink.MirrorStatusStopped}
+			rw.source[topic] = reconcile.MirrorRow{Status: reconcile.RowActive, Raw: clusterlink.MirrorStatusActive}
+		}
+		return rep, nil
+	}
+}
+
+func TestReverse_BatchesSettleAgainstTheRealChecks(t *testing.T) {
+	w := newWorld()
+	newReversingWorld(w, "a", "b", "c", "d")
+	a, config := reversingActions(t, w, fourTopics(), w.recordingGateway(7))
+	r, out := capturingReporter(t)
+	a.reporter = r
+	p := testPolicy()
+	p.ReverseBatchSize = 2
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	require.NoError(t, a.Reverse(ctx, config, p), "a batch must settle while later batches are still mirrors")
+	require.NoError(t, a.AwaitSettled(ctx, config, p))
+
+	assert.Equal(t, []string{
+		"reverse:target:a,b",
+		"settled:target:a,b",
+		"settled:target:a,b",
+		"reverse:target:c,d",
+		"settled:target:c,d",
+		"settled:target:c,d",
+		"unfence:target:a,b,c,d",
+	}, filtered(w.callLog(), "reverse:", "settled:", "unfence:"))
+	assert.Contains(t, out.String(), "   ↳ Waiting for the current batch of 2 topic(s) to settle...\n")
+	assert.Contains(t, out.String(), "   ↳ 4 of 4 topics settled writable on the target cluster (lkc-tgt)\n")
+}
+
+func TestAwaitSettled_CountsFromTheRealCheck(t *testing.T) {
+	w := newWorld()
+	rw := newReversingWorld(w, "a", "b", "c")
+	a, config := reversingActions(t, w, planFixture(), w.recordingGateway(7))
+	config.MigrateTopics = []string{"a", "b", "c"}
+	rw.target["a"] = reconcile.MirrorRow{Status: reconcile.RowStopped, Raw: clusterlink.MirrorStatusStopped}
+	rw.source["a"] = reconcile.MirrorRow{Status: reconcile.RowActive, Raw: clusterlink.MirrorStatusActive}
+	rw.target["b"] = reconcile.MirrorRow{Status: reconcile.RowPendingSynchronize, Raw: clusterlink.MirrorStatusPendingSynchronize}
+	rw.source["b"] = reconcile.MirrorRow{Status: reconcile.RowPendingMirror, Raw: "PENDING_MIRROR"}
+	rw.reversed["b"] = true
+	rw.target["c"] = reconcile.MirrorRow{Status: reconcile.RowPendingStopped, Raw: clusterlink.MirrorStatusPendingStopped}
+	rw.reversed["c"] = true
+	r, out := capturingReporter(t)
+	a.reporter = r
+
+	require.NoError(t, a.AwaitSettled(context.Background(), config, testPolicy()))
+
+	assert.Equal(t, "   ↳ 1 of 3 topics settled writable on the target cluster (lkc-tgt)\n"+
+		"   ↳ 3 of 3 topics settled writable on the target cluster (lkc-tgt)\n", out.String())
+}
+
+func TestReverse_CancelledReadReturnsCtxErr(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		rig  func(w *world, cancel context.CancelFunc)
+	}{
+		{"during the batch settle read", func(w *world, cancel context.CancelFunc) {
+			w.batchSettled = func(ctx context.Context, _ reconcile.Side, _ []string) (reconcile.Report, error) {
+				cancel()
+				return reconcile.Report{}, fmt.Errorf("listing mirror topics: %w", ctx.Err())
+			}
+		}},
+		{"during the reverse-and-start request", func(w *world, cancel context.CancelFunc) {
+			w.target.reverse = func(context.Context, []string, clusterlink.ReverseOptions) (*clusterlink.ReverseMirrorTopicsResponse, error) {
+				cancel()
+				return nil, errors.New("Post \"http://target\": context canceled")
+			}
+		}},
+		{"during the re-read after a refusal", func(w *world, cancel context.CancelFunc) {
+			w.target.reverse = refusing(t, "b", "busy", func(int) bool { return true })
+			w.target.list = func(context.Context, clusterlink.Config) ([]clusterlink.MirrorTopic, error) {
+				cancel()
+				return nil, errors.New("Get \"http://target\": context canceled")
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld()
+			a, config := reversingActions(t, w, fourTopics(), w.recordingGateway(7))
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			tc.rig(w, cancel)
+			p := testPolicy()
+			p.ReverseBatchSize = 2
+
+			err := a.Reverse(ctx, config, p)
+
+			assert.Equal(t, context.Canceled, err)
+			assert.True(t, a.ReverseSubmitted())
+		})
+	}
 }
 
 func TestAwaitSettled_PollsUntilReady(t *testing.T) {

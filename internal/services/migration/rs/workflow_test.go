@@ -99,7 +99,7 @@ func TestValidate_MissingDependencies(t *testing.T) {
 	err := a.validate()
 
 	require.EqualError(t, err, "the reversible static migration is missing dependencies: "+
-		"Input.Route, Gather, ReadyToUnfence, SourceLink.Client, SourceLink.Config, TargetLink.Client, TargetLink.Config, GatewayService")
+		"Input.Route, Gather, ReadyToUnfence, BatchSettled, SourceLink.Client, SourceLink.Config, TargetLink.Client, TargetLink.Config, GatewayService")
 
 	require.NoError(t, newActions(newWorld(), &gatewaytest.Fake{}).validate())
 }
@@ -179,6 +179,8 @@ func TestFakes_RecordCallsInOrder(t *testing.T) {
 	require.NoError(t, err)
 	_, err = w.source.ReverseAndStartMirrorTopics(ctx, a.deps.SourceLink.Config, []string{"a"})
 	require.NoError(t, err)
+	_, err = a.deps.BatchSettled(ctx, reconcile.SideTarget, []string{"a"})
+	require.NoError(t, err)
 	_, err = a.deps.ReadyToUnfence(ctx, reconcile.SideTarget, []string{"a", "b"})
 	require.NoError(t, err)
 	require.NoError(t, a.gw.Apply(ctx, target, gateway.Transition{Step: "switchover", Label: "switch", Change: switchChange(config)}).Err)
@@ -190,6 +192,7 @@ func TestFakes_RecordCallsInOrder(t *testing.T) {
 		"verify-unchanged",
 		"validate:target:a,b",
 		"reverse:source:a",
+		"settled:target:a",
 		"unfence:target:a,b",
 		"patch:route",
 	}, w.callLog())
