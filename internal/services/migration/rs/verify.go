@@ -71,14 +71,9 @@ func (a *RSActions) VerifyFence(ctx context.Context, config *migrun.MigrationCon
 				return fmt.Errorf("validating reverse-and-start on %s: %w", a.deps.Input.ClusterLabel(side), err)
 			}
 			if resp == nil {
-				return nil
+				return fmt.Errorf("validating reverse-and-start on %s: no response", a.deps.Input.ClusterLabel(side))
 			}
-			if failed := resp.Failed(); len(failed) > 0 {
-				refusals := make([]string, 0, len(failed))
-				for topic, msg := range failed {
-					refusals = append(refusals, topic+": "+msg)
-				}
-				sort.Strings(refusals)
+			if refusals := validateRefusals(a.reversal.Reverse, resp); len(refusals) > 0 {
 				return a.refuse(config, withFailed(plan.Report, reverseAcceptCheckName, strings.Join(refusals, "; ")), plan.Reversal)
 			}
 			return nil
@@ -89,6 +84,26 @@ func (a *RSActions) VerifyFence(ctx context.Context, config *migrun.MigrationCon
 
 	a.reporter.Success("Fence verified: the plan still holds")
 	return nil
+}
+
+// validateRefusals is every requested topic the validate-only answer does not accept, sorted. The cluster answers
+// each requested topic with an entry, so a topic with no entry is not accepted: silence is not consent.
+func validateRefusals(requested []string, resp *clusterlink.ReverseMirrorTopicsResponse) []string {
+	answered := make(map[string]bool, len(resp.Data))
+	for _, d := range resp.Data {
+		answered[d.MirrorTopicName] = true
+	}
+	var refusals []string
+	for topic, msg := range resp.Failed() {
+		refusals = append(refusals, topic+": "+msg)
+	}
+	for _, topic := range requested {
+		if !answered[topic] {
+			refusals = append(refusals, topic+": no answer from the cluster")
+		}
+	}
+	sort.Strings(refusals)
+	return refusals
 }
 
 // sameRun returns how fresh differs from orig as a run, or nothing when it is the same run. A topic may move from

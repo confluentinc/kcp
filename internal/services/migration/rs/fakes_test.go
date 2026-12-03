@@ -3,6 +3,7 @@ package rs
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"strings"
 	"sync"
@@ -113,7 +114,7 @@ type reverseCall struct {
 
 // fakeLink is one copy of the link. The i-th ListMirrorTopics returns lists[i] (the last once they run out).
 // list, when set, answers ListMirrorTopics instead. reverse, when set, answers ReverseAndStartMirrorTopics;
-// otherwise every topic is accepted. Every call is also recorded in the world's call log.
+// otherwise every topic is accepted with one clean entry each. Every call is also recorded in the world's call log.
 type fakeLink struct {
 	mu           sync.Mutex
 	side         reconcile.Side
@@ -169,7 +170,24 @@ func (f *fakeLink) ReverseAndStartMirrorTopics(ctx context.Context, cfg clusterl
 	if reverse != nil {
 		return reverse(ctx, topics, o)
 	}
-	return &clusterlink.ReverseMirrorTopicsResponse{}, nil
+	return acceptAll(topics), nil
+}
+
+// acceptAll is the answer accepting every topic: one entry per topic with no error, as the cluster sends.
+func acceptAll(topics []string) *clusterlink.ReverseMirrorTopicsResponse {
+	entries := make([]map[string]any, 0, len(topics))
+	for _, t := range topics {
+		entries = append(entries, map[string]any{"mirror_topic_name": t, "error_code": nil, "error_message": nil})
+	}
+	body, err := json.Marshal(map[string]any{"data": entries})
+	if err != nil {
+		panic(err)
+	}
+	var resp clusterlink.ReverseMirrorTopicsResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		panic(err)
+	}
+	return &resp
 }
 
 func (f *fakeLink) listCount() int {

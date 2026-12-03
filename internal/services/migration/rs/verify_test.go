@@ -161,6 +161,14 @@ func TestVerifyFence_Table(t *testing.T) {
 			wantCalls: []string{"gather"},
 		},
 		{
+			name:       "fresh plan not refused but without its reversal",
+			setup:      func(_ *testing.T, w *world, _ *RSActions) { w.plan.Reversal = nil },
+			wantRefuse: true,
+			wantErr:    []string{"kcp's fence is still on the route: the route no longer carries kcp's fence"},
+			wantOut:    []string{"[FAIL] kcp's fence is still on the route — the route no longer carries kcp's fence"},
+			wantCalls:  []string{"gather"},
+		},
+		{
 			name:       "fence gone",
 			setup:      func(_ *testing.T, w *world, _ *RSActions) { w.plan.Reversal.Sides.Fenced = false },
 			wantRefuse: true,
@@ -192,6 +200,39 @@ func TestVerifyFence_Table(t *testing.T) {
 			wantRefuse: true,
 			wantErr:    []string{"reverse-and-start would be accepted: b: topic b has active producers"},
 			wantOut:    []string{"[FAIL] reverse-and-start would be accepted — b: topic b has active producers"},
+			wantCalls:  []string{"gather", "validate:target:a,b"},
+		},
+		{
+			name: "nil validate response",
+			setup: func(_ *testing.T, w *world, _ *RSActions) {
+				w.target.reverse = func(context.Context, []string, clusterlink.ReverseOptions) (*clusterlink.ReverseMirrorTopicsResponse, error) {
+					return nil, nil
+				}
+			},
+			wantErr:   []string{"validating reverse-and-start on the target cluster (lkc-tgt): no response"},
+			wantCalls: []string{"gather", "validate:target:a,b"},
+		},
+		{
+			name: "validate response omits a topic",
+			setup: func(t *testing.T, w *world, _ *RSActions) {
+				w.target.reverse = func(context.Context, []string, clusterlink.ReverseOptions) (*clusterlink.ReverseMirrorTopicsResponse, error) {
+					return reverseResponse(t, `{"data":[{"mirror_topic_name":"b","error_code":null,"error_message":null}]}`), nil
+				}
+			},
+			wantRefuse: true,
+			wantErr:    []string{"reverse-and-start would be accepted: a: no answer from the cluster"},
+			wantOut:    []string{"[FAIL] reverse-and-start would be accepted — a: no answer from the cluster"},
+			wantCalls:  []string{"gather", "validate:target:a,b"},
+		},
+		{
+			name: "validate response omits one topic and refuses another",
+			setup: func(t *testing.T, w *world, _ *RSActions) {
+				w.target.reverse = func(context.Context, []string, clusterlink.ReverseOptions) (*clusterlink.ReverseMirrorTopicsResponse, error) {
+					return reverseResponse(t, `{"data":[{"mirror_topic_name":"a","error_code":40002,"error_message":"topic a has active producers"}]}`), nil
+				}
+			},
+			wantRefuse: true,
+			wantErr:    []string{"reverse-and-start would be accepted: a: topic a has active producers; b: no answer from the cluster"},
 			wantCalls:  []string{"gather", "validate:target:a,b"},
 		},
 		{
