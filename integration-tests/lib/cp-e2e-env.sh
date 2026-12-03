@@ -97,13 +97,17 @@ e2e_preflight() {
 }
 
 # e2e_start_minikube — start (or reuse) the PROFILE minikube cluster and point
-# docker at its daemon. Sets KUBECONFIG_PATH.
+# docker at its daemon. Sets KUBECONFIG_PATH. E2E_CONTAINER_RUNTIME, when set,
+# is passed as --container-runtime: newer minikube releases default the docker
+# driver to containerd, where `minikube docker-env` (and so e2e_pull_images)
+# cannot work. Unset, minikube's default is kept.
 e2e_start_minikube() {
   if minikube status --profile "${PROFILE}" &>/dev/null; then
     echo "Reusing existing minikube profile '${PROFILE}'..."
   else
     echo "Starting minikube..."
     minikube start --profile "${PROFILE}" --driver=docker \
+      ${E2E_CONTAINER_RUNTIME:+--container-runtime="${E2E_CONTAINER_RUNTIME}"} \
       --cpus="${MINIKUBE_CPUS}" --memory="${MINIKUBE_MEMORY}" \
       --disk-size=25g --kubernetes-version=v1.30.0
   fi
@@ -167,9 +171,12 @@ e2e_create_credentials() {
 }
 
 # e2e_deploy_kafka — KRaft controllers, then the source (PLAINTEXT) and
-# destination (SASL_SSL) brokers, each pair in parallel.
+# destination (SASL_SSL) brokers, each pair in parallel. A suite whose source
+# broker needs more than the shared manifest gives (reversible-static) sets
+# E2E_SOURCE_KAFKA_MANIFEST to its own; unset, the shared one is used.
 e2e_deploy_kafka() {
   local p1 p2
+  local source_kafka_manifest="${E2E_SOURCE_KAFKA_MANIFEST:-${E2E_MANIFESTS_DIR}/source-kafka.yaml}"
   echo "Deploying KRaft controllers..."
   kubectl --context "${PROFILE}" apply -f "${E2E_MANIFESTS_DIR}/source-kraftcontroller.yaml"
   kubectl --context "${PROFILE}" apply -f "${E2E_MANIFESTS_DIR}/destination-kraftcontroller.yaml"
@@ -178,7 +185,7 @@ e2e_deploy_kafka() {
   { wait "$p1" && wait "$p2"; } || { echo "FATAL: KRaft controllers failed to start"; exit 1; }
 
   echo "Deploying Kafka brokers..."
-  kubectl --context "${PROFILE}" apply -f "${E2E_MANIFESTS_DIR}/source-kafka.yaml"
+  kubectl --context "${PROFILE}" apply -f "${source_kafka_manifest}"
   kubectl --context "${PROFILE}" apply -f "${E2E_MANIFESTS_DIR}/destination-kafka.yaml"
   wait_for_pods "app=source-kafka" & p1=$!
   wait_for_pods "app=destination-kafka" & p2=$!

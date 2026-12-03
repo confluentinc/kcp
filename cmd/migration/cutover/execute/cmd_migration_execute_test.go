@@ -184,7 +184,7 @@ func TestExecute_VisibleFlagSurface(t *testing.T) {
 	})
 	assert.ElementsMatch(t, []string{
 		"migration-yaml",
-		"lag-threshold", "promote-batch-size", "rollout-timeout",
+		"lag-threshold", "promote-batch-size", "reverse-batch-size", "rollout-timeout",
 		"detect-unrouted-producers-duration", "consumer-offset-sync-drain-duration",
 		"hot-reload-timeout", "gateway-config-port", "dry-run",
 		"detect-unrouted-commits-duration", "offset-sync-concurrency",
@@ -470,7 +470,7 @@ func TestExecute_DestinationKafkaUsesItsClusterCredentials(t *testing.T) {
 // TestExecute_DestSASLPlainDefaultsToTLS is the backward-compat fix (A.3):
 // the old destination client always dialled SASL_SSL over the public trust
 // store. AdminOptionForAuthMethod maps sasl_plain with no ca_cert/tls to
-// cleartext SASL_PLAINTEXT, so destinationConn must default UseTLS=true when
+// cleartext SASL_PLAINTEXT, so the destination leg must default UseTLS=true when
 // neither is set — the single most important regression to prove, since every
 // existing manifest never sets tls: nor ca_cert: on the destination.
 func TestExecute_DestSASLPlainDefaultsToTLS(t *testing.T) {
@@ -852,6 +852,12 @@ func gatewayOf(t *testing.T, mt manifest.MigrationType) *manifest.GatewayMigrati
 		g.Spec.DynamicMigration = &manifest.DynamicMigration{Route: route, TopicGroup: tg}
 	case manifest.MigrationTypeDynamicToStatic:
 		g.Spec.DynamicToStaticConversion = &manifest.DynamicToStaticConversion{Route: route}
+	case manifest.MigrationTypeReversibleStatic:
+		g.Spec.ReversibleStaticMigration = &manifest.ReversibleStaticMigration{
+			Route:      manifest.ReversibleRouteRef{Name: "migration-route", StreamingDomains: []manifest.ReversibleStreamingDomain{{Name: "cp", ClusterID: "src-cluster"}, {Name: "cc", ClusterID: "tgt-cluster"}}},
+			WritableOn: "cc",
+			TopicGroup: tg,
+		}
 	}
 	return g
 }
@@ -869,6 +875,8 @@ func TestApplyPolicyOverrides_RejectsInapplicableFlag(t *testing.T) {
 		{"consumer-offset-sync-drain-duration", "5s", manifest.MigrationTypeDynamic},
 		{"detect-unrouted-commits-duration", "30s", manifest.MigrationTypeStatic},
 		{"offset-sync-concurrency", "4", manifest.MigrationTypeDynamic},
+		{"reverse-batch-size", "2", manifest.MigrationTypeDynamic},
+		{"reverse-batch-size", "2", manifest.MigrationTypeDynamicToStatic},
 	}
 	for _, c := range cases {
 		t.Run(c.flag+"/"+string(c.mt), func(t *testing.T) {
@@ -967,7 +975,7 @@ func TestExecute_BuildsOneGatewayServicePerRun(t *testing.T) {
 	svc, shared := shareGatewayService(g, deps)
 	got, err := shared.gateway(g)
 	require.NoError(t, err)
-	_, err = shared.convert(g, shared.convertOver)
+	_, err = shared.convert(g, shared.sharedK8s)
 	require.NoError(t, err)
 
 	assert.Equal(t, 1, builds, "the service is built once per run")
@@ -1004,5 +1012,161 @@ func TestShareGatewayService_ABuildFailureSharesNothing(t *testing.T) {
 	svc, shared := shareGatewayService(g, deps)
 
 	assert.Nil(t, svc)
-	assert.Nil(t, shared.convertOver)
+	assert.Nil(t, shared.sharedK8s)
+}
+
+// reversibleManifest is a valid reversibleStaticMigration manifest.
+func reversibleManifest(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	cred := func(name, body string) string { return testsupport.WriteCredFile(t, dir, name, "", body) }
+	doc := `apiVersion: kcp.confluent.io/v1alpha1
+kind: GatewayMigration
+metadata:
+  name: cp-to-cc
+spec:
+  source:
+    type: confluent-platform
+    clusterId: src-cluster
+    restEndpoint: http://localhost:18190
+    bootstrapServers:
+      - localhost:19192
+    credentials: ` + cred("source.yaml", "unauthenticated_plaintext:\n  use: true\n") + `
+  target:
+    type: confluent-platform
+    clusterId: tgt-cluster
+    kafka:
+      bootstrapServers:
+        - localhost:29192
+      restEndpoint: http://localhost:28190
+      clusterCredentials: ` + cred("dest.yaml", "unauthenticated_plaintext:\n  use: true\n") + `
+  clusterLink:
+    name: rev-link
+    linkCredentials: ` + cred("link.yaml", defaultLinkCred) + `
+    sourceLinkCredentials: ` + cred("source-link.yaml", defaultLinkCred) + `
+  gateway:
+    namespace: confluent
+    cr-name: gateway-initial
+  reversibleStaticMigration:
+    route:
+      name: migration-route
+      streamingDomains:
+        - name: cp
+          clusterId: src-cluster
+        - name: cc
+          clusterId: tgt-cluster
+    writableOn: cc
+    topicGroup:
+      - topics: [rev.a]
+`
+	p := filepath.Join(dir, "reversible.yaml")
+	require.NoError(t, os.WriteFile(p, []byte(doc), 0o600))
+	return p
+}
+
+// fatalDeps fails the test if any dependency is built: nothing may be dialled.
+func fatalDeps(t *testing.T) executorDependencies {
+	return executorDependencies{
+		offsets: func(*manifest.GatewayMigration) (offset.Provider, offset.Provider, func() error, error) {
+			t.Fatal("offset providers built")
+			return nil, nil, nil, nil
+		},
+		gateway: func(*manifest.GatewayMigration) (gateway.TransitionClient, error) {
+			t.Fatal("gateway service built")
+			return nil, nil
+		},
+		k8s: func(*manifest.GatewayMigration) (*gateway.K8sService, error) {
+			t.Fatal("k8s service built")
+			return nil, nil
+		},
+		clusterLink: func(*manifest.GatewayMigration) (clusterlink.Service, error) {
+			t.Fatal("cluster-link service built")
+			return nil, nil
+		},
+		convert: func(*manifest.GatewayMigration, *gateway.K8sService) (convertServices, error) {
+			t.Fatal("convert services built")
+			return convertServices{}, nil
+		},
+		reversible: func(*manifest.GatewayMigration, *gateway.K8sService) (reversibleServices, error) {
+			t.Fatal("reversible services built")
+			return reversibleServices{}, nil
+		},
+	}
+}
+
+func TestPlanModeFor_EveryTypeExplicit(t *testing.T) {
+	for typ, want := range map[manifest.MigrationType]reconcile.PlanMode{
+		manifest.MigrationTypeStatic:           reconcile.ModeStatic,
+		manifest.MigrationTypeDynamic:          reconcile.ModeDynamic,
+		manifest.MigrationTypeDynamicToStatic:  reconcile.ModeConvert,
+		manifest.MigrationTypeReversibleStatic: reconcile.ModeReversibleStatic,
+		"X":                                    "",
+	} {
+		assert.Equal(t, want, planModeFor(typ), "type %q", typ)
+	}
+}
+
+func TestReportDryRun_ModeMismatchErrors(t *testing.T) {
+	err := reportDryRun(&cobra.Command{}, gatewayOf(t, manifest.MigrationTypeDynamic), &migplan.Result{Mode: reconcile.ModeStatic})
+	require.ErrorContains(t, err, "internal error: the reconcile plan's mode \"static\" does not match the declared dynamicMigration")
+}
+
+func TestReportDryRun_RefusedErrorsBeforeModeCheck(t *testing.T) {
+	err := reportDryRun(&cobra.Command{}, gatewayOf(t, manifest.MigrationTypeDynamic), &migplan.Result{Refused: true, Mode: reconcile.ModeStatic})
+	require.ErrorContains(t, err, "dry-run: reconcile plan refused")
+}
+
+func TestReportDryRun_OK(t *testing.T) {
+	var out strings.Builder
+	cmd := &cobra.Command{}
+	cmd.SetOut(&out)
+	g := gatewayOf(t, manifest.MigrationTypeReversibleStatic)
+	g.Metadata.Name = "cp-to-cc"
+	require.NoError(t, reportDryRun(cmd, g, &migplan.Result{Mode: reconcile.ModeReversibleStatic}))
+	assert.Contains(t, out.String(), "dry-run complete: reconcile plan produced for cp-to-cc")
+}
+
+func TestApplyPolicyOverrides_ReversibleStatic(t *testing.T) {
+	cmd := newExecuteCmd(t)
+	require.NoError(t, cmd.Flags().Set("lag-threshold", "5"))
+	require.NoError(t, cmd.Flags().Set("reverse-batch-size", "2"))
+	require.NoError(t, cmd.Flags().Set("rollout-timeout", "3m"))
+	require.NoError(t, cmd.Flags().Set("hot-reload-timeout", "20s"))
+	require.NoError(t, cmd.Flags().Set("gateway-config-port", "9181"))
+	g := gatewayOf(t, manifest.MigrationTypeReversibleStatic)
+	require.NoError(t, applyPolicyOverrides(cmd, g))
+	assert.Equal(t, manifest.ReversibleStaticPolicies{
+		LagThreshold:     5,
+		ReverseBatchSize: 2,
+		RolloutTimeout:   3 * time.Minute,
+		CommonPolicies:   manifest.CommonPolicies{HotReloadTimeout: 20 * time.Second, GatewayConfigPort: 9181},
+	}, g.Spec.ReversibleStaticMigration.Policies)
+
+	cmd = newExecuteCmd(t)
+	require.NoError(t, cmd.Flags().Set("reverse-batch-size", "0"))
+	g = gatewayOf(t, manifest.MigrationTypeReversibleStatic)
+	g.Spec.ReversibleStaticMigration.Policies = manifest.ReversibleStaticPolicies{LagThreshold: 4, ReverseBatchSize: 9}
+	require.NoError(t, applyPolicyOverrides(cmd, g))
+	assert.Equal(t, 0, g.Spec.ReversibleStaticMigration.Policies.ReverseBatchSize)
+	assert.Equal(t, 4, g.Spec.ReversibleStaticMigration.Policies.LagThreshold)
+
+	cmd = newExecuteCmd(t)
+	require.NoError(t, cmd.Flags().Set("reverse-batch-size", "2"))
+	err := applyPolicyOverrides(cmd, gatewayOf(t, manifest.MigrationTypeStatic))
+	require.ErrorContains(t, err, "--reverse-batch-size does not apply to a staticMigration (it applies to: reversibleStaticMigration)")
+
+	for flag, val := range map[string]string{
+		"promote-batch-size":                  "2",
+		"detect-unrouted-producers-duration":  "30s",
+		"consumer-offset-sync-drain-duration": "5s",
+		"detect-unrouted-commits-duration":    "30s",
+		"offset-sync-concurrency":             "4",
+	} {
+		t.Run(flag, func(t *testing.T) {
+			cmd := newExecuteCmd(t)
+			require.NoError(t, cmd.Flags().Set(flag, val))
+			err := applyPolicyOverrides(cmd, gatewayOf(t, manifest.MigrationTypeReversibleStatic))
+			require.ErrorContains(t, err, "--"+flag+" does not apply to a reversibleStaticMigration")
+		})
+	}
 }

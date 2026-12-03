@@ -30,6 +30,7 @@ var (
 	// for every one of these — is distinguishable from an omitted flag.
 	lagThresholdOverride                    int
 	promoteBatchSizeOverride                int
+	reverseBatchSizeOverride                int
 	rolloutTimeoutOverride                  time.Duration
 	detectUnroutedProducersDurationOverride time.Duration
 	consumerOffsetSyncDrainDurationOverride time.Duration
@@ -99,8 +100,9 @@ func newMigrationExecuteCmd(deps executorDependencies) *cobra.Command {
 	// declared section for this run only; omit the flag to use the manifest's default. Only a flag
 	// the operator explicitly set (checked via Flags().Changed) overrides, so a
 	// zero value — meaningful for all of these — is not confused with "unset".
-	cmd.Flags().IntVar(&lagThresholdOverride, "lag-threshold", 0, "Override policies.lagThreshold (staticMigration, dynamicMigration): per-topic replication lag (the sum of that topic's partition lags) tolerated before fencing. Every selected topic must be at or below it; 0 means fully caught up.")
+	cmd.Flags().IntVar(&lagThresholdOverride, "lag-threshold", 0, "Override policies.lagThreshold (staticMigration, dynamicMigration, reversibleStaticMigration): per-topic replication lag (the sum of that topic's partition lags) tolerated before fencing. Every selected topic must be at or below it; 0 means fully caught up. For reversibleStaticMigration, the lag is read from the mirror topics on the cluster being made writable.")
 	cmd.Flags().IntVar(&promoteBatchSizeOverride, "promote-batch-size", 0, "Override policies.promoteBatchSize (staticMigration, dynamicMigration): max mirror topics promoted per batch. 0 promotes all at once.")
+	cmd.Flags().IntVar(&reverseBatchSizeOverride, "reverse-batch-size", 0, "Override policies.reverseBatchSize (reversibleStaticMigration): max mirror topics reversed per batch. 0 reverses all at once.")
 	cmd.Flags().DurationVar(&rolloutTimeoutOverride, "rollout-timeout", 0, fmt.Sprintf("Override policies.rolloutTimeout (all migration types): max wait for the operator to report the gateway Ready, and for the replaced gateway pods to be gone, during fence and switchover (e.g. 10m). 0 means no deadline, but a replaced pod stuck more than %ds past its termination deadline still fails the wait.", int(gateway.ReplacedPodOverdueMargin/time.Second)))
 	cmd.Flags().DurationVar(&detectUnroutedProducersDurationOverride, "detect-unrouted-producers-duration", 0, "Override policies.detectUnroutedProducersDuration (staticMigration, dynamicMigration): window to monitor source offsets after fencing for producers bypassing the gateway. 0 skips the check; minimum 10s when set.")
 	cmd.Flags().DurationVar(&consumerOffsetSyncDrainDurationOverride, "consumer-offset-sync-drain-duration", 0, "Override policies.consumerOffsetSyncDrainDuration (staticMigration only): wait after fencing before disabling the link's consumer offset sync. Has no effect unless consumerOffsetSync.pause is set. 0 means no wait.")
@@ -163,11 +165,7 @@ func runMigrationExecute(cmd *cobra.Command, args []string, deps executorDepende
 		if err != nil {
 			return fmt.Errorf("failed to produce the reconcile plan: %w", err)
 		}
-		if res.Refused {
-			return fmt.Errorf("dry-run: reconcile plan refused (see reasons above)")
-		}
-		cmd.Printf("dry-run complete: reconcile plan produced for %s (no state changes, no actions executed)\n", g.Metadata.Name)
-		return nil
+		return reportDryRun(cmd, g, res)
 	}
 
 	// metadata.name identifies the migration and is its migration_id label.
@@ -184,19 +182,48 @@ func runMigrationExecute(cmd *cobra.Command, args []string, deps executorDepende
 	slog.Info("executing migration with effective policy", effectivePolicyLogArgs(id, g.Spec)...)
 
 	// migplan.Reconcile runs on every invocation: it is the single component
-	// that observes live state and decides what remains outstanding. Both FSMs
-	// start at uninitialized and apply this run's fresh result idempotently,
+	// that observes live state and decides what remains outstanding. Every FSM
+	// starts at uninitialized and applies this run's fresh result idempotently,
 	// and the route's mode comes from it.
 	//
 	// One gateway service serves the whole run: the plan read and the
-	// executors (and, for a conversion, its providers) share it, so the
-	// kubeconfig is resolved and the clients are built once.
+	// executors (and, for a conversion or a reversible static migration, its
+	// providers) share it, so the kubeconfig is resolved and the clients are
+	// built once.
 	svc, deps := shareGatewayService(g, deps)
 	reconcileResult, err := migplan.Reconcile(cmd.Context(), g, migplan.WithGatewayService(svc))
 	if err != nil {
 		return fmt.Errorf("failed to produce the reconcile plan: %w", err)
 	}
 	return executePlan(cmd, g, &config, reconcileResult, deps)
+}
+
+// reportDryRun ends a --dry-run: a refused plan is an error, then the plan's
+// mode is cross-checked against the declared type exactly as a real run does,
+// so a mismatch shows under --dry-run too.
+func reportDryRun(cmd *cobra.Command, g *manifest.GatewayMigration, res *migplan.Result) error {
+	if res.Refused {
+		return fmt.Errorf("dry-run: reconcile plan refused (see reasons above)")
+	}
+	if err := checkPlanMode(g.Spec.MigrationType(), res); err != nil {
+		return err
+	}
+	cmd.Printf("dry-run complete: reconcile plan produced for %s (no state changes, no actions executed)\n", g.Metadata.Name)
+	return nil
+}
+
+// checkPlanMode errors unless the plan's mode is the one the declared type
+// produces: reconcile labels its artifacts by shape, the declared type chose
+// the strategy, and a disagreement would have the run misread its artifacts.
+func checkPlanMode(t manifest.MigrationType, res *migplan.Result) error {
+	want := planModeFor(t)
+	if want == "" {
+		return fmt.Errorf("internal error: no plan mode for migration type %q", t)
+	}
+	if res.Mode != want {
+		return fmt.Errorf("internal error: the reconcile plan's mode %q does not match the declared %s (expected %q)", res.Mode, t.SectionKey(), want)
+	}
+	return nil
 }
 
 // executePlan acts on this run's reconcile result and makes no decision of its
@@ -216,14 +243,11 @@ func executePlan(
 
 	t := g.Spec.MigrationType()
 	if t == "" {
-		return fmt.Errorf("spec: exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion is required")
+		return manifest.NoSectionDeclaredError()
 	}
-	// reconcile labels its artifacts by shape; the declared type chose the
-	// strategy. They must agree, or the run's artifacts would be misread.
-	if want := planModeFor(t); reconcileResult.Mode != want {
-		return fmt.Errorf("internal error: the reconcile plan's mode %q does not match the declared %s (expected %q)", reconcileResult.Mode, t.SectionKey(), want)
+	if err := checkPlanMode(t, reconcileResult); err != nil {
+		return err
 	}
-
 	// Nothing to do: every topic is already migrated and no offset-sync
 	// restore is owed — or, for a conversion, the route is already static on
 	// its target. No state machine runs and no service is built.
@@ -243,21 +267,29 @@ func executePlan(
 		return runDynamicBranch(cmd, g, config, reconcileResult, deps)
 	case manifest.MigrationTypeDynamicToStatic:
 		return runConvertBranch(cmd, g, config, reconcileResult, deps)
-	default: // manifest.MigrationTypeStatic
+	case manifest.MigrationTypeStatic:
 		return runStaticBranch(cmd, g, config, reconcileResult, deps)
+	case manifest.MigrationTypeReversibleStatic:
+		return runReversibleBranch(cmd, g, config, reconcileResult, deps)
+	default:
+		return fmt.Errorf("internal error: no state machine for migration type %q", t)
 	}
 }
 
-// planModeFor is the migplan.Result.Mode a plan reconciled for t carries.
+// planModeFor is the migplan.Result.Mode a plan reconciled for t carries; ""
+// for a type it doesn't know.
 func planModeFor(t manifest.MigrationType) reconcile.PlanMode {
 	switch t {
 	case manifest.MigrationTypeStatic:
 		return reconcile.ModeStatic
 	case manifest.MigrationTypeDynamic:
 		return reconcile.ModeDynamic
-	default:
+	case manifest.MigrationTypeDynamicToStatic:
 		return reconcile.ModeConvert
+	case manifest.MigrationTypeReversibleStatic:
+		return reconcile.ModeReversibleStatic
 	}
+	return ""
 }
 
 // effectivePolicyLogArgs renders the declared migration's effective policy as
@@ -296,13 +328,14 @@ func bindEnvAndMarkDerived(cmd *cobra.Command, _ []string) error {
 // carry that field. A flag set for any other type fails the run before anything
 // is touched: a flag that silently does nothing is a hazard ahead of a cutover.
 var policyFlagTypes = map[string][]manifest.MigrationType{
-	"lag-threshold":                       {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic},
+	"lag-threshold":                       {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic, manifest.MigrationTypeReversibleStatic},
 	"promote-batch-size":                  {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic},
-	"rollout-timeout":                     {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic, manifest.MigrationTypeDynamicToStatic},
+	"reverse-batch-size":                  {manifest.MigrationTypeReversibleStatic},
+	"rollout-timeout":                     {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic, manifest.MigrationTypeDynamicToStatic, manifest.MigrationTypeReversibleStatic},
 	"detect-unrouted-producers-duration":  {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic},
 	"consumer-offset-sync-drain-duration": {manifest.MigrationTypeStatic},
-	"hot-reload-timeout":                  {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic, manifest.MigrationTypeDynamicToStatic},
-	"gateway-config-port":                 {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic, manifest.MigrationTypeDynamicToStatic},
+	"hot-reload-timeout":                  {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic, manifest.MigrationTypeDynamicToStatic, manifest.MigrationTypeReversibleStatic},
+	"gateway-config-port":                 {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic, manifest.MigrationTypeDynamicToStatic, manifest.MigrationTypeReversibleStatic},
 	"detect-unrouted-commits-duration":    {manifest.MigrationTypeDynamicToStatic},
 	"offset-sync-concurrency":             {manifest.MigrationTypeDynamicToStatic},
 }
@@ -341,7 +374,7 @@ func checkPolicyFlagsApply(cmd *cobra.Command, t manifest.MigrationType) error {
 func applyPolicyOverrides(cmd *cobra.Command, g *manifest.GatewayMigration) error {
 	t := g.Spec.MigrationType()
 	if t == "" {
-		return fmt.Errorf("spec: exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion is required")
+		return manifest.NoSectionDeclaredError()
 	}
 	if err := checkPolicyFlagsApply(cmd, t); err != nil {
 		return err
@@ -393,6 +426,20 @@ func applyPolicyOverrides(cmd *cobra.Command, g *manifest.GatewayMigration) erro
 			p.OffsetSyncConcurrency = offsetSyncConcurrencyOverride
 		}
 		overrideCommon(cmd, &p.CommonPolicies)
+	case manifest.MigrationTypeReversibleStatic:
+		p := &g.Spec.ReversibleStaticMigration.Policies
+		if changed("lag-threshold") {
+			p.LagThreshold = lagThresholdOverride
+		}
+		if changed("reverse-batch-size") {
+			p.ReverseBatchSize = reverseBatchSizeOverride
+		}
+		if changed("rollout-timeout") {
+			p.RolloutTimeout = rolloutTimeoutOverride
+		}
+		overrideCommon(cmd, &p.CommonPolicies)
+	default:
+		return fmt.Errorf("internal error: no policy overrides for migration type %q", t)
 	}
 	return nil
 }
