@@ -184,7 +184,7 @@ func TestExecute_VisibleFlagSurface(t *testing.T) {
 	})
 	assert.ElementsMatch(t, []string{
 		"migration-yaml",
-		"lag-threshold", "promote-batch-size", "rollout-timeout",
+		"lag-threshold", "promote-batch-size", "reverse-batch-size", "rollout-timeout",
 		"detect-unrouted-producers-duration", "consumer-offset-sync-drain-duration",
 		"hot-reload-timeout", "gateway-config-port", "dry-run",
 		"detect-unrouted-commits-duration", "offset-sync-concurrency",
@@ -1143,18 +1143,29 @@ func TestReportDryRun_OK(t *testing.T) {
 	assert.Contains(t, out.String(), "dry-run complete: reconcile plan produced for cp-to-cc")
 }
 
-func TestApplyPolicyOverrides_ReversibleStaticTakesOnlyCommonFlags(t *testing.T) {
+func TestApplyPolicyOverrides_ReversibleStatic(t *testing.T) {
 	cmd := newExecuteCmd(t)
-	require.NoError(t, cmd.Flags().Set("hot-reload-timeout", "45s"))
+	require.NoError(t, cmd.Flags().Set("lag-threshold", "5"))
+	require.NoError(t, cmd.Flags().Set("reverse-batch-size", "2"))
+	require.NoError(t, cmd.Flags().Set("rollout-timeout", "3m"))
+	require.NoError(t, cmd.Flags().Set("hot-reload-timeout", "20s"))
 	require.NoError(t, cmd.Flags().Set("gateway-config-port", "9181"))
 	g := gatewayOf(t, manifest.MigrationTypeReversibleStatic)
 	require.NoError(t, applyPolicyOverrides(cmd, g))
-	assert.Equal(t, manifest.CommonPolicies{HotReloadTimeout: 45 * time.Second, GatewayConfigPort: 9181}, g.Spec.ReversibleStaticMigration.Policies.CommonPolicies)
+	assert.Equal(t, manifest.ReversibleStaticPolicies{
+		LagThreshold:     5,
+		ReverseBatchSize: 2,
+		RolloutTimeout:   3 * time.Minute,
+		CommonPolicies:   manifest.CommonPolicies{HotReloadTimeout: 20 * time.Second, GatewayConfigPort: 9181},
+	}, g.Spec.ReversibleStaticMigration.Policies)
+
+	cmd = newExecuteCmd(t)
+	require.NoError(t, cmd.Flags().Set("reverse-batch-size", "2"))
+	err := applyPolicyOverrides(cmd, gatewayOf(t, manifest.MigrationTypeStatic))
+	require.ErrorContains(t, err, "--reverse-batch-size does not apply to a staticMigration (it applies to: reversibleStaticMigration)")
 
 	for flag, val := range map[string]string{
-		"lag-threshold":                       "1",
-		"promote-batch-size":                  "1",
-		"rollout-timeout":                     "10m",
+		"promote-batch-size":                  "2",
 		"detect-unrouted-producers-duration":  "30s",
 		"consumer-offset-sync-drain-duration": "5s",
 		"detect-unrouted-commits-duration":    "30s",
