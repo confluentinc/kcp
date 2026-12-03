@@ -38,14 +38,14 @@ Clusters are scanned one after the other, with one function each.
 
 kcp sends the function only:
 
-- Temporary AWS credentials. Long-lived access keys are exchanged for temporary ones with `sts:GetSessionToken`. When your credentials report an expiry time, kcp refuses them if they expire within 5 minutes and warns if they expire before the function's 15-minute timeout.
+- Temporary AWS credentials. If yours are already temporary (SSO, an assumed role), kcp sends a fresh session of them, with your permissions. Long-lived access keys are exchanged for temporary ones with `sts:GetSessionToken`. When your credentials report an expiry time, kcp refuses them if they expire within 5 minutes and warns if they expire before the function's 15-minute timeout.
 - The state and credentials entries of the cluster being scanned. Other clusters' entries are not sent.
 
 The function code is the `kcp-lambda-scanner.zip` asset of the kcp release that matches your kcp version. kcp checks it against `kcp_checksums.txt` from the same release before use. Development builds have no matching release, so pass `--lambda-zip` (see [Overrides](#overrides)). If your kcp release has no `kcp-lambda-scanner.zip` asset, build the zip and pass `--lambda-zip`.
 
 ## Network requirements
 
-The function runs in the subnets and security groups you choose. They must allow traffic to the MSK brokers. The scan reads the broker addresses from the state file and signs MSK IAM authentication locally, so it makes no AWS API calls from inside the VPC: no NAT gateway or VPC endpoint is needed.
+The function runs in the subnets and security groups you choose. They must allow traffic to the MSK brokers. The scan reads the broker addresses from the state file and signs MSK IAM authentication inside the function, so it makes no AWS API calls from inside the VPC: no NAT gateway or VPC endpoint is needed. The machine you run kcp on needs to reach GitHub to download the release zip, unless you pass `--lambda-zip`.
 
 By default kcp uses the cluster's own subnets and security groups, taken from the state file or from `kafka:DescribeClusterV2`. The brokers' security group must then allow traffic from itself. If it does not, use the overrides below.
 
@@ -136,6 +136,8 @@ kcp rejects these before it creates anything:
 - TLS client-certificate authentication. The certificate files cannot be sent to the function. Enable another authentication method for the cluster in `msk-credentials.yaml`.
 - `--metrics`.
 - The `--skip-*` flags. The function always runs a full scan.
+- `--lambda-subnet-ids` or `--lambda-security-group-ids` with more than one `--cluster-arn`.
+- Cluster ARNs outside the `aws` partition (for example `aws-cn` or `aws-us-gov`).
 
 Other limits:
 
@@ -145,7 +147,7 @@ Other limits:
 
 ## If cleanup fails
 
-A function in a VPC can stay Pending for a few minutes, and cannot be deleted until it leaves that state, so kcp keeps retrying the delete for up to 3 minutes. If kcp cannot delete the function, it prints the command to delete it by hand and exits with a non-zero code, even if the scan itself succeeded. The command looks like this:
+A function in a VPC can stay Pending for a few minutes, and cannot be deleted until it leaves that state, so kcp keeps retrying the delete for up to 3 minutes. If kcp cannot delete the function, it prints the command to delete it by hand and exits with a non-zero code. If the scan itself succeeded, its result is still saved to the state file. The command looks like this:
 
 ```shell
 aws lambda delete-function --function-name kcp-scan-<random> --region <region>
