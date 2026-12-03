@@ -60,6 +60,8 @@ every pod), and every consumer group is deleted on both clusters.
 | File | Tests |
 |---|---|
 | `baseline_e2e_test.go` | `TestReversible_Baseline`: dry run, a flip to the destination, a re-run that is nothing to do, a flip back by changing `writableOn`; seeded offsets follow each flip |
+| `resume_e2e_test.go` | `TestResume_After*`: run 1 interrupted after each state (and at `reverse_accepted`), the world it leaves checked, and a plain re-run finishing with the baseline's end state. `TestReversible_Batched`: `--reverse-batch-size 2`, two batches each way. `TestResume_MidBatch`: a re-run after the first batch sends only the second; `TestResume_MidBatchFailAtVerifyFenceKeepsFence`: a failure on that re-run keeps the fence, as reconcile forbids the rollback |
+| `rollback_e2e_test.go` | Before the line, a failure at `verify_fence`, at `reverse` before anything is submitted, or at `fence` on a re-run after an interrupted fence removes the fence. Past the line, a failure at `await_settled` or `switch` keeps it. A plain re-run finishes each |
 
 The route inspection (`route.go`) is untagged and unit-tested by `make test-go`.
 
