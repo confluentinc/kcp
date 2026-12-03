@@ -3,9 +3,11 @@ package lambdascan
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	kafkatypes "github.com/aws/aws-sdk-go-v2/service/kafka/types"
 	"github.com/confluentinc/kcp/internal/state/migrate"
 	"github.com/confluentinc/kcp/internal/types"
 )
@@ -46,9 +48,29 @@ func FindCluster(state *types.State, clusterArn string) (*types.DiscoveredCluste
 }
 
 // ClusterNetwork returns the cluster's subnets and security groups as recorded by `kcp discover`.
+// For a serverless cluster they come from its first VPC config (see ServerlessNetwork): the
+// recorded ClusterNetworking merges every VPC config, and a Lambda function must sit in one VPC.
 func ClusterNetwork(cluster *types.DiscoveredCluster) (subnetIDs, securityGroupIDs []string) {
+	if sl := cluster.AWSClientInformation.MskClusterConfig.Serverless; sl != nil && len(sl.VpcConfigs) > 0 {
+		return ServerlessNetwork(cluster.Arn, sl.VpcConfigs)
+	}
 	n := cluster.AWSClientInformation.ClusterNetworking
 	return n.SubnetIds, n.SecurityGroups
+}
+
+// ServerlessNetwork returns the subnets and security groups of a serverless cluster's first VPC
+// config. Its VPC configs may be in different VPCs and a Lambda function's VpcConfig must be in
+// one, so they are never merged; with more than one, it warns which one is used.
+func ServerlessNetwork(clusterArn string, vpcConfigs []kafkatypes.VpcConfig) (subnetIDs, securityGroupIDs []string) {
+	if len(vpcConfigs) == 0 {
+		return nil, nil
+	}
+	first := vpcConfigs[0]
+	if len(vpcConfigs) > 1 {
+		slog.Warn(fmt.Sprintf("serverless cluster has %d VPC configs; the Lambda uses the first (subnets %s, security groups %s); pass --lambda-subnet-ids and --lambda-security-group-ids to use another",
+			len(vpcConfigs), strings.Join(first.SubnetIds, ","), strings.Join(first.SecurityGroupIds, ",")), "cluster", clusterArn)
+	}
+	return first.SubnetIds, first.SecurityGroupIds
 }
 
 // ClusterCredentials returns a credentials file holding only clusterArn, after checking that its
