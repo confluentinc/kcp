@@ -7,8 +7,12 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -20,6 +24,10 @@ import (
 	"github.com/confluentinc/kcp/internal/services/migration/rs"
 	"github.com/goccy/go-yaml"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	k8stypes "k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/dynamic"
 )
 
 // Lines kcp prints that the tests assert on (cmd/migration/cutover/execute,
@@ -286,6 +294,41 @@ func (e *env) replaceRoute(t *testing.T, ctx context.Context, route map[string]a
 	}), "every gateway pod must hot-reload configId %s", id)
 }
 
+// crGeneration is the live Gateway CR's metadata.generation.
+func (e *env) crGeneration(t *testing.T, ctx context.Context) int64 {
+	t.Helper()
+	var cr struct {
+		Metadata struct {
+			Generation *int64 `yaml:"generation"`
+		} `yaml:"metadata"`
+	}
+	require.NoError(t, yaml.Unmarshal(e.readCR(t, ctx), &cr), "parse the gateway CR")
+	require.NotNil(t, cr.Metadata.Generation, "the gateway CR must carry metadata.generation")
+	return *cr.Metadata.Generation
+}
+
+// bumpGatewayGeneration changes the gateway CR's spec out from under kcp, as an
+// operator's edit would: it JSON-patches spec.configId to a fresh value, which
+// raises metadata.generation. Returns the new generation. The next test's reset
+// writes a fresh configId, so nothing needs undoing.
+func (e *env) bumpGatewayGeneration(t *testing.T, ctx context.Context) int64 {
+	t.Helper()
+	before := e.crGeneration(t, ctx)
+	cfg, err := gateway.RESTConfig("")
+	require.NoError(t, err, "build the in-cluster config")
+	dc, err := dynamic.NewForConfig(cfg)
+	require.NoError(t, err, "build the dynamic client")
+	gvr := schema.GroupVersionResource{Group: gateway.GatewayGroup, Version: gateway.GatewayVersion, Resource: gateway.GatewayResourcePlural}
+	value := fmt.Sprintf("e2e-bump-%d", time.Now().UnixNano())
+	patch := fmt.Sprintf(`[{"op":"add","path":"/spec/configId","value":%q}]`, value)
+	_, err = dc.Resource(gvr).Namespace(e.namespace).Patch(ctx, e.gateway, k8stypes.JSONPatchType, []byte(patch), metav1.PatchOptions{})
+	require.NoError(t, err, "patch spec.configId on the gateway CR")
+	after := e.crGeneration(t, ctx)
+	require.Greaterf(t, after, before, "patching spec.configId must raise metadata.generation (was %d)", before)
+	t.Logf("\nGATEWAY CR CHANGED: spec.configId set to %s, metadata.generation %d -> %d", value, before, after)
+	return after
+}
+
 // fenceByHand puts kcp's fence on the live route, as a run interrupted after
 // its fence step would leave it.
 func (e *env) fenceByHand(t *testing.T, ctx context.Context) {
@@ -508,6 +551,119 @@ func (e *env) requireNoGroups(t *testing.T, side string) {
 	}
 	sort.Strings(left)
 	require.Emptyf(t, left, "every group on the %s must be gone", side)
+}
+
+// waitGroupState waits until side lists group in state (for example "Stable"
+// or "Empty").
+func (e *env) waitGroupState(t *testing.T, side, group, state string, timeout time.Duration) {
+	t.Helper()
+	gc := e.groupClient(t, side)
+	last := "not listed"
+	deadline := time.Now().Add(timeout)
+	for {
+		listing, err := gc.ListGroupsAllBrokers(t.Context())
+		if err != nil {
+			last = err.Error()
+		}
+		for _, l := range listing {
+			if l.GroupID != group {
+				continue
+			}
+			if strings.EqualFold(l.State, state) {
+				t.Logf("group %s is %s on the %s", group, l.State, side)
+				return
+			}
+			last = "listed as " + l.State
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("group %s must be %s on the %s within %s; last seen: %s", group, state, side, timeout, last)
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+// --- Clients ---
+
+// consoleConsumer is a kafka-console-consumer run in the runner pod as a member
+// of one group.
+type consoleConsumer struct {
+	cmd  *exec.Cmd
+	done chan struct{}
+	log  string
+}
+
+// startConsoleConsumer starts a kafka-console-consumer member of group on topic
+// against bootstrap with the client properties at props, logging to
+// consumer-<name>.log in dir. It reads from the group's committed offsets and
+// commits as it goes. The test's end kills it if it is still running.
+func (e *env) startConsoleConsumer(t *testing.T, dir, name, bootstrap, props, group, topic string) *consoleConsumer {
+	t.Helper()
+	logPath := filepath.Join(dir, "consumer-"+name+".log")
+	f, err := os.Create(logPath)
+	require.NoError(t, err, "create the consumer log")
+	cmd := exec.Command("kafka-console-consumer", "--bootstrap-server", bootstrap, "--consumer.config", props,
+		"--topic", topic, "--group", group, "--property", "print.key=true")
+	cmd.Env = os.Environ()
+	cmd.Stdout, cmd.Stderr = f, f
+	require.NoErrorf(t, cmd.Start(), "start the %s consumer", name)
+	c := &consoleConsumer{cmd: cmd, done: make(chan struct{}), log: logPath}
+	go func() {
+		_ = cmd.Wait()
+		_ = f.Close()
+		close(c.done)
+	}()
+	t.Cleanup(func() { c.kill(t) })
+	t.Logf("CONSUMER %s started: group %s on %s via %s (log %s)", name, group, topic, bootstrap, logPath)
+	return c
+}
+
+// stop ends the consumer with SIGTERM: it closes and leaves its group.
+func (c *consoleConsumer) stop(t *testing.T) {
+	t.Helper()
+	c.end(t, syscall.SIGTERM)
+}
+
+// kill ends the consumer with SIGKILL: it sends no leave, so its membership
+// stays until the session times out.
+func (c *consoleConsumer) kill(t *testing.T) {
+	t.Helper()
+	c.end(t, syscall.SIGKILL)
+}
+
+func (c *consoleConsumer) end(t *testing.T, sig syscall.Signal) {
+	t.Helper()
+	select {
+	case <-c.done:
+		return
+	default:
+	}
+	_ = c.cmd.Process.Signal(sig)
+	select {
+	case <-c.done:
+	case <-time.After(30 * time.Second):
+		_ = c.cmd.Process.Kill()
+		<-c.done
+	}
+}
+
+// destClientConfig writes the properties a Kafka CLI client needs to reach the
+// destination directly into dir. The SASL credential is resolved from the pod's
+// env and the truststore password from its mounted file when the client starts,
+// so neither is on an argv or in the file.
+func (e *env) destClientConfig(t *testing.T, dir string) string {
+	t.Helper()
+	path := filepath.Join(dir, "dest-client.properties")
+	props := "config.providers=env,file\n" +
+		"config.providers.env.class=org.apache.kafka.common.config.provider.EnvVarConfigProvider\n" +
+		"config.providers.file.class=org.apache.kafka.common.config.provider.FileConfigProvider\n" +
+		"security.protocol=SASL_SSL\nsasl.mechanism=PLAIN\n" +
+		"sasl.jaas.config=org.apache.kafka.common.security.plain.PlainLoginModule required " +
+		"username=\"${env:KCP_RS_DEST_SASL_USER}\" password=\"${env:KCP_RS_DEST_SASL_PASSWORD}\";\n" +
+		"ssl.truststore.location=" + destTruststore + "\n" +
+		"ssl.truststore.password=${file:" + destTruststorePasswordFile + ":jksPassword}\n" +
+		"ssl.endpoint.identification.algorithm=\n"
+	require.NoError(t, os.WriteFile(path, []byte(props), 0o644))
+	return path
 }
 
 // --- Run outcomes ---

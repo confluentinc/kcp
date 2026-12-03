@@ -62,6 +62,8 @@ every pod), and every consumer group is deleted on both clusters.
 | `baseline_e2e_test.go` | `TestReversible_Baseline`: dry run, a flip to the destination, a re-run that is nothing to do, a flip back by changing `writableOn`; seeded offsets follow each flip |
 | `resume_e2e_test.go` | `TestResume_After*`: run 1 interrupted after each state (and at `reverse_accepted`), the world it leaves checked, and a plain re-run finishing with the baseline's end state. `TestReversible_Batched`: `--reverse-batch-size 2`, two batches each way. `TestResume_MidBatch`: a re-run after the first batch sends only the second; `TestResume_MidBatchFailAtVerifyFenceKeepsFence`: a failure on that re-run keeps the fence, as reconcile forbids the rollback |
 | `rollback_e2e_test.go` | Before the line, a failure at `verify_fence`, at `reverse` before anything is submitted, or at `fence` on a re-run after an interrupted fence removes the fence. Past the line, a failure at `await_settled` or `switch` keeps it. A plain re-run finishes each |
+| `backout_e2e_test.go` | `TestBackOut_AfterSettled`: a flip stopped at `settled`, then `writableOn` set back to the source, reverses every topic home and unfences onto the source with no rollback. `TestBackOut_RightAfterReverseAccepted`: with a consumer through the gateway that dies behind the fence, a back-out sent right after `reverse_accepted` is refused with the fence kept (a topic still reversing, or the group still a member on the source until its session times out); once both clear, a re-run backs out. `TestBackOut_FailureKeepsFence`: a back-out failing at `verify_fence` keeps the fence |
+| `held_e2e_test.go` | Runs held with `KCP_TEST_HOLD_AFTER`. `TestHeld_GroupJoinsEnteredSideRefusesVerify`: a consumer joining an in-scope group directly on the destination while the run is held after `fenced` makes `verify_fence` refuse and roll back. `TestHeld_CRChangedBeforeReverseStopsWithNoWrite`: a `spec.configId` change while held after `fence_verified` stops the run with no gateway write |
 
 The route inspection (`route.go`) is untagged and unit-tested by `make test-go`.
 
@@ -98,4 +100,7 @@ make test-reversible-static-teardown
 
 CI runs it as the Semaphore block `integration: reversible-static e2e`. The
 env vars are named `KCP_RS_*`; the destination credential reaches the pod only
-through the `tbm-rest-credentials` Secret, never a `kubectl exec` argv.
+through the `tbm-rest-credentials` Secret, never a `kubectl exec` argv. A
+Kafka CLI client the tests run directly against the destination reads it from
+the pod env through Kafka's `EnvVarConfigProvider`, so it is not on the
+client's argv or in its properties file either.

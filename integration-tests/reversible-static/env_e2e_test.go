@@ -38,6 +38,9 @@ const executeTimeout = 10 * time.Minute
 const (
 	gatewayTruststore         = "/etc/rs-gw-trust/truststore.jks"
 	gatewayTruststorePassword = "changeit"
+
+	destTruststore             = "/etc/rs-dest-tls/truststore.jks"
+	destTruststorePasswordFile = "/etc/rs-dest-tls/jksPassword.txt"
 )
 
 // The two clusters, each hosting one copy of the link.
