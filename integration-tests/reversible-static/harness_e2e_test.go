@@ -47,6 +47,9 @@ var stepDescriptions = map[string]string{
 // topic: on a never-reversed link the source copy has none.
 const noRow = "none"
 
+// offsetSyncInterval is the link's consumer.offset.sync.ms (create-link.py).
+const offsetSyncInterval = 5 * time.Second
+
 // rowSettleTimeout bounds a wait for mirror rows. A reversal takes seconds; the
 // margin covers one waiting on a group to leave the side it enters.
 const rowSettleTimeout = 3 * time.Minute
@@ -62,7 +65,12 @@ func (e *env) reset(t *testing.T, ctx context.Context) {
 	e.replaceRoute(t, ctx, StaticRouteOn(e.liveRoute(t, ctx), e.domains.Source, e.domains.SourceID))
 	e.requireStaticOn(t, ctx, e.domains.Source, "after the reset")
 	e.deleteAllGroups(t, sourceSide)
+	// A sync already reading a source group can re-create it on the destination
+	// after the destination's sweep, so the sweep waits out one sync interval.
+	time.Sleep(offsetSyncInterval + 2*time.Second)
 	e.deleteAllGroups(t, destSide)
+	e.requireNoGroups(t, sourceSide)
+	e.requireNoGroups(t, destSide)
 	t.Logf("RESET: %v writable on the source, route %q static on %s and unfenced, no consumer groups", e.linkTopics(), e.route, e.domains.Source)
 }
 
@@ -487,8 +495,13 @@ func (e *env) deleteAllGroups(t *testing.T, side string) {
 			require.NoErrorf(t, err, "delete group %s on the %s", l.GroupID, side)
 		}
 	}
+}
+
+// requireNoGroups asserts side has no consumer group.
+func (e *env) requireNoGroups(t *testing.T, side string) {
+	t.Helper()
 	after, err := e.groupClient(t, side).ListGroupsAllBrokers(t.Context())
-	require.NoError(t, err)
+	require.NoErrorf(t, err, "list the %s's groups", side)
 	var left []string
 	for _, l := range after {
 		left = append(left, l.GroupID)

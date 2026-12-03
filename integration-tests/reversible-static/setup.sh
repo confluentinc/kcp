@@ -233,9 +233,12 @@ echo "Mirroring the link topics on the destination..."
 for t in "${LINK_TOPICS[@]}"; do
   resp="$(dest_rest POST "${dest_mirrors}" "{\"source_topic_name\":\"${t}\"}")"
   code="$(status_of "${resp}")"
-  # 400 or 409: the mirror already exists (a re-run).
-  case "${code}" in 200 | 201 | 204 | 400 | 409) ;; *)
-    echo "FATAL: mirroring ${t} on the destination: HTTP ${code}: $(body_of "${resp}")" >&2; exit 1 ;;
+  # 409, or cp-server's 400 "already exists": the mirror already exists (a re-run).
+  case "${code}" in
+    200 | 201 | 204 | 409) ;;
+    400) grep -qi "already exists" <<<"$(body_of "${resp}")" || {
+      echo "FATAL: mirroring ${t} on the destination: HTTP 400: $(body_of "${resp}")" >&2; exit 1; } ;;
+    *) echo "FATAL: mirroring ${t} on the destination: HTTP ${code}: $(body_of "${resp}")" >&2; exit 1 ;;
   esac
 done
 echo "Waiting for the ${LINK_TOPIC_COUNT} mirrors to be ACTIVE on the destination..."
