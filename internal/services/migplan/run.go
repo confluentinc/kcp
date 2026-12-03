@@ -507,44 +507,73 @@ func buildReversibleProviders(g *manifest.GatewayMigration, gw GatewayConfigSour
 	return p, opened, nil
 }
 
-// buildReversibleLinkCopies builds the reader of each copy of the link: the
-// source copy over the source's REST endpoint with sourceLinkCredentials, the
-// target copy over the target's with linkCredentials.
+// buildReversibleLinkCopies builds the reader of each copy of the link over
+// the same per-side REST legs BuildReversibleLinkWriters resolves.
 func buildReversibleLinkCopies(g *manifest.GatewayMigration) (source, target LinkCopyProvider, err error) {
+	src, tgt, err := BuildReversibleLinkWriters(g)
+	if err != nil {
+		return nil, nil, err
+	}
+	return buildLinkCopy(src), buildLinkCopy(tgt), nil
+}
+
+// buildLinkCopy is buildLinkStatusProvider for one copy of a bidirectional
+// link, over that copy's own REST leg. Topics is empty: the copy reports every
+// mirror on the link.
+func buildLinkCopy(w ReversibleLinkWriter) LinkCopyProvider {
+	cfg := w.Config
+	cfg.Topics = []string{}
+	return NewClusterLinkCopy(w.Service, cfg)
+}
+
+// ReversibleLinkWriter is one copy of a bidirectional link's REST leg: the
+// service and the config that address that copy. Config.Topics is nil.
+type ReversibleLinkWriter struct {
+	Service *clusterlink.ConfluentCloudService
+	Config  clusterlink.Config
+}
+
+// BuildReversibleLinkWriters builds the REST leg of each copy of the link: the
+// source copy over the source's REST endpoint with sourceLinkCredentials, the
+// target copy over the target's with linkCredentials. The link copies the plan
+// reads are built from these same legs.
+func BuildReversibleLinkWriters(g *manifest.GatewayMigration) (source, target ReversibleLinkWriter, err error) {
 	if g.Spec.Target.Kafka == nil {
-		return nil, nil, fmt.Errorf("spec.target.kafka: required")
+		return source, target, fmt.Errorf("spec.target.kafka: required")
 	}
 	srcCreds, err := g.SourceRestCredentials()
 	if err != nil {
-		return nil, nil, fmt.Errorf("resolving source REST credentials: %w", err)
+		return source, target, fmt.Errorf("resolving source REST credentials: %w", err)
 	}
-	if source, err = buildLinkCopy(g.Spec.Source.RestEndpoint, g.Spec.Source.ClusterID, g.Spec.ClusterLink.Name, srcCreds); err != nil {
-		return nil, nil, fmt.Errorf("building source REST client: %w", err)
+	if source, err = newLinkWriter(g.Spec.Source.RestEndpoint, g.Spec.Source.ClusterID, g.Spec.ClusterLink.Name, srcCreds); err != nil {
+		return ReversibleLinkWriter{}, target, fmt.Errorf("building source REST client: %w", err)
 	}
 	tgtCreds, err := g.RestCredentials()
 	if err != nil {
-		return nil, nil, fmt.Errorf("resolving destination REST credentials: %w", err)
+		return ReversibleLinkWriter{}, target, fmt.Errorf("resolving destination REST credentials: %w", err)
 	}
-	if target, err = buildLinkCopy(g.Spec.Target.Kafka.RestEndpoint, g.Spec.Target.ClusterID, g.Spec.ClusterLink.Name, tgtCreds); err != nil {
-		return nil, nil, fmt.Errorf("building destination REST client: %w", err)
+	if target, err = newLinkWriter(g.Spec.Target.Kafka.RestEndpoint, g.Spec.Target.ClusterID, g.Spec.ClusterLink.Name, tgtCreds); err != nil {
+		return ReversibleLinkWriter{}, ReversibleLinkWriter{}, fmt.Errorf("building destination REST client: %w", err)
 	}
 	return source, target, nil
 }
 
-// buildLinkCopy is buildLinkStatusProvider for one copy of a bidirectional
-// link: its own REST service and HTTP client, since TLS trust is per service.
-func buildLinkCopy(endpoint, clusterID, linkName string, creds *targets.Credentials) (LinkCopyProvider, error) {
+// newLinkWriter builds one copy's REST leg with its own service and HTTP
+// client: TLS trust is per service, and the two copies may trust different CAs.
+func newLinkWriter(endpoint, clusterID, linkName string, creds *targets.Credentials) (ReversibleLinkWriter, error) {
 	httpClient, err := creds.HTTPClient()
 	if err != nil {
-		return nil, err
+		return ReversibleLinkWriter{}, err
 	}
-	return NewClusterLinkCopy(clusterlink.NewConfluentCloudService(httpClient), clusterlink.Config{
-		RestEndpoint: endpoint,
-		ClusterID:    clusterID,
-		LinkName:     linkName,
-		Auth:         creds.Authenticator(),
-		Topics:       []string{},
-	}), nil
+	return ReversibleLinkWriter{
+		Service: clusterlink.NewConfluentCloudService(httpClient),
+		Config: clusterlink.Config{
+			RestEndpoint: endpoint,
+			ClusterID:    clusterID,
+			LinkName:     linkName,
+			Auth:         creds.Authenticator(),
+		},
+	}, nil
 }
 
 // buildLinkStatusProvider mirrors lagcheck.buildLagCheckConfig: the destination
@@ -722,6 +751,28 @@ func BuildUnfenceProviders(g *manifest.GatewayMigration) (ReversibleProviders, i
 	}
 	opened = append(opened, c)
 	return ReversibleProviders{Source: src, Target: tgt, SourceLink: srcLink, TargetLink: tgtLink}, opened, nil
+}
+
+// BuildReversibleProviders builds every read RunReversible needs, the way
+// Reconcile builds them for a reversible migration, except that the gateway
+// source's pod check is off (as BuildConvertProviders). WithGatewayService is
+// the only option it reads: it supplies the gateway service the live CR pull
+// and the secret check run over. The returned io.Closer closes every client it
+// opened; on an error nothing is left open and the closer is nil.
+func BuildReversibleProviders(g *manifest.GatewayMigration, opts ...Option) (ReversibleProviders, io.Closer, error) {
+	o := reconcileOptions{}
+	for _, opt := range opts {
+		opt(&o)
+	}
+	svc := o.svc
+	if svc == nil {
+		var err error
+		if svc, err = buildGatewayService(g); err != nil {
+			return ReversibleProviders{}, nil, err
+		}
+	}
+	gw := gatewaySourceOver(svc, g, g.Spec.DeclaredRoute().Name, false)
+	return buildReversibleProviders(g, gw, buildSecretExistenceChecker(g, svc))
 }
 
 // BuildConvertProviders builds a route conversion's providers from the manifest
