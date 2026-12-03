@@ -235,7 +235,21 @@ func holdAfter(state, file string) map[string]string {
 // folder, with the exit result.
 func (e *env) execute(t *testing.T, logName, manifest string, env map[string]string, extraArgs []string) (string, error) {
 	t.Helper()
-	return e.runKCP(t, logName, env, nil, append([]string{"migration", "cutover", "execute", "--migration-yaml", manifest}, extraArgs...)...)
+	return e.runKCP(t, logName, "", env, nil, append([]string{"migration", "cutover", "execute", "--migration-yaml", manifest}, extraArgs...)...)
+}
+
+// executeLogged is execute in a fresh working directory, so the kcp.log kcp
+// writes there holds this run only (the console output carries no
+// timestamps). It also returns that kcp.log, saved beside the run's output as
+// <logName without .log>.kcp.log.
+func (e *env) executeLogged(t *testing.T, logName, manifest string, env map[string]string, extraArgs []string) (out, kcpLog string, err error) {
+	t.Helper()
+	dir := t.TempDir()
+	out, err = e.runKCP(t, logName, dir, env, nil, append([]string{"migration", "cutover", "execute", "--migration-yaml", manifest}, extraArgs...)...)
+	raw, readErr := os.ReadFile(filepath.Join(dir, "kcp.log"))
+	require.NoError(t, readErr, "read the run's kcp.log")
+	e.saveReport(t, strings.TrimSuffix(logName, ".log")+".kcp.log", string(raw))
+	return out, string(raw), err
 }
 
 // dryRun runs execute with --dry-run.
@@ -316,16 +330,18 @@ func (e *env) executeHeld(t *testing.T, logName, manifest, state string, whileHe
 	}
 }
 
-// runKCP execs the in-pod kcp binary. Its combined output is streamed line by
-// line to onLine (nil for none) while it runs, so a test can act at a precise
-// point of the run, and is returned, logged in full and saved as logName in
-// the test's folder, with the exit result.
-func (e *env) runKCP(t *testing.T, logName string, seam map[string]string, onLine func(string), args ...string) (string, error) {
+// runKCP execs the in-pod kcp binary in dir ("" for the test's own working
+// directory). Its combined output is streamed line by line to onLine (nil for
+// none) while it runs, so a test can act at a precise point of the run, and is
+// returned, logged in full and saved as logName in the test's folder, with the
+// exit result.
+func (e *env) runKCP(t *testing.T, logName, dir string, seam map[string]string, onLine func(string), args ...string) (string, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), executeTimeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, kcpBinary, args...)
+	cmd.Dir = dir
 	cmd.Env = os.Environ()
 	desc := "kcp " + strings.Join(args, " ")
 	if len(seam) > 0 {
