@@ -1,4 +1,4 @@
-# Scanning private MSK clusters
+# Scan Private MSK Clusters Through a Lambda
 
 `kcp scan clusters --via-lambda` scans an MSK cluster from inside its VPC. kcp creates a temporary AWS Lambda function in the cluster's subnets, runs the scan there, and deletes the function. You do not need a bastion host or any other network path from your machine to the brokers.
 
@@ -38,7 +38,7 @@ Clusters are scanned one after the other, with one function each.
 
 kcp sends the function only:
 
-- Temporary AWS credentials. If yours are already temporary (SSO, an assumed role), kcp sends a fresh session of them, with your permissions. Long-lived access keys are exchanged for temporary ones with `sts:GetSessionToken`. When your credentials report an expiry time, kcp refuses them if they expire within 5 minutes and warns if they expire before the function's 15-minute timeout.
+- Temporary AWS credentials. If yours are already temporary (SSO, an assumed role), kcp sends them with your permissions, refreshed first when your credential provider supports it. Long-lived access keys are exchanged for temporary ones with `sts:GetSessionToken`. When your credentials report an expiry time, kcp refuses them if they expire within 5 minutes and warns if they expire before the function's 15-minute timeout.
 - The state and credentials entries of the cluster being scanned. Other clusters' entries are not sent.
 
 The function code is the `kcp-lambda-scanner.zip` asset of the kcp release that matches your kcp version. kcp checks it against `kcp_checksums.txt` from the same release before use. Development builds have no matching release, so pass `--lambda-zip` (see [Overrides](#overrides)). If your kcp release has no `kcp-lambda-scanner.zip` asset, build the zip and pass `--lambda-zip`.
@@ -126,7 +126,7 @@ Only the scanned cluster is updated in `kcp-state.json`. Other clusters are left
 
 ## Logs
 
-The function's `kcp.log` is appended to your local `kcp.log`, and each line is tagged `source=lambda`. Warnings from the scan are also printed to the terminal, as in a local scan, including when the scan succeeds. The returned log is capped at 1 MiB (gzipped and base64-encoded). When it is larger, the newest lines are kept. If the whole response would exceed Lambda's 6 MB limit, the log is left out first, then the per-step log tails; kcp then says so in its output.
+The function's `kcp.log` is appended to your local `kcp.log`, and each line is tagged `source=lambda`. Warnings from the scan are also printed to the terminal, as in a local scan, including when the scan succeeds. The returned log is capped at 1 MiB (gzipped and base64-encoded). When it is larger, the newest lines are kept. If the whole response would exceed Lambda's 6 MB limit, the log is left out first, then the per-step log tails. kcp then says so in its output.
 
 ## Limits and unsupported cases
 
