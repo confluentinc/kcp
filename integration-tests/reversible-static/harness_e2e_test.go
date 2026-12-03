@@ -72,10 +72,12 @@ func (e *env) reset(t *testing.T, ctx context.Context) {
 	e.restoreLink(t, ctx)
 	e.replaceRoute(t, ctx, StaticRouteOn(e.liveRoute(t, ctx), e.domains.Source, e.domains.SourceID))
 	e.requireStaticOn(t, ctx, e.domains.Source, "after the reset")
-	e.deleteAllGroups(t, sourceSide)
-	// A sync already reading a source group can re-create it on the destination
-	// after the destination's sweep, so the sweep waits out one sync interval.
-	time.Sleep(offsetSyncInterval + 2*time.Second)
+	if e.deleteAllGroups(t, sourceSide) > 0 {
+		// A sync already reading a source group can re-create it on the
+		// destination after the destination's sweep, so the sweep waits out one
+		// sync interval.
+		time.Sleep(offsetSyncInterval + 2*time.Second)
+	}
 	e.deleteAllGroups(t, destSide)
 	e.requireNoGroups(t, sourceSide)
 	e.requireNoGroups(t, destSide)
@@ -517,9 +519,9 @@ func (e *env) requireOffsetsCarried(t *testing.T, entered, left string, seeds []
 	}
 }
 
-// deleteAllGroups deletes every consumer group on side. A group whose members
-// are still leaving is retried until the deadline.
-func (e *env) deleteAllGroups(t *testing.T, side string) {
+// deleteAllGroups deletes every consumer group on side and returns how many it
+// found. A group whose members are still leaving is retried until the deadline.
+func (e *env) deleteAllGroups(t *testing.T, side string) int {
 	t.Helper()
 	listing, err := e.groupClient(t, side).ListGroupsAllBrokers(t.Context())
 	require.NoErrorf(t, err, "list the %s's groups", side)
@@ -538,6 +540,7 @@ func (e *env) deleteAllGroups(t *testing.T, side string) {
 			require.NoErrorf(t, err, "delete group %s on the %s", l.GroupID, side)
 		}
 	}
+	return len(listing)
 }
 
 // requireNoGroups asserts side has no consumer group.
@@ -589,7 +592,6 @@ func (e *env) waitGroupState(t *testing.T, side, group, state string, timeout ti
 type consoleConsumer struct {
 	cmd  *exec.Cmd
 	done chan struct{}
-	log  string
 }
 
 // startConsoleConsumer starts a kafka-console-consumer member of group on topic
@@ -605,8 +607,11 @@ func (e *env) startConsoleConsumer(t *testing.T, dir, name, bootstrap, props, gr
 		"--topic", topic, "--group", group, "--property", "print.key=true")
 	cmd.Env = os.Environ()
 	cmd.Stdout, cmd.Stderr = f, f
-	require.NoErrorf(t, cmd.Start(), "start the %s consumer", name)
-	c := &consoleConsumer{cmd: cmd, done: make(chan struct{}), log: logPath}
+	if err := cmd.Start(); err != nil {
+		_ = f.Close()
+		require.NoErrorf(t, err, "start the %s consumer", name)
+	}
+	c := &consoleConsumer{cmd: cmd, done: make(chan struct{})}
 	go func() {
 		_ = cmd.Wait()
 		_ = f.Close()
@@ -705,12 +710,12 @@ func requireFailedAt(t *testing.T, out string, err error, step string) {
 
 // snapshot saves <name>.md in the test's folder and logs the same picture: the
 // route as the live CR holds it, every link topic's row on both copies of the
-// link, and the seeds' offsets on both clusters.
-func (e *env) snapshot(t *testing.T, ctx context.Context, name, title string, seeds []seed) {
+// link, and the seeds' offsets on both clusters. Returns the rows it recorded.
+func (e *env) snapshot(t *testing.T, ctx context.Context, name, title string, seeds []seed) (src, dst map[string]string) {
 	t.Helper()
 	routeYAML, err := yaml.Marshal(e.liveRoute(t, ctx))
 	require.NoError(t, err)
-	src, dst := e.rows(t, ctx, sourceSide), e.rows(t, ctx, destSide)
+	src, dst = e.rows(t, ctx, sourceSide), e.rows(t, ctx, destSide)
 
 	var md strings.Builder
 	fmt.Fprintf(&md, "# %s\n\n`%s` · captured %s\n\n", title, t.Name(), time.Now().UTC().Format(time.RFC3339))
@@ -751,6 +756,7 @@ func (e *env) snapshot(t *testing.T, ctx context.Context, name, title string, se
 	}
 	t.Logf("\n===== WORLD STATE: %s\n%s", title, md.String())
 	e.saveReport(t, name+".md", md.String())
+	return src, dst
 }
 
 func offsetCell(o map[string]map[int32]int64, topic string, p int32) string {

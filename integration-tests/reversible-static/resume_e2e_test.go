@@ -319,8 +319,12 @@ func TestResume_MidBatch(t *testing.T) {
 	accepted := fmt.Sprintf(acceptedLine, 2)
 	require.Equal(t, 1, strings.Count(out, accepted), "run 2 must send one batch: the second")
 	require.Equal(t, 1, strings.Count(out, sendingReverseDebug), "run 2 must send exactly one reverse-and-start")
-	require.Regexp(t, regexp.QuoteMeta(sendingReverseDebug)+`.*topics=\[`+regexp.QuoteMeta(strings.Join(second, " "))+`\]`, out,
-		"run 2's one request must carry the second batch only")
+	sent := regexp.MustCompile(regexp.QuoteMeta(sendingReverseDebug) + `.*topics=\[([^\]]*)\]`).FindStringSubmatch(out)
+	require.NotNilf(t, sent, "run 2's debug output must name the topics it sent")
+	require.Equal(t, second, strings.Fields(sent[1]), "run 2's one request must carry the second batch only")
+	for _, tp := range first {
+		require.NotContainsf(t, strings.Fields(sent[1]), tp, "run 2 must not resend %s from the first batch", tp)
+	}
 
 	var awaiting []string
 	for _, tp := range first {
@@ -335,12 +339,18 @@ func TestResume_MidBatch(t *testing.T) {
 		t.Skipf("first batch settled before run 2 planned; the batch wait was not exercised")
 	}
 
-	waiting, settled := fmt.Sprintf(batchWaitingLine, len(awaiting)), fmt.Sprintf(batchSettledLine, len(awaiting))
-	waitedAt, settledAt := strings.Index(out, waiting), strings.Index(out, settled)
-	require.GreaterOrEqualf(t, waitedAt, 0, "run 2 must wait for %v, still reversing in its plan", awaiting)
+	// The waiting line prints only when a poll finds the batch unsettled, which
+	// depends on how far it got before run 2 checked, so it is reported, not
+	// required. The settled line is the ordering proof.
+	settledAt := strings.Index(out, fmt.Sprintf(batchSettledLine, len(awaiting)))
 	require.GreaterOrEqualf(t, settledAt, 0, "run 2 must confirm %v settled", awaiting)
-	require.Lessf(t, waitedAt, settledAt, "run 2 must wait for %v before it confirms them settled", awaiting)
-	require.Lessf(t, settledAt, strings.Index(out, accepted), "run 2 must wait for %v to settle before it sends the second batch", awaiting)
+	require.Lessf(t, settledAt, strings.Index(out, accepted), "run 2 must confirm %v settled before it sends the second batch", awaiting)
+	if waitedAt := strings.Index(out, fmt.Sprintf(batchWaitingLine, len(awaiting))); waitedAt >= 0 {
+		require.Lessf(t, waitedAt, settledAt, "run 2 must wait for %v before it confirms them settled", awaiting)
+		t.Logf("run 2 polled %v at least once before they settled", awaiting)
+	} else {
+		t.Logf("run 2 found %v settled on its first batch check; no waiting line", awaiting)
+	}
 
 	e.requireEndState(t, ctx, nil, "after the mid-batch resume")
 	t.Logf("\nRESULT: interrupted after the first batch, the re-run waited for %v to settle, sent only the second batch and finished the migration.", awaiting)

@@ -96,6 +96,14 @@ main() {
   done
   k exec "${RUNNER}" -- sh -c 'chmod 600 /workspace/rendered/*'
 
+  # A run cut short (Ctrl-C, a killed exec) leaves its Kafka CLI clients running
+  # in the pod, still members of their groups; the next reset could not delete
+  # those groups. pkill exits 1 when nothing matches. It is exec'd without a
+  # shell, so the pattern matches no command line but the clients'.
+  echo "Stopping Kafka clients left in the runner by an earlier run..."
+  k exec "${RUNNER}" -- pkill -KILL -f 'org[.]apache[.]kafka[.]tools[.](consumer[.]ConsoleConsumer|VerifiableProducer|VerifiableConsumer)' ||
+    echo "  none running"
+
   echo ""
   k exec "${RUNNER}" -- mkdir -p "${POD_RUN_DIR}"
 

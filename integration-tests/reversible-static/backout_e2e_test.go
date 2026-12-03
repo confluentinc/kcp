@@ -94,11 +94,13 @@ func (e *env) backOutRefusal(group string) *regexp.Regexp {
 
 // TestBackOut_RightAfterReverseAccepted: a consumer in an in-scope group reads
 // through the gateway. Run 1 toward the destination stops right after its
-// reverse-and-start is accepted, and the consumer dies behind the fence, so its
-// membership on the source stays until its session times out. Run 2, a
+// reverse-and-start is accepted. The fence cuts the consumer's heartbeats, so
+// its membership on the source lasts one session timeout from the fence; the
+// test kills it so it cannot rejoin once a later run unfences. Run 2, a
 // back-out sent straight away, is refused with the fence kept: a topic is
-// still reversing, or the group is still a member on the source. Once the rows
-// settle and the session has timed out, run 3 completes the back-out.
+// still reversing, or the group is still a member on the source. Reconcile
+// refuses an in-flight reversal rather than waiting on it. Once the rows settle
+// and the session has timed out, run 3 completes the back-out.
 func TestBackOut_RightAfterReverseAccepted(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
@@ -121,10 +123,18 @@ func TestBackOut_RightAfterReverseAccepted(t *testing.T) {
 
 	toSource, backID := e.writeManifest(t, "backout-early-back", e.domains.Source)
 	out, err = e.execute(t, "kcp-run-2-refused.log", toSource, nil, nil)
-	e.snapshot(t, ctx, "after-refusal", "AFTER the refused back-out (expect fenced on the source, every topic reversing or reversed onto the destination)", seeds)
+	src, dst := e.snapshot(t, ctx, "after-refusal", "AFTER the refused back-out (expect fenced on the source, every topic reversing or reversed onto the destination)", seeds)
 	require.Error(t, err, "a back-out sent while the flip is still settling must be refused")
 	require.Contains(t, out, planRefusedLine)
 	require.Regexp(t, e.backOutRefusal(group), out, "the refusal must name the in-flight reversal or the group still on the source")
+	// Rows only move forward, so a topic still pending after run 2 was pending
+	// when run 2 planned.
+	for _, tp := range topics {
+		if pending(rowOf(src, tp)) || pending(rowOf(dst, tp)) {
+			require.Containsf(t, out, tp+" is mid-reversal toward "+e.clusterLabel(destSide),
+				"%s was still reversing after run 2 (source row %s, destination row %s), so run 2 must refuse it as mid-reversal, not wait on it", tp, rowOf(src, tp), rowOf(dst, tp))
+		}
+	}
 	require.NotRegexp(t, `reverse-and-start accepted for \d+ topics`, out, "a refused back-out must not reverse anything")
 	require.NotContains(t, out, unfencedLine, "a refused back-out must not unfence")
 	e.requireFenced(t, ctx, e.domains.Source, "a refused back-out keeps the fence")
