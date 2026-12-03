@@ -15,6 +15,7 @@ import (
 	"github.com/confluentinc/kcp/internal/services/migplan"
 	"github.com/confluentinc/kcp/internal/services/migplan/reconcile"
 	"github.com/confluentinc/kcp/internal/services/migration/migrun"
+	"github.com/confluentinc/kcp/internal/tracing"
 )
 
 const defaultPollInterval = 2 * time.Second
@@ -205,4 +206,21 @@ func (a *RSActions) Initialize(_ context.Context, config *migrun.MigrationConfig
 	a.reporter.Success("Reversible static migration initialized for route %s: writable on %s (%s)",
 		res.Route, a.reversal.Sides.WritableDomain, a.reversal.Sides.Writable)
 	return nil
+}
+
+// Fence sets kcp's fence on the route and confirms it, unless the route already carried it at the start. A
+// patch that may have landed unconfirmed is marked migrun.ErrFenceUnconfirmed.
+func (a *RSActions) Fence(ctx context.Context, config *migrun.MigrationConfig) error {
+	if config.FencedAtStart {
+		tracing.MarkSkipped(ctx, "fenced_at_start")
+		a.reporter.Detail("Route already carries kcp's fence from an earlier run")
+		return nil
+	}
+	return a.gw.Apply(ctx, a.target(config), gateway.Transition{
+		Step:    "fence",
+		Label:   "fence",
+		Change:  fenceChange(config),
+		What:    "fenced gateway CR",
+		Applied: "Fenced gateway CR applied (every topic on the route blocked)",
+	}).ErrMarkedWith(migrun.ErrFenceUnconfirmed)
 }
