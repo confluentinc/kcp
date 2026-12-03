@@ -25,11 +25,15 @@ func TestWaitForLags_SkipsWithNothingToReverse(t *testing.T) {
 	res := planFixture()
 	res.Reversal.Reverse = nil
 	res.Reversal.SwitchOnly = []string{"a", "b"}
+	a := initialized(t, w, res)
+	r, out := capturingReporter(t)
+	a.reporter = r
 
-	require.NoError(t, initialized(t, w, res).WaitForLags(context.Background(), testPolicy()))
+	require.NoError(t, a.WaitForLags(context.Background(), testPolicy()))
 
 	assert.Zero(t, w.source.listCount())
 	assert.Zero(t, w.target.listCount())
+	assert.Equal(t, "   ↳ No topics to reverse; skipping the lag wait\n", out.String())
 }
 
 func TestWaitForLags_WaitsUntilAtOrBelowThreshold(t *testing.T) {
@@ -41,17 +45,44 @@ func TestWaitForLags_WaitsUntilAtOrBelowThreshold(t *testing.T) {
 	}
 	p := testPolicy()
 	p.LagThreshold = 3
+	a := initialized(t, w, planFixture())
+	r, out := capturingReporter(t)
+	a.reporter = r
 
-	require.NoError(t, initialized(t, w, planFixture()).WaitForLags(context.Background(), p))
+	require.NoError(t, a.WaitForLags(context.Background(), p))
 
 	assert.Equal(t, 2, w.target.listCount())
+	assert.Equal(t, "   ↳ 0 of 2 topics at or below lag 3\n   ↳ 2 of 2 topics at or below lag 3\n", out.String())
+}
+
+func TestWaitForLags_EmptyOrNegativeLagIsNotCaughtUp(t *testing.T) {
+	tests := []struct {
+		name string
+		lags []clusterlink.MirrorLag
+	}{
+		{name: "no lag entries", lags: nil},
+		{name: "a negative entry", lags: []clusterlink.MirrorLag{{Partition: 0, Lag: -1}, {Partition: 1, Lag: 0}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newWorld()
+			w.target.lists = []listResult{
+				{mirrors: append(mirrorsWithLag(0, "a"), clusterlink.MirrorTopic{MirrorTopicName: "b", MirrorLags: tt.lags})},
+				{mirrors: mirrorsWithLag(0, "a", "b")},
+			}
+
+			require.NoError(t, initialized(t, w, planFixture()).WaitForLags(context.Background(), testPolicy()))
+
+			assert.Equal(t, 2, w.target.listCount(), "b is not caught up until it reports a real lag")
+		})
+	}
 }
 
 func TestWaitForLags_SumsPartitionLagsPerTopic(t *testing.T) {
 	w := newWorld()
 	w.target.lists = []listResult{{mirrors: []clusterlink.MirrorTopic{
 		{MirrorTopicName: "a", MirrorLags: []clusterlink.MirrorLag{{Partition: 0, Lag: 2}, {Partition: 1, Lag: 2}}},
-		{MirrorTopicName: "b"},
+		{MirrorTopicName: "b", MirrorLags: []clusterlink.MirrorLag{{Partition: 0, Lag: 0}}},
 	}}, {mirrors: mirrorsWithLag(0, "a", "b")}}
 	p := testPolicy()
 	p.LagThreshold = 3
@@ -113,14 +144,34 @@ func TestWaitForLags_ReadsTheReverseOnCopy(t *testing.T) {
 	assert.Equal(t, "http://source", cfg.RestEndpoint)
 }
 
-func TestWaitForLags_CancelReturnsCtxErr(t *testing.T) {
-	w := newWorld()
-	w.target.lists = []listResult{{mirrors: mirrorsWithLag(9, "a", "b")}}
-	a := initialized(t, w, planFixture())
-	ctx, cancel := context.WithCancel(context.Background())
-	p := testPolicy()
-	p.PollInterval = 0
-	cancel()
+func TestWaitForLags_CancelDuringReadReturnsCtxErr(t *testing.T) {
+	boom := errors.New("connection refused")
+	for _, tt := range []struct {
+		name          string
+		earlierErrors int
+	}{
+		{name: "first read", earlierErrors: 0},
+		{name: "a read that would be the last allowed failure", earlierErrors: maxLagReadFailures - 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newWorld()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			reads := 0
+			w.target.list = func(context.Context, clusterlink.Config) ([]clusterlink.MirrorTopic, error) {
+				reads++
+				if reads <= tt.earlierErrors {
+					return nil, boom
+				}
+				cancel()
+				return nil, errors.New("request aborted")
+			}
 
-	require.ErrorIs(t, a.WaitForLags(ctx, p), context.Canceled)
+			err := initialized(t, w, planFixture()).WaitForLags(ctx, testPolicy())
+
+			require.ErrorIs(t, err, context.Canceled)
+			assert.NotErrorIs(t, err, boom, "a read cut short by the cancel is not counted as a failure")
+			assert.Equal(t, tt.earlierErrors+1, w.target.listCount())
+		})
+	}
 }

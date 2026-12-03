@@ -89,11 +89,16 @@ func (d Dependencies) missing() []string {
 	if d.ReadyToUnfence == nil {
 		missing = append(missing, "ReadyToUnfence")
 	}
-	if d.SourceLink.Client == nil {
-		missing = append(missing, "SourceLink.Client")
-	}
-	if d.TargetLink.Client == nil {
-		missing = append(missing, "TargetLink.Client")
+	for _, l := range []struct {
+		name string
+		link LinkCopy
+	}{{"SourceLink", d.SourceLink}, {"TargetLink", d.TargetLink}} {
+		if l.link.Client == nil {
+			missing = append(missing, l.name+".Client")
+		}
+		if c := l.link.Config; c.RestEndpoint == "" || c.ClusterID == "" || c.LinkName == "" {
+			missing = append(missing, l.name+".Config")
+		}
 	}
 	return missing
 }

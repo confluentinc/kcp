@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/confluentinc/kcp/internal/services/clusterlink"
 	"github.com/confluentinc/kcp/internal/services/gateway"
 	"github.com/confluentinc/kcp/internal/services/gateway/gatewaytest"
 	"github.com/confluentinc/kcp/internal/services/migplan"
@@ -77,6 +78,16 @@ func TestInitialize_Table(t *testing.T) {
 		assert.Nil(t, config.Topics)
 		assert.Equal(t, *res.Reversal, a.reversal)
 	})
+
+	t.Run("reports the route and the writable side", func(t *testing.T) {
+		a := newActions(newWorld(), &gatewaytest.Fake{})
+		r, out := capturingReporter(t)
+		a.reporter = r
+
+		require.NoError(t, a.Initialize(context.Background(), testConfig(), planFixture()))
+
+		assert.Equal(t, "   [OK] Reversible static migration initialized for route migration-route: writable on cc (target)\n", out.String())
+	})
 }
 
 func TestValidate_MissingDependencies(t *testing.T) {
@@ -84,13 +95,36 @@ func TestValidate_MissingDependencies(t *testing.T) {
 
 	err := a.validate()
 
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "the reversible static migration is missing dependencies: ")
-	for _, name := range []string{"Input.Route", "Gather", "ReadyToUnfence", "SourceLink.Client", "TargetLink.Client", "GatewayService"} {
-		assert.Contains(t, err.Error(), name)
-	}
+	require.EqualError(t, err, "the reversible static migration is missing dependencies: "+
+		"Input.Route, Gather, ReadyToUnfence, SourceLink.Client, SourceLink.Config, TargetLink.Client, TargetLink.Config, GatewayService")
 
 	require.NoError(t, newActions(newWorld(), &gatewaytest.Fake{}).validate())
+}
+
+func TestValidate_IncompleteLinkConfig(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		edit func(*clusterlink.Config)
+	}{
+		{name: "rest endpoint", edit: func(c *clusterlink.Config) { c.RestEndpoint = "" }},
+		{name: "cluster id", edit: func(c *clusterlink.Config) { c.ClusterID = "" }},
+		{name: "link name", edit: func(c *clusterlink.Config) { c.LinkName = "" }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for side, want := range map[reconcile.Side]string{reconcile.SideSource: "SourceLink.Config", reconcile.SideTarget: "TargetLink.Config"} {
+				d := newWorld().deps()
+				if side == reconcile.SideSource {
+					tt.edit(&d.SourceLink.Config)
+				} else {
+					tt.edit(&d.TargetLink.Config)
+				}
+
+				err := NewRSActions(fakeTransitioner(&gatewaytest.Fake{}), d).validate()
+
+				require.EqualError(t, err, "the reversible static migration is missing dependencies: "+want)
+			}
+		})
+	}
 }
 
 func TestDependencies_LinkPicksTheSide(t *testing.T) {
@@ -122,4 +156,38 @@ func TestRouteChanges(t *testing.T) {
 	assert.Equal(t, gateway.RouteChange{Edit: gateway.EditRouteFence, Artifact: []byte(testFenceYAML)}, fenceChange(config))
 	assert.Equal(t, gateway.RouteChange{Edit: gateway.EditRoute, Artifact: []byte(testSwitchoverYAML)}, switchChange(config))
 	assert.Equal(t, gateway.RouteChange{Edit: gateway.EditRoute, Artifact: []byte(testRollbackFenceYAML)}, unfenceChange(config))
+}
+
+func TestFakes_RecordCallsInOrder(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld()
+	a := newActions(w, w.recordingGateway(7))
+	config := testConfig()
+	require.NoError(t, a.Initialize(ctx, config, planFixture()))
+	target := a.target(config)
+
+	_, err := a.deps.Gather(ctx)
+	require.NoError(t, err)
+	_, err = w.target.ListMirrorTopics(ctx, a.deps.TargetLink.Config)
+	require.NoError(t, err)
+	require.NoError(t, a.gw.Apply(ctx, target, gateway.Transition{Step: "fence", Label: "fence", Change: fenceChange(config)}).Err)
+	require.NoError(t, a.gw.VerifyUnchangedSincePlan(ctx, target, "reverse"), "the run's own patch is not a change under it")
+	_, err = w.target.ReverseAndStartMirrorTopics(ctx, a.deps.TargetLink.Config, []string{"a", "b"}, clusterlink.ReverseValidateOnly())
+	require.NoError(t, err)
+	_, err = w.source.ReverseAndStartMirrorTopics(ctx, a.deps.SourceLink.Config, []string{"a"})
+	require.NoError(t, err)
+	_, err = a.deps.ReadyToUnfence(ctx, reconcile.SideTarget, []string{"a", "b"})
+	require.NoError(t, err)
+	require.NoError(t, a.gw.Apply(ctx, target, gateway.Transition{Step: "switchover", Label: "switch", Change: switchChange(config)}).Err)
+
+	assert.Equal(t, []string{
+		"gather",
+		"list:target",
+		"patch:fence",
+		"verify-unchanged",
+		"validate:target:a,b",
+		"reverse:source:a",
+		"unfence:target:a,b",
+		"patch:route",
+	}, w.callLog())
 }

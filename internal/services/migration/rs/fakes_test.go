@@ -1,9 +1,12 @@
 package rs
 
 import (
+	"bytes"
 	"context"
 	"io"
+	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/confluentinc/kcp/internal/services/clusterlink"
@@ -12,6 +15,7 @@ import (
 	"github.com/confluentinc/kcp/internal/services/migplan"
 	"github.com/confluentinc/kcp/internal/services/migplan/reconcile"
 	"github.com/confluentinc/kcp/internal/services/migration/migrun"
+	"github.com/fatih/color"
 )
 
 const testGatewayYAML = `apiVersion: platform.confluent.io/v1beta1
@@ -36,6 +40,16 @@ const (
 func testPolicy() Policy { return Policy{PollInterval: time.Millisecond} }
 
 func quietReporter() *reporter { return &reporter{out: io.Discard, err: io.Discard} }
+
+// capturingReporter writes stdout and stderr lines, uncoloured, into one buffer.
+func capturingReporter(t *testing.T) (*reporter, *bytes.Buffer) {
+	t.Helper()
+	noColor := color.NoColor
+	color.NoColor = true
+	t.Cleanup(func() { color.NoColor = noColor })
+	var buf bytes.Buffer
+	return &reporter{out: &buf, err: &buf}, &buf
+}
 
 func testInput() reconcile.ReversibleInput {
 	return reconcile.ReversibleInput{
@@ -98,20 +112,37 @@ type reverseCall struct {
 }
 
 // fakeLink is one copy of the link. The i-th ListMirrorTopics returns lists[i] (the last once they run out).
-// reverse, when set, answers ReverseAndStartMirrorTopics; otherwise every topic is accepted.
+// list, when set, answers ListMirrorTopics instead. reverse, when set, answers ReverseAndStartMirrorTopics;
+// otherwise every topic is accepted. Every call is also recorded in the world's call log.
 type fakeLink struct {
 	mu           sync.Mutex
+	side         reconcile.Side
+	record       func(string)
 	lists        []listResult
+	list         func(ctx context.Context, cfg clusterlink.Config) ([]clusterlink.MirrorTopic, error)
 	listCalls    []clusterlink.Config
 	reverse      func(ctx context.Context, topics []string, opts clusterlink.ReverseOptions) (*clusterlink.ReverseMirrorTopicsResponse, error)
 	reverseCalls []reverseCall
 }
 
-func (f *fakeLink) ListMirrorTopics(_ context.Context, cfg clusterlink.Config) ([]clusterlink.MirrorTopic, error) {
+func (f *fakeLink) log(entry string) {
+	if f.record != nil {
+		f.record(entry)
+	}
+}
+
+func (f *fakeLink) ListMirrorTopics(ctx context.Context, cfg clusterlink.Config) ([]clusterlink.MirrorTopic, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	i := len(f.listCalls)
 	f.listCalls = append(f.listCalls, cfg)
+	list := f.list
+	f.mu.Unlock()
+	f.log("list:" + string(f.side))
+	if list != nil {
+		return list(ctx, cfg)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if len(f.lists) == 0 {
 		return nil, nil
 	}
@@ -130,6 +161,11 @@ func (f *fakeLink) ReverseAndStartMirrorTopics(ctx context.Context, cfg clusterl
 	f.reverseCalls = append(f.reverseCalls, reverseCall{cfg: cfg, topics: append([]string(nil), topics...), opts: o})
 	reverse := f.reverse
 	f.mu.Unlock()
+	kind := "reverse"
+	if o.ValidateOnly {
+		kind = "validate"
+	}
+	f.log(kind + ":" + string(f.side) + ":" + strings.Join(topics, ","))
 	if reverse != nil {
 		return reverse(ctx, topics, o)
 	}
@@ -156,7 +192,16 @@ func mirrorsWithLag(lag int, topics ...string) []clusterlink.MirrorTopic {
 	return out
 }
 
-// world is everything the state machine reads and writes besides the gateway.
+// world is everything the state machine reads and writes besides the gateway. calls is the order of every
+// call into the world, and into a gateway built by recordingGateway:
+//
+//	gather                    Gather
+//	unfence:<side>:<topics>   ReadyToUnfence onto side
+//	list:<side>               ListMirrorTopics on side's copy
+//	validate:<side>:<topics>  ReverseAndStartMirrorTopics with ValidateOnly on side's copy
+//	reverse:<side>:<topics>   ReverseAndStartMirrorTopics on side's copy
+//	verify-unchanged          the gateway generation read
+//	patch:<field>             a route patch: "fence" for the fence, "route" for a whole-route replace
 type world struct {
 	source, target *fakeLink
 	plan           *reconcile.Plan
@@ -164,6 +209,9 @@ type world struct {
 	gathers        int
 	unfence        func(ctx context.Context, onto reconcile.Side, topics []string) (reconcile.Report, error)
 	unfenceCalls   []unfenceCall
+
+	mu    sync.Mutex
+	calls []string
 }
 
 type unfenceCall struct {
@@ -172,7 +220,48 @@ type unfenceCall struct {
 }
 
 func newWorld() *world {
-	return &world{source: &fakeLink{}, target: &fakeLink{}}
+	w := &world{}
+	w.source = &fakeLink{side: reconcile.SideSource, record: w.record}
+	w.target = &fakeLink{side: reconcile.SideTarget, record: w.record}
+	return w
+}
+
+func (w *world) record(entry string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.calls = append(w.calls, entry)
+}
+
+func (w *world) callLog() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]string(nil), w.calls...)
+}
+
+// recordingGateway is a gateway fake at generation that logs each generation read and route patch into the
+// world's call log. Each patch lands and moves the generation on by one, so the run's own writes never look
+// like someone else's.
+func (w *world) recordingGateway(generation int64) *gatewaytest.Fake {
+	var mu sync.Mutex
+	return &gatewaytest.Fake{
+		GetGatewayGenerationFn: func(context.Context, string, string) (int64, error) {
+			w.record("verify-unchanged")
+			mu.Lock()
+			defer mu.Unlock()
+			return generation, nil
+		},
+		PatchRouteGenFn: func(_ context.Context, _, _ string, rp gateway.RoutePatch, configID string, _ int64) (gateway.PatchResult, error) {
+			field := rp.Field
+			if field == "" {
+				field = "route"
+			}
+			w.record("patch:" + field)
+			mu.Lock()
+			defer mu.Unlock()
+			generation++
+			return gateway.PatchResult{ConfigID: configID, Generation: generation}, nil
+		},
+	}
 }
 
 func (w *world) deps() Dependencies {
@@ -180,10 +269,12 @@ func (w *world) deps() Dependencies {
 	return Dependencies{
 		Input: in,
 		Gather: func(context.Context) (*reconcile.Plan, error) {
+			w.record("gather")
 			w.gathers++
 			return w.plan, w.gatherErr
 		},
 		ReadyToUnfence: func(ctx context.Context, onto reconcile.Side, topics []string) (reconcile.Report, error) {
+			w.record("unfence:" + string(onto) + ":" + strings.Join(topics, ","))
 			w.unfenceCalls = append(w.unfenceCalls, unfenceCall{onto: onto, topics: append([]string(nil), topics...)})
 			if w.unfence != nil {
 				return w.unfence(ctx, onto, topics)

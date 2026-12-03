@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/confluentinc/kcp/internal/services/clusterlink"
 	"github.com/confluentinc/kcp/internal/tracing"
 	"go.opentelemetry.io/otel/attribute"
 )
@@ -13,7 +14,8 @@ const maxLagReadFailures = 3
 
 // WaitForLags polls the mirror lag of the topics to reverse on the copy they are reversed on until every topic's
 // lag, summed over its partitions, is at or below p.LagThreshold. A topic with no mirror row there is an error:
-// the world changed since the plan, and no row is not zero lag.
+// the world changed since the plan, and no row is not zero lag. A row whose lag is not known yet (see
+// lagAtOrBelow) is not caught up, and the wait keeps polling.
 func (a *RSActions) WaitForLags(ctx context.Context, p Policy) error {
 	topics := a.reversal.Reverse
 	if len(topics) == 0 {
@@ -47,21 +49,17 @@ func (a *RSActions) WaitForLags(ctx context.Context, p Policy) error {
 				"attempt", failures, "maxAttempts", maxLagReadFailures, "error", err)
 		} else {
 			failures = 0
-			lags := make(map[string]int, len(mirrors))
+			rows := make(map[string]bool, len(mirrors))
 			for _, m := range mirrors {
-				sum := 0
-				for _, l := range m.MirrorLags {
-					sum += l.Lag
-				}
-				lags[m.MirrorTopicName] = sum
+				rows[m.MirrorTopicName] = lagAtOrBelow(m.MirrorLags, p.LagThreshold)
 			}
 			caughtUp := 0
 			for _, t := range topics {
-				lag, ok := lags[t]
-				if !ok {
+				ok, found := rows[t]
+				if !found {
 					return fmt.Errorf("%s has no mirror row on %s", t, a.deps.Input.ClusterLabel(side))
 				}
-				if lag <= p.LagThreshold {
+				if ok {
 					caughtUp++
 				}
 			}
@@ -74,4 +72,20 @@ func (a *RSActions) WaitForLags(ctx context.Context, p Policy) error {
 			return err
 		}
 	}
+}
+
+// lagAtOrBelow is true only for a row that reports at least one partition's lag, none negative, summing to at
+// most threshold. An empty or negative lag is one the link has not measured, not zero lag.
+func lagAtOrBelow(lags []clusterlink.MirrorLag, threshold int) bool {
+	if len(lags) == 0 {
+		return false
+	}
+	sum := 0
+	for _, l := range lags {
+		if l.Lag < 0 {
+			return false
+		}
+		sum += l.Lag
+	}
+	return sum <= threshold
 }
