@@ -217,7 +217,7 @@ func (r ReversibleRouteRef) DomainFor(clusterID string) string {
 type ReversibleStaticPolicies struct {
 	// LagThreshold is per topic: the sum of its partitions' mirror lags on the
 	// copy being made writable.
-	LagThreshold int `yaml:"lagThreshold,omitempty" json:"lagThreshold,omitempty"`
+	LagThreshold     int `yaml:"lagThreshold,omitempty" json:"lagThreshold,omitempty"`
 	ReverseBatchSize int `yaml:"reverseBatchSize,omitempty" json:"reverseBatchSize,omitempty"`
 	// RolloutTimeout bounds the gateway rollout. 0 means no deadline.
 	RolloutTimeout time.Duration `yaml:"rolloutTimeout,omitempty" json:"rolloutTimeout,omitempty"`

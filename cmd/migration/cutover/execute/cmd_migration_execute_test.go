@@ -975,7 +975,7 @@ func TestExecute_BuildsOneGatewayServicePerRun(t *testing.T) {
 	svc, shared := shareGatewayService(g, deps)
 	got, err := shared.gateway(g)
 	require.NoError(t, err)
-	_, err = shared.convert(g, shared.convertOver)
+	_, err = shared.convert(g, shared.sharedK8s)
 	require.NoError(t, err)
 
 	assert.Equal(t, 1, builds, "the service is built once per run")
@@ -1012,7 +1012,7 @@ func TestShareGatewayService_ABuildFailureSharesNothing(t *testing.T) {
 	svc, shared := shareGatewayService(g, deps)
 
 	assert.Nil(t, svc)
-	assert.Nil(t, shared.convertOver)
+	assert.Nil(t, shared.sharedK8s)
 }
 
 // reversibleManifest is a valid reversibleStaticMigration manifest.
@@ -1087,29 +1087,10 @@ func fatalDeps(t *testing.T) executorDependencies {
 			t.Fatal("convert services built")
 			return convertServices{}, nil
 		},
-	}
-}
-
-func TestExecute_ReversibleStaticRefusedWithoutDryRun(t *testing.T) {
-	cmd := newMigrationExecuteCmd(fatalDeps(t))
-	var out strings.Builder
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-	cmd.SetArgs([]string{"--migration-yaml", reversibleManifest(t)})
-	err := cmd.Execute()
-	require.ErrorIs(t, err, errReversibleNotExecutable)
-	assert.NotContains(t, out.String(), "Migration completed")
-}
-
-func TestExecutePlan_ReversibleStaticRefused(t *testing.T) {
-	for _, nothingToDo := range []bool{false, true} {
-		var out strings.Builder
-		cmd := &cobra.Command{}
-		cmd.SetOut(&out)
-		res := &migplan.Result{Mode: reconcile.ModeReversibleStatic, NothingToDo: nothingToDo}
-		err := executePlan(cmd, gatewayOf(t, manifest.MigrationTypeReversibleStatic), &migrun.MigrationConfig{}, res, fatalDeps(t))
-		require.ErrorIs(t, err, errReversibleNotExecutable, "nothingToDo=%v", nothingToDo)
-		assert.NotContains(t, out.String(), "completed", "nothingToDo=%v", nothingToDo)
+		reversible: func(*manifest.GatewayMigration, *gateway.K8sService) (reversibleServices, error) {
+			t.Fatal("reversible services built")
+			return reversibleServices{}, nil
+		},
 	}
 }
 

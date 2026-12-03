@@ -40,10 +40,6 @@ var (
 	offsetSyncConcurrencyOverride           int
 )
 
-// errReversibleNotExecutable refuses a real run of the one type that reconciles
-// and dry-runs but has no state machine yet.
-var errReversibleNotExecutable = errors.New("reversibleStaticMigration can't be executed yet: its state machine isn't built; run with --dry-run to see the plan")
-
 const executeLong = `Execute a migration: run the cutover described by a migration manifest.
 
 Every run reads the manifest and the live state of the gateway and the cluster
@@ -158,9 +154,6 @@ func runMigrationExecute(cmd *cobra.Command, args []string, deps executorDepende
 	if errs := g.Spec.ValidatePolicies(); len(errs) > 0 {
 		return manifest.JoinProblems("the effective migration policy (manifest defaults with command-line overrides applied)", errs)
 	}
-	if !dryRun && g.Spec.MigrationType() == manifest.MigrationTypeReversibleStatic {
-		return errReversibleNotExecutable
-	}
 
 	// --dry-run stops here: the reconcile step is self-contained (it opens its
 	// own live Gateway CR + source/target/cluster-link reads directly from the
@@ -254,12 +247,6 @@ func executePlan(
 	if err := checkPlanMode(t, reconcileResult); err != nil {
 		return err
 	}
-	// Refused before the nothing-to-do branch, so this type never reports a
-	// completed migration.
-	if t == manifest.MigrationTypeReversibleStatic {
-		return errReversibleNotExecutable
-	}
-
 	// Nothing to do: every topic is already migrated and no offset-sync
 	// restore is owed — or, for a conversion, the route is already static on
 	// its target. No state machine runs and no service is built.
@@ -281,6 +268,8 @@ func executePlan(
 		return runConvertBranch(cmd, g, config, reconcileResult, deps)
 	case manifest.MigrationTypeStatic:
 		return runStaticBranch(cmd, g, config, reconcileResult, deps)
+	case manifest.MigrationTypeReversibleStatic:
+		return runReversibleBranch(cmd, g, config, reconcileResult, deps)
 	default:
 		return fmt.Errorf("internal error: no state machine for migration type %q", t)
 	}
