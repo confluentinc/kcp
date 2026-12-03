@@ -196,7 +196,7 @@ func (o *RSOrchestrator) handleStepFailure(ctx context.Context, step WorkflowSte
 			return stepFailure
 		}
 		if !o.config.RollbackAllowed {
-			o.reporter.warn("%s", gateway.FenceKeptWarning(rollbackForbiddenReason))
+			o.reporter.warn("%s", gateway.FenceKeptWarning(RollbackForbiddenReason))
 			return stepFailure
 		}
 		return o.removeUnconfirmedFence(ctx, stepFailure)
@@ -227,7 +227,7 @@ func (o *RSOrchestrator) handleStepFailure(ctx context.Context, step WorkflowSte
 
 	reason := rollbackReason(step, stepErr)
 	if !o.config.RollbackAllowed {
-		o.reporter.warn("%s — keeping the fence: %s", reason, rollbackForbiddenReason)
+		o.reporter.warn("%s — keeping the fence: %s", reason, RollbackForbiddenReason)
 		return stepFailure
 	}
 
@@ -284,8 +284,8 @@ func (o *RSOrchestrator) fenceKeptUnchecked(stepFailure, err error) error {
 		stepFailure, o.actions.deps.Input.ClusterLabel(o.actions.reversal.Sides.Bound), err)
 }
 
-// rollbackForbiddenReason is why a failure keeps the fence when reconcile forbade a rollback.
-const rollbackForbiddenReason = "reconcile did not allow a rollback for this run (a back-out, or a topic already reversed or reversing at the start). Resolve the failure, then re-run"
+// RollbackForbiddenReason is why a failure keeps the fence when reconcile forbade a rollback.
+const RollbackForbiddenReason = "reconcile did not allow a rollback for this run (a back-out, or a topic already reversed or reversing at the start). Resolve the failure, then re-run"
 
 // rollbackReason names a rollback's cause for the user.
 func rollbackReason(step WorkflowStep, err error) string {
@@ -295,10 +295,15 @@ func rollbackReason(step WorkflowStep, err error) string {
 	return strings.ToUpper(step.Description[:1]) + step.Description[1:] + " failed"
 }
 
-// pastLineRemediation is what a run that keeps the fence after submitting a reverse-and-start tells the user. Moving
-// back means making the other side writable again, which on a back-out is not the side the route is bound to.
+// PastLineRemediation is what a run that keeps the fence after submitting a reverse-and-start tells the user, where
+// mirrorDomain is the streaming domain that moving back makes writable again.
+func PastLineRemediation(mirrorDomain string) string {
+	return fmt.Sprintf("reverse-and-start was submitted, so kcp keeps the fence and does not undo it. Re-run the same command to finish the migration, or set writableOn to %q and re-run to move back", mirrorDomain)
+}
+
+// pastLineRemediation moves back to the mirror side, which on a back-out is not the side the route is bound to.
 func pastLineRemediation(sides reconcile.Sides) string {
-	return fmt.Sprintf("reverse-and-start was submitted, so kcp keeps the fence and does not undo it. Re-run the same command to finish the migration, or set writableOn to %q and re-run to move back", sides.MirrorDomain)
+	return PastLineRemediation(sides.MirrorDomain)
 }
 
 func (o *RSOrchestrator) keepFencePastLine(stepFailure error) error {

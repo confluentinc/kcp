@@ -283,7 +283,7 @@ func TestExecute_BackOut(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), killpoint.FailEnvVar)
 		assert.Equal(t, []string{"list:target"}, w.callLog(), "no unfence check and no patch")
-		assert.Contains(t, run.out.String(), "Verifying fence failed — keeping the fence: "+rollbackForbiddenReason)
+		assert.Contains(t, run.out.String(), "Verifying fence failed — keeping the fence: "+RollbackForbiddenReason)
 		assert.Equal(t, StateFenced, run.state())
 	})
 
@@ -398,7 +398,7 @@ func TestHandleStepFailure_EarlierRunsFenceRollbackForbiddenKeepsFence(t *testin
 	require.Error(t, run.execute(context.Background(), res))
 
 	assert.Equal(t, []string{"list:target"}, w.callLog(), "no unfence check and no unfence")
-	assert.Contains(t, run.out.String(), "Fencing route failed — keeping the fence: "+rollbackForbiddenReason)
+	assert.Contains(t, run.out.String(), "Fencing route failed — keeping the fence: "+RollbackForbiddenReason)
 	assert.Equal(t, StateLagsOK, run.state())
 }
 
@@ -525,7 +525,7 @@ func TestHandleStepFailure_RollbackForbiddenKeepsFence(t *testing.T) {
 	require.Error(t, run.execute(context.Background(), res))
 
 	assert.Equal(t, []string{"list:target", "patch:fence"}, w.callLog(), "no unfence check and no unfence")
-	assert.Contains(t, run.out.String(), "Verifying fence failed — keeping the fence: "+rollbackForbiddenReason)
+	assert.Contains(t, run.out.String(), "Verifying fence failed — keeping the fence: "+RollbackForbiddenReason)
 	assert.Equal(t, StateFenced, run.state())
 }
 
@@ -925,7 +925,7 @@ func TestHandleStepFailure_FenceUnconfirmedRollsBackIfAllowed(t *testing.T) {
 
 		require.ErrorIs(t, err, migrun.ErrFenceUnconfirmed)
 		assert.Equal(t, []string{"list:target", "patch:fence"}, w.callLog())
-		assert.Contains(t, run.out.String(), gateway.FenceKeptWarning(rollbackForbiddenReason))
+		assert.Contains(t, run.out.String(), gateway.FenceKeptWarning(RollbackForbiddenReason))
 	})
 
 	for name, tt := range map[string]struct {
@@ -1089,6 +1089,11 @@ func TestPastLineRemediation(t *testing.T) {
 	want := `reverse-and-start was submitted, so kcp keeps the fence and does not undo it. Re-run the same command to finish the migration, or set writableOn to "cp" and re-run to move back`
 	assert.Equal(t, want, pastLineRemediation(forward), "a forward run moves back to the side the route is bound to")
 	assert.Equal(t, want, pastLineRemediation(back), "a back-out moves back to the other side, not the one it is bound to")
+	assert.Equal(t, want, PastLineRemediation("cp"))
+}
+
+func TestRollbackForbiddenReason(t *testing.T) {
+	assert.Equal(t, "reconcile did not allow a rollback for this run (a back-out, or a topic already reversed or reversing at the start). Resolve the failure, then re-run", RollbackForbiddenReason)
 }
 
 func TestStoppedAt_Table(t *testing.T) {
