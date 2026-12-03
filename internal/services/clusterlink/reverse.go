@@ -15,12 +15,17 @@ type ReverseMirrorTopicsResponse struct {
 	Data []promoteEntry `json:"data"`
 }
 
-// Failed returns the topics the cluster refused, with their error messages.
+// Failed returns the topics the cluster refused, with their error messages, or the error code when a refusal
+// carries no message.
 func (r *ReverseMirrorTopicsResponse) Failed() map[string]string {
 	failed := map[string]string{}
 	for _, d := range r.Data {
 		if d.ErrorCode != 0 || d.ErrorMessage != "" {
-			failed[d.MirrorTopicName] = d.ErrorMessage
+			msg := d.ErrorMessage
+			if msg == "" {
+				msg = fmt.Sprintf("error code %d", d.ErrorCode)
+			}
+			failed[d.MirrorTopicName] = msg
 		}
 	}
 	return failed
@@ -45,7 +50,7 @@ func ReverseValidateOnly() ReverseOption {
 
 // ReverseCheckBeforeResend runs check immediately before each reverse request sent again after a retryable
 // failure. The first request is the caller's to check. A check that fails stops the call with no further
-// request: its error is returned (wrapped) and is not retried.
+// request: its error is returned (wrapped) and is not retried, unless internal/retry would retry it itself.
 func ReverseCheckBeforeResend(check func(ctx context.Context) error) ReverseOption {
 	return func(o *ReverseOptions) { o.BeforeResend = check }
 }
