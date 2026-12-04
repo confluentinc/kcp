@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	kafkatypes "github.com/aws/aws-sdk-go-v2/service/kafka/types"
 	"github.com/confluentinc/kcp/internal/state/migrate"
 	"github.com/confluentinc/kcp/internal/types"
 	"github.com/stretchr/testify/assert"
@@ -69,6 +70,26 @@ func TestFindClusterAndNetwork(t *testing.T) {
 	require.ErrorContains(t, err, "kcp discover")
 	_, err = FindCluster(&types.State{}, arnA)
 	require.ErrorContains(t, err, "kcp discover")
+}
+
+// A serverless cluster's VPC configs may be in different VPCs: only the first is used, never a
+// merge (discover's ClusterNetworking merges them).
+func TestClusterNetworkServerlessUsesFirstVpcConfig(t *testing.T) {
+	c, err := FindCluster(testState(), arnA)
+	require.NoError(t, err)
+	c.AWSClientInformation.ClusterNetworking.SubnetIds = []string{"subnet-1", "subnet-2"}
+	c.AWSClientInformation.ClusterNetworking.SecurityGroups = []string{"sg-1", "sg-2"}
+	c.AWSClientInformation.MskClusterConfig.Serverless = &kafkatypes.Serverless{VpcConfigs: []kafkatypes.VpcConfig{
+		{SubnetIds: []string{"subnet-1"}, SecurityGroupIds: []string{"sg-1"}},
+		{SubnetIds: []string{"subnet-2"}, SecurityGroupIds: []string{"sg-2"}},
+	}}
+	subnets, sgs := ClusterNetwork(c)
+	assert.Equal(t, []string{"subnet-1"}, subnets)
+	assert.Equal(t, []string{"sg-1"}, sgs)
+
+	subnets, sgs = ServerlessNetwork(arnA, nil)
+	assert.Empty(t, subnets)
+	assert.Empty(t, sgs)
 }
 
 func TestBuildEvent(t *testing.T) {
