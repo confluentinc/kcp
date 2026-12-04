@@ -457,6 +457,18 @@ func TestHandleStepFailure_PastTheLineKeepsFence(t *testing.T) {
 			wantSubmitted: true, wantState: StateReversed,
 		},
 		{
+			name: "submitted: a link copy gone while settling",
+			edit: func(w *world, _ context.CancelFunc) {
+				w.settled = func(_ context.Context, onto reconcile.Side, topics []string) (reconcile.Report, []string, error) {
+					f := reversingOntoTarget(topics...)
+					f.SourceLink = reconcile.LinkCopy{}
+					report, unsettled := reconcile.CheckSettled(testInput(), onto, f, topics)
+					return report, unsettled, nil
+				}
+			},
+			wantSubmitted: true, wantState: StateReversed,
+		},
+		{
 			name: "submitted: cancelled in the settle wait",
 			edit: func(w *world, cancel context.CancelFunc) {
 				w.settled = func(ctx context.Context, _ reconcile.Side, _ []string) (reconcile.Report, []string, error) {

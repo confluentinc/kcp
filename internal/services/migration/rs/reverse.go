@@ -167,7 +167,8 @@ func (a *RSActions) AwaitSettled(ctx context.Context, config *migrun.MigrationCo
 }
 
 // awaitSettled polls until topics are settled writable on the writable side, with no deadline: kcp cannot predict
-// how long a reversal takes. The first read error fails the step.
+// how long a reversal takes. The first read error fails the step, and so does a refusal from before the per-topic
+// check (a link copy gone), which waiting cannot clear.
 func (a *RSActions) awaitSettled(ctx context.Context, topics []string, p Policy) error {
 	writable := a.reversal.Sides.Writable
 	label := a.deps.Input.ClusterLabel(writable)
@@ -180,11 +181,10 @@ func (a *RSActions) awaitSettled(ctx context.Context, topics []string, p Policy)
 			a.reporter.Detail("%d topic(s) settled writable on %s", len(topics), label)
 			return nil
 		}
-		if len(unsettled) > 0 {
-			a.reporter.Detail("%d of %d topics settled writable on %s", len(topics)-len(unsettled), len(topics), label)
-		} else {
-			a.reporter.Detail("Not settled yet on %s: %s", label, strings.Join(failedChecks(report), "; "))
+		if len(unsettled) == 0 {
+			return fmt.Errorf("checking that the reversal settled on %s:\n%s", label, strings.Join(failedChecks(report), "\n"))
 		}
+		a.reporter.Detail("%d of %d topics settled writable on %s", len(topics)-len(unsettled), len(topics), label)
 		if err := tracing.Wait(ctx, "settle_poll", p.interval()); err != nil {
 			return err
 		}

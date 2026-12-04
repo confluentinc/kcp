@@ -328,9 +328,6 @@ func TestAwaitSettled_PollsUntilSettled(t *testing.T) {
 		unsettled []string
 	}{
 		{notSettled("a", "b"), []string{"a", "b"}},
-		{reconcile.Report{Preconditions: []reconcile.PreconditionResult{
-			{Name: "both copies of the link exist", Detail: "the source copy of the link rev-link was not found"},
-		}}, nil},
 		{notSettled("b"), []string{"b"}},
 		{},
 	}
@@ -344,9 +341,8 @@ func TestAwaitSettled_PollsUntilSettled(t *testing.T) {
 
 	require.NoError(t, run.a.AwaitSettled(context.Background(), run.config, testPolicy()))
 
-	assert.Equal(t, []string{"settled:target:a,b", "settled:target:a,b", "settled:target:a,b", "settled:target:a,b"}, w.log.Entries())
+	assert.Equal(t, []string{"settled:target:a,b", "settled:target:a,b", "settled:target:a,b"}, w.log.Entries())
 	assert.Equal(t, "   ↳ 0 of 2 topics settled writable on the target cluster (lkc-tgt)\n"+
-		"   ↳ Not settled yet on the target cluster (lkc-tgt): both copies of the link exist: the source copy of the link rev-link was not found\n"+
 		"   ↳ 1 of 2 topics settled writable on the target cluster (lkc-tgt)\n"+
 		"   ↳ 2 topic(s) settled writable on the target cluster (lkc-tgt)\n", run.out.String())
 }
@@ -370,6 +366,28 @@ func TestAwaitSettled_ReadErrorFailsAtOnce(t *testing.T) {
 	require.ErrorIs(t, err, readErr)
 	assert.EqualError(t, err, "checking that the reversal settled on the target cluster (lkc-tgt): describing topics: 500")
 	assert.Equal(t, 2, reads)
+}
+
+func TestAwaitSettled_LinkCopyGoneFailsAtOnce(t *testing.T) {
+	w := newWorld()
+	reads := 0
+	w.settled = func(_ context.Context, onto reconcile.Side, topics []string) (reconcile.Report, []string, error) {
+		reads++
+		f := reversingOntoTarget("a", "b")
+		if reads > 1 {
+			f.TargetLink = reconcile.LinkCopy{}
+		}
+		report, unsettled := reconcile.CheckSettled(testInput(), onto, f, topics)
+		return report, unsettled, nil
+	}
+	run := newRun(t, w, w.gateway())
+	run.at(t, planFixture())
+
+	err := run.a.AwaitSettled(context.Background(), run.config, testPolicy())
+
+	assert.EqualError(t, err, "checking that the reversal settled on the target cluster (lkc-tgt):\n"+
+		"both copies of the link exist: the target copy of the link rev-link was not found on the target cluster (lkc-tgt)")
+	assert.Equal(t, 2, reads, "no read after the copy is gone")
 }
 
 func TestAwaitSettled_WaitsForAnEarlierRunsReversal(t *testing.T) {

@@ -188,6 +188,22 @@ func notSettled(topics ...string) reconcile.Report {
 	}}
 }
 
+// reversingOntoTarget is the unfence facts with topics mid-reversal onto the target, for the real settle check.
+func reversingOntoTarget(topics ...string) reconcile.ReversibleFacts {
+	rows := func(s reconcile.RowStatus) map[string]reconcile.MirrorRow {
+		out := map[string]reconcile.MirrorRow{}
+		for _, t := range topics {
+			out[t] = reconcile.MirrorRow{Status: s}
+		}
+		return out
+	}
+	return reconcile.ReversibleFacts{
+		SourceTopics: topics, TargetTopics: topics,
+		SourceLink: reconcile.LinkCopy{Found: true, Rows: rows(reconcile.RowPendingMirror)},
+		TargetLink: reconcile.LinkCopy{Found: true, Rows: rows(reconcile.RowPendingStopped)},
+	}
+}
+
 func refuseA(context.Context, reconcile.Side, []string) (reconcile.Report, error) {
 	return notSettled("a"), nil
 }
