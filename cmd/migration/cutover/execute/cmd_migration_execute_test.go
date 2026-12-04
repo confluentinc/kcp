@@ -184,7 +184,7 @@ func TestExecute_VisibleFlagSurface(t *testing.T) {
 	})
 	assert.ElementsMatch(t, []string{
 		"migration-yaml",
-		"lag-threshold", "promote-batch-size", "rollout-timeout",
+		"lag-threshold", "promote-batch-size", "reverse-batch-size", "rollout-timeout",
 		"detect-unrouted-producers-duration", "consumer-offset-sync-drain-duration",
 		"hot-reload-timeout", "gateway-config-port", "dry-run",
 		"detect-unrouted-commits-duration", "offset-sync-concurrency",
@@ -875,6 +875,8 @@ func TestApplyPolicyOverrides_RejectsInapplicableFlag(t *testing.T) {
 		{"consumer-offset-sync-drain-duration", "5s", manifest.MigrationTypeDynamic},
 		{"detect-unrouted-commits-duration", "30s", manifest.MigrationTypeStatic},
 		{"offset-sync-concurrency", "4", manifest.MigrationTypeDynamic},
+		{"reverse-batch-size", "2", manifest.MigrationTypeDynamic},
+		{"reverse-batch-size", "2", manifest.MigrationTypeDynamicToStatic},
 	}
 	for _, c := range cases {
 		t.Run(c.flag+"/"+string(c.mt), func(t *testing.T) {
@@ -973,7 +975,7 @@ func TestExecute_BuildsOneGatewayServicePerRun(t *testing.T) {
 	svc, shared := shareGatewayService(g, deps)
 	got, err := shared.gateway(g)
 	require.NoError(t, err)
-	_, err = shared.convert(g, shared.convertOver)
+	_, err = shared.convert(g, shared.sharedK8s)
 	require.NoError(t, err)
 
 	assert.Equal(t, 1, builds, "the service is built once per run")
@@ -1010,7 +1012,7 @@ func TestShareGatewayService_ABuildFailureSharesNothing(t *testing.T) {
 	svc, shared := shareGatewayService(g, deps)
 
 	assert.Nil(t, svc)
-	assert.Nil(t, shared.convertOver)
+	assert.Nil(t, shared.sharedK8s)
 }
 
 // reversibleManifest is a valid reversibleStaticMigration manifest.
@@ -1085,29 +1087,10 @@ func fatalDeps(t *testing.T) executorDependencies {
 			t.Fatal("convert services built")
 			return convertServices{}, nil
 		},
-	}
-}
-
-func TestExecute_ReversibleStaticRefusedWithoutDryRun(t *testing.T) {
-	cmd := newMigrationExecuteCmd(fatalDeps(t))
-	var out strings.Builder
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-	cmd.SetArgs([]string{"--migration-yaml", reversibleManifest(t)})
-	err := cmd.Execute()
-	require.ErrorIs(t, err, errReversibleNotExecutable)
-	assert.NotContains(t, out.String(), "Migration completed")
-}
-
-func TestExecutePlan_ReversibleStaticRefused(t *testing.T) {
-	for _, nothingToDo := range []bool{false, true} {
-		var out strings.Builder
-		cmd := &cobra.Command{}
-		cmd.SetOut(&out)
-		res := &migplan.Result{Mode: reconcile.ModeReversibleStatic, NothingToDo: nothingToDo}
-		err := executePlan(cmd, gatewayOf(t, manifest.MigrationTypeReversibleStatic), &migrun.MigrationConfig{}, res, fatalDeps(t))
-		require.ErrorIs(t, err, errReversibleNotExecutable, "nothingToDo=%v", nothingToDo)
-		assert.NotContains(t, out.String(), "completed", "nothingToDo=%v", nothingToDo)
+		reversible: func(*manifest.GatewayMigration, *gateway.K8sService) (reversibleServices, error) {
+			t.Fatal("reversible services built")
+			return reversibleServices{}, nil
+		},
 	}
 }
 
@@ -1143,18 +1126,37 @@ func TestReportDryRun_OK(t *testing.T) {
 	assert.Contains(t, out.String(), "dry-run complete: reconcile plan produced for cp-to-cc")
 }
 
-func TestApplyPolicyOverrides_ReversibleStaticTakesOnlyCommonFlags(t *testing.T) {
+func TestApplyPolicyOverrides_ReversibleStatic(t *testing.T) {
 	cmd := newExecuteCmd(t)
-	require.NoError(t, cmd.Flags().Set("hot-reload-timeout", "45s"))
+	require.NoError(t, cmd.Flags().Set("lag-threshold", "5"))
+	require.NoError(t, cmd.Flags().Set("reverse-batch-size", "2"))
+	require.NoError(t, cmd.Flags().Set("rollout-timeout", "3m"))
+	require.NoError(t, cmd.Flags().Set("hot-reload-timeout", "20s"))
 	require.NoError(t, cmd.Flags().Set("gateway-config-port", "9181"))
 	g := gatewayOf(t, manifest.MigrationTypeReversibleStatic)
 	require.NoError(t, applyPolicyOverrides(cmd, g))
-	assert.Equal(t, manifest.CommonPolicies{HotReloadTimeout: 45 * time.Second, GatewayConfigPort: 9181}, g.Spec.ReversibleStaticMigration.Policies.CommonPolicies)
+	assert.Equal(t, manifest.ReversibleStaticPolicies{
+		LagThreshold:     5,
+		ReverseBatchSize: 2,
+		RolloutTimeout:   3 * time.Minute,
+		CommonPolicies:   manifest.CommonPolicies{HotReloadTimeout: 20 * time.Second, GatewayConfigPort: 9181},
+	}, g.Spec.ReversibleStaticMigration.Policies)
+
+	cmd = newExecuteCmd(t)
+	require.NoError(t, cmd.Flags().Set("reverse-batch-size", "0"))
+	g = gatewayOf(t, manifest.MigrationTypeReversibleStatic)
+	g.Spec.ReversibleStaticMigration.Policies = manifest.ReversibleStaticPolicies{LagThreshold: 4, ReverseBatchSize: 9}
+	require.NoError(t, applyPolicyOverrides(cmd, g))
+	assert.Equal(t, 0, g.Spec.ReversibleStaticMigration.Policies.ReverseBatchSize)
+	assert.Equal(t, 4, g.Spec.ReversibleStaticMigration.Policies.LagThreshold)
+
+	cmd = newExecuteCmd(t)
+	require.NoError(t, cmd.Flags().Set("reverse-batch-size", "2"))
+	err := applyPolicyOverrides(cmd, gatewayOf(t, manifest.MigrationTypeStatic))
+	require.ErrorContains(t, err, "--reverse-batch-size does not apply to a staticMigration (it applies to: reversibleStaticMigration)")
 
 	for flag, val := range map[string]string{
-		"lag-threshold":                       "1",
-		"promote-batch-size":                  "1",
-		"rollout-timeout":                     "10m",
+		"promote-batch-size":                  "2",
 		"detect-unrouted-producers-duration":  "30s",
 		"consumer-offset-sync-drain-duration": "5s",
 		"detect-unrouted-commits-duration":    "30s",

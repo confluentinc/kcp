@@ -3,10 +3,20 @@ package reconcile
 import "fmt"
 
 const (
-	// RsUnfenceCheckName names CheckReadyToUnfence's per-topic check.
+	// RsUnfenceCheckName names CheckSettled's and CheckReadyToUnfence's per-topic check.
 	RsUnfenceCheckName       = "every topic is settled writable on the cluster the unfenced route points at"
 	rsUnfenceCopiesCheckName = "both copies of the link exist"
 )
+
+// CheckSettled decides whether every topic in topics is settled writable on
+// side onto and ACTIVE on the other side, and returns the topics that are not.
+// Unlike CheckReadyToUnfence it says nothing about mirrors on the link outside
+// topics, so it can judge one batch of a reversal while later batches are
+// still mirrors.
+func CheckSettled(in ReversibleInput, onto Side, f ReversibleFacts, topics []string) (Report, []string) {
+	report, unsettled, _ := checkSettled(in, onto, f, topics)
+	return report, unsettled
+}
 
 // CheckReadyToUnfence decides whether the route may be unfenced onto side
 // onto: every topic must be settled writable there and ACTIVE on the other
@@ -14,11 +24,21 @@ const (
 // runs it on freshly gathered facts before every unfence, rollback or switch;
 // a refusal or a read error keeps the fence.
 func CheckReadyToUnfence(in ReversibleInput, onto Side, f ReversibleFacts, topics []string) Report {
+	report, _, checkedTopics := checkSettled(in, onto, f, topics)
+	if checkedTopics {
+		report.Preconditions = append(report.Preconditions, checkSelectionCoversLink(topics, linkTopicSet(f)))
+	}
+	return report
+}
+
+// checkSettled is CheckSettled, also reporting whether it got as far as the
+// per-topic check: CheckReadyToUnfence runs its coverage check only then.
+func checkSettled(in ReversibleInput, onto Side, f ReversibleFacts, topics []string) (Report, []string, bool) {
 	report := Report{}
 	if onto != SideSource && onto != SideTarget {
 		report.Preconditions = append(report.Preconditions, fail(RsUnfenceCheckName,
 			fmt.Sprintf("internal error: the unfence side %q is neither source nor target", onto)))
-		return report
+		return report, nil, false
 	}
 	var missing []string
 	for _, s := range []Side{SideSource, SideTarget} {
@@ -28,18 +48,18 @@ func CheckReadyToUnfence(in ReversibleInput, onto Side, f ReversibleFacts, topic
 	}
 	report.Preconditions = append(report.Preconditions, failOrPass(rsUnfenceCopiesCheckName, missing))
 	if len(missing) > 0 {
-		return report
+		return report, nil, false
 	}
 	if len(topics) == 0 {
 		report.Preconditions = append(report.Preconditions, fail(RsUnfenceCheckName,
 			"no topics to check; kcp unfences only after checking every topic the run moved"))
-		return report
+		return report, nil, false
 	}
 
 	other := onto.Other()
 	ontoLabel, otherLabel := in.ClusterLabel(onto), in.ClusterLabel(other)
 	onOnto, onOther := toSet(f.Topics(onto)), toSet(f.Topics(other))
-	var problems []string
+	var problems, unsettled []string
 	for _, t := range topics {
 		_, tOnOnto := onOnto[t]
 		_, tOnOther := onOther[t]
@@ -63,11 +83,10 @@ func CheckReadyToUnfence(in ReversibleInput, onto Side, f ReversibleFacts, topic
 				why = "it " + reason
 			}
 		}
+		unsettled = append(unsettled, t)
 		problems = append(problems, fmt.Sprintf("%s is not settled writable on %s (%s copy %s, %s copy %s): %s",
 			t, ontoLabel, onto, rowText(w), other, rowText(m), why))
 	}
-	report.Preconditions = append(report.Preconditions,
-		failOrPass(RsUnfenceCheckName, problems),
-		checkSelectionCoversLink(topics, linkTopicSet(f)))
-	return report
+	report.Preconditions = append(report.Preconditions, failOrPass(RsUnfenceCheckName, problems))
+	return report, unsettled, true
 }
