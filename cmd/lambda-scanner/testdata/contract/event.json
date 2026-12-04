@@ -1,0 +1,11 @@
+{
+  "cluster_arn": "arn:aws:kafka:us-east-1:123456789012:cluster/demo/abc-1",
+  "region": "us-east-1",
+  "steps": ["scan-clusters"],
+  "state_gzip_b64": "H4sIAAAAAAAC/6tWKk7OSM1NjC9LLSrOzM9TslKqUKoFABnScZ4WAAAA",
+  "credentials_yaml": "regions:\n- name: us-east-1\n  clusters:\n  - name: demo\n    arn: arn:aws:kafka:us-east-1:123456789012:cluster/demo/abc-1\n    auth_method:\n      iam:\n        use: true\n",
+  "aws_access_key_id": "ASIAEXAMPLE",
+  "aws_secret_access_key": "example-secret",
+  "aws_session_token": "example-token",
+  "log_tail_bytes": 6000
+}
