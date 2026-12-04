@@ -59,11 +59,3 @@ func StaticRouteOn(live map[string]any, domain, id string) map[string]any {
 	out["streamingDomain"] = map[string]any{"name": domain, "bootstrapServerId": id}
 	return out
 }
-
-// WithStaticFence returns a copy of route r carrying kcp's fence, as a run
-// interrupted after its fence step leaves it.
-func WithStaticFence(r map[string]any) map[string]any {
-	out := routeconversion.DeepCopy(r)
-	out["fence"] = StaticFence()
-	return out
-}

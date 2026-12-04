@@ -95,14 +95,3 @@ func TestStaticRouteOn(t *testing.T) {
 	assert.True(t, HasStaticFence(live), "the input is not modified")
 	assert.True(t, routeconversion.StaticOn(live, "source-domain", "SOURCE"), "the input is not modified")
 }
-
-func TestWithStaticFence(t *testing.T) {
-	live := StaticRouteOn(routeconversion.FindRoute([]byte(gatewayCR), "rs-route"), "source-domain", "SOURCE")
-	require.True(t, Unfenced(live))
-
-	got := WithStaticFence(live)
-
-	assert.True(t, HasStaticFence(got))
-	assert.True(t, routeconversion.StaticOn(got, "source-domain", "SOURCE"), "the binding is kept")
-	assert.True(t, Unfenced(live), "the input is not modified")
-}
