@@ -1021,8 +1021,8 @@ func TestReversibleStatic_DeclaredRouteIsWritableOn(t *testing.T) {
 
 func TestReversibleStatic_RejectsStaticOnlyFields(t *testing.T) {
 	for name, extra := range map[string]string{
-		"consumerOffsetSync":    "    consumerOffsetSync:\n      pause: true\n      baseline: enabled\n",
-		"policies.lagThreshold": "    policies:\n      lagThreshold: 10\n",
+		"consumerOffsetSync":        "    consumerOffsetSync:\n      pause: true\n      baseline: enabled\n",
+		"policies.promoteBatchSize": "    policies:\n      promoteBatchSize: 10\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := ParseGatewayMigration([]byte(validReversibleDoc + extra))

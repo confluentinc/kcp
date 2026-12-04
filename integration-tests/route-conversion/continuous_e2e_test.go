@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/confluentinc/kcp/integration-tests/e2ekit"
 	"github.com/confluentinc/kcp/internal/services/migration/d2s"
 	"github.com/stretchr/testify/require"
 )
@@ -35,8 +36,8 @@ type clientRun struct {
 	dir       string
 	specs     []groupSpec
 	prefixes  map[string]int // topic -> producer value prefix
-	producers []*clientProc
-	consumers map[string][]*clientProc // group -> members
+	producers []*e2ekit.Client
+	consumers map[string][]*e2ekit.Client // group -> members
 }
 
 // startClientRun starts, through the gateway: ct-manual (2 members, commit
@@ -45,15 +46,15 @@ type clientRun struct {
 // (group coordination is pinned there), then one producer per topic.
 func (e *env) startClientRun(t *testing.T, dir string) *clientRun {
 	t.Helper()
-	run := &clientRun{dir: dir, prefixes: map[string]int{}, consumers: map[string][]*clientProc{}, specs: []groupSpec{
+	run := &clientRun{dir: dir, prefixes: map[string]int{}, consumers: map[string][]*e2ekit.Client{}, specs: []groupSpec{
 		{group: "ct-manual", topic: e.topic(1), members: []string{"a", "b"}},
 		{group: "ct-auto", topic: e.topic(2), members: []string{"a"}, autoCommit: true},
 	}}
 	t.Cleanup(func() { run.stopAll(t) })
-	props := e.gatewayClientProps(t, dir)
+	props := e2ekit.GatewayConsumerProps(t, dir, gatewayTruststore)
 	for _, s := range run.specs {
 		for _, m := range s.members {
-			c := e.startConsumer(t, dir, e.gatewayBootstrap, props, "classic", s.group, s.topic, m, s.autoCommit)
+			c := e2ekit.StartConsumer(t, dir, e.gatewayBootstrap, props, "classic", s.group, s.topic, m, s.autoCommit)
 			run.consumers[s.group] = append(run.consumers[s.group], c)
 		}
 	}
@@ -68,24 +69,24 @@ func (e *env) startClientRun(t *testing.T, dir string) *clientRun {
 	base := int(time.Now().Unix()%1_000_000) * 10
 	for i, s := range run.specs {
 		run.prefixes[s.topic] = base + i + 1
-		run.producers = append(run.producers, e.startProducer(t, dir, s.topic, run.prefixes[s.topic]))
+		run.producers = append(run.producers, e2ekit.StartProducer(t, dir, e.gatewayBootstrap, gatewayTruststore, s.topic, run.prefixes[s.topic]))
 	}
 	for _, p := range run.producers {
-		p.waitForLine(t, `"name":"producer_send_success"`, 2*time.Minute)
+		p.WaitForLine(t, `"name":"producer_send_success"`, 2*time.Minute)
 	}
 	return run
 }
 
 func (r *clientRun) stopProducers(t *testing.T) {
 	for _, p := range r.producers {
-		p.stop(t)
+		p.Stop(t)
 	}
 }
 
 func (r *clientRun) stopConsumers(t *testing.T) {
 	for _, cs := range r.consumers {
 		for _, c := range cs {
-			c.stop(t)
+			c.Stop(t)
 		}
 	}
 }
@@ -173,10 +174,10 @@ func (e *env) checkClientRun(t *testing.T, run *clientRun, win Windows) {
 		in := CheckInput{Group: s.group, Topic: s.topic, ValuePrefix: fmt.Sprint(run.prefixes[s.topic]),
 			Windows: win, Bounds: bounds}
 		for _, p := range run.producers {
-			if p.name != "producer-"+s.topic {
+			if p.Name != "producer-"+s.topic {
 				continue
 			}
-			f, err := os.Open(p.logPath)
+			f, err := os.Open(p.LogPath)
 			require.NoError(t, err)
 			pl, err := ParseProducerLog(f)
 			_ = f.Close()
@@ -184,7 +185,7 @@ func (e *env) checkClientRun(t *testing.T, run *clientRun, win Windows) {
 			in.Producers = append(in.Producers, pl)
 		}
 		for i, c := range run.consumers[s.group] {
-			f, err := os.Open(c.logPath)
+			f, err := os.Open(c.LogPath)
 			require.NoError(t, err)
 			cl, err := ParseConsumerLog(s.members[i], f)
 			_ = f.Close()
@@ -196,7 +197,7 @@ func (e *env) checkClientRun(t *testing.T, run *clientRun, win Windows) {
 		report.WriteString(res.String())
 	}
 	t.Logf("\n%s", report.String())
-	e.saveReport(t, "checker.txt", report.String())
+	e.SaveReport(t, "checker.txt", report.String())
 	for _, r := range results {
 		require.Truef(t, r.OK(), "group %s: %s", r.Group, strings.Join(r.Failures, "; "))
 	}
@@ -209,14 +210,14 @@ func TestContinuousClients_Conversion(t *testing.T) {
 	ctx := context.Background()
 	e.reset(t, ctx)
 	security := e.liveRoute(t, ctx)["security"]
-	dir := e.workDir(t)
+	dir := e.WorkDir(t)
 	w := e.startWatcher(ctx)
 	run := e.startClientRun(t, dir)
 	time.Sleep(runBefore)
 
 	mani, id := e.writeManifest(t, "continuous", minDetect)
-	out, err := e.execute(t, "kcp-run-1-execute.log", mani, nil, nil)
-	requireCompleted(t, out, err, id)
+	out, err := e.Execute(t, "kcp-run-1-execute.log", mani, nil, nil)
+	conversion.RequireCompleted(t, out, err, id)
 	win := e.finishClientRun(t, w, run)
 	e.requireConvertedRoute(t, ctx, security)
 	e.checkClientRun(t, run, win)
@@ -230,17 +231,17 @@ func TestContinuousClients_ResumeAfterOffsetsSynced(t *testing.T) {
 	ctx := context.Background()
 	e.reset(t, ctx)
 	security := e.liveRoute(t, ctx)["security"]
-	dir := e.workDir(t)
+	dir := e.WorkDir(t)
 	w := e.startWatcher(ctx)
 	run := e.startClientRun(t, dir)
 	time.Sleep(runBefore)
 
 	mani, id := e.writeManifest(t, "continuous-resume", minDetect)
-	out, err := e.execute(t, "kcp-run-1-interrupted.log", mani, cancelAfter(d2s.StateOffsetsSynced), nil)
-	requireInterrupted(t, out, err)
+	out, err := e.Execute(t, "kcp-run-1-interrupted.log", mani, e2ekit.CancelAfter(d2s.StateOffsetsSynced), nil)
+	e2ekit.RequireInterrupted(t, out, err)
 	e.requireFenced(t, ctx, "interrupted after sync_offsets")
-	out, err = e.execute(t, "kcp-run-2-resume.log", mani, nil, nil)
-	requireCompleted(t, out, err, id)
+	out, err = e.Execute(t, "kcp-run-2-resume.log", mani, nil, nil)
+	conversion.RequireCompleted(t, out, err, id)
 	win := e.finishClientRun(t, w, run)
 	e.requireConvertedRoute(t, ctx, security)
 	e.checkClientRun(t, run, win)
@@ -250,11 +251,11 @@ func TestContinuousClients_ResumeAfterOffsetsSynced(t *testing.T) {
 // waitAssigned waits for a member's first assignment. On a timeout it logs the
 // group's state and members on the source before failing, so a stalled join can
 // be diagnosed from the report.
-func (e *env) waitAssigned(t *testing.T, s groupSpec, c *clientProc) {
+func (e *env) waitAssigned(t *testing.T, s groupSpec, c *e2ekit.Client) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Minute)
 	for {
-		if raw, err := os.ReadFile(c.logPath); err == nil && strings.Contains(string(raw), `"name":"partitions_assigned"`) {
+		if raw, err := os.ReadFile(c.LogPath); err == nil && strings.Contains(string(raw), `"name":"partitions_assigned"`) {
 			return
 		}
 		if time.Now().After(deadline) {
@@ -265,7 +266,7 @@ func (e *env) waitAssigned(t *testing.T, s groupSpec, c *clientProc) {
 			for _, d := range ds {
 				t.Logf("group %s on the source: state %s, %d member(s): %+v", s.group, d.State, len(d.Members), d.Members)
 			}
-			t.Fatalf("%s never logged partitions_assigned within 3m (see %s)", c.name, c.errPath)
+			t.Fatalf("%s never logged partitions_assigned within 3m (see %s)", c.Name, c.ErrPath)
 		}
 		time.Sleep(time.Second)
 	}
