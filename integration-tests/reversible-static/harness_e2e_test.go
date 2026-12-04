@@ -165,6 +165,26 @@ func (e *env) requireWritableOn(t *testing.T, side string, topics ...string) {
 	}
 }
 
+// requireWritableOnDest asserts every topic is writable on the destination and
+// read-only on the source, which is an ACTIVE mirror or still becoming one.
+func (e *env) requireWritableOnDest(t *testing.T, topics ...string) {
+	t.Helper()
+	src, dst := e.pollRows(t, nil, "read the mirror rows")
+	for _, tp := range topics {
+		s, d := rowOf(src, tp), rowOf(dst, tp)
+		require.Truef(t, d == clusterlink.MirrorStatusStopped && (s == clusterlink.MirrorStatusActive || s == clusterlink.MirrorStatusPendingMirror),
+			"%s must be writable on the destination with the source ACTIVE or PENDING_MIRROR; source row %s, destination row %s", tp, s, d)
+	}
+}
+
+// awaitMirrorsBack waits until the source is an ACTIVE mirror of every topic
+// writable on the destination: until then the link cannot reverse them back.
+func (e *env) awaitMirrorsBack(t *testing.T) {
+	t.Helper()
+	e.pollRows(t, e.everyTopic(func(s, d string) bool { return writableOn(destSide, s, d) }),
+		"the source must become an ACTIVE mirror of every topic")
+}
+
 // requireReversingOntoDest asserts every topic has left the source: its rows
 // are mid-reversal, or it is already writable on the destination.
 func (e *env) requireReversingOntoDest(t *testing.T, topics ...string) {
@@ -202,6 +222,11 @@ func (e *env) requireRoute(t *testing.T, ctx context.Context, side string, fence
 // destination.
 const reversing = "reversing"
 
+// writableOnDest is world.topicsOn for topics writable on the destination
+// whose source copy may still be becoming a mirror: kcp switches once the
+// destination is writable and only then waits for the mirrors back.
+const writableOnDest = "writable on the destination"
+
 // world is where a run leaves things: the route static on routeOn's domain,
 // fenced or not, and every link topic writable on topicsOn (or reversing).
 type world struct {
@@ -213,8 +238,12 @@ type world struct {
 func (e *env) requireWorld(t *testing.T, ctx context.Context, w world) {
 	t.Helper()
 	e.requireRoute(t, ctx, w.routeOn, w.fenced)
-	if w.topicsOn == reversing {
+	switch w.topicsOn {
+	case reversing:
 		e.requireReversingOntoDest(t, e.linkTopics()...)
+		return
+	case writableOnDest:
+		e.requireWritableOnDest(t, e.linkTopics()...)
 		return
 	}
 	e.requireWritableOn(t, w.topicsOn, e.linkTopics()...)

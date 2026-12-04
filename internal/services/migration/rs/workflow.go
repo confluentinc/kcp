@@ -20,6 +20,11 @@ import (
 
 const defaultPollInterval = 2 * time.Second
 
+// defaultMirrorWatchTimeout bounds the unfenced wait for the mirrors back. It runs after clients are switched, so
+// it costs no downtime; it is generous so that it never trips on a healthy link (hundreds of topics settle in
+// about a minute), and bounded so that a link that cannot mirror back does not leave kcp waiting forever.
+const defaultMirrorWatchTimeout = 10 * time.Minute
+
 // Policy is the reversible migration's execute-time policies.
 type Policy struct {
 	// LagThreshold is the most a topic's mirror lag, summed over its partitions, may be before the fence.
@@ -28,6 +33,9 @@ type Policy struct {
 	ReverseBatchSize int
 	// PollInterval is the lag and settle poll interval; 0 means 2s.
 	PollInterval time.Duration
+	// MirrorWatchTimeout bounds the unfenced wait for the mirrors back; 0 means defaultMirrorWatchTimeout. Not
+	// a manifest policy: tests shorten it.
+	MirrorWatchTimeout time.Duration
 }
 
 func (p Policy) interval() time.Duration {
@@ -35,6 +43,13 @@ func (p Policy) interval() time.Duration {
 		return defaultPollInterval
 	}
 	return p.PollInterval
+}
+
+func (p Policy) mirrorWatchTimeout() time.Duration {
+	if p.MirrorWatchTimeout <= 0 {
+		return defaultMirrorWatchTimeout
+	}
+	return p.MirrorWatchTimeout
 }
 
 // LinkClient is what the state machine calls on one cluster's copy of the bidirectional link.
@@ -58,8 +73,8 @@ type PlanGatherer func(ctx context.Context) (*reconcile.Plan, error)
 // route at.
 type UnfenceChecker func(ctx context.Context, onto reconcile.Side, topics []string) (reconcile.Report, error)
 
-// SettledChecker reads afresh whether topics are settled writable on onto and returns those that are not. It
-// does not refuse over mirrors outside topics, so it can judge one batch while later batches are still mirrors.
+// SettledChecker reads afresh whether topics are settled on onto and returns those that are not. It does not
+// refuse over mirrors outside topics, so it can judge one batch while later batches are still mirrors.
 type SettledChecker func(ctx context.Context, onto reconcile.Side, topics []string) (reconcile.Report, []string, error)
 
 // Dependencies is everything the state machine reads or writes besides the gateway. The command layer builds it
@@ -70,8 +85,10 @@ type Dependencies struct {
 	Gather PlanGatherer
 	// ReadyToUnfence runs before every unfence, the switch's included.
 	ReadyToUnfence UnfenceChecker
-	// Settled is polled while a reversal settles.
-	Settled                SettledChecker
+	// Settled is polled, fenced, until a reversal leaves every topic writable on the writable side.
+	Settled SettledChecker
+	// MirrorsActive is polled, unfenced, until the other side is an ACTIVE mirror of every topic.
+	MirrorsActive          SettledChecker
 	SourceLink, TargetLink LinkCopy
 	// Out receives a verify_fence refusal, rendered as --dry-run renders a report; os.Stdout when nil.
 	Out io.Writer
@@ -98,6 +115,9 @@ func (d Dependencies) missing() []string {
 	}
 	if d.Settled == nil {
 		missing = append(missing, "Settled")
+	}
+	if d.MirrorsActive == nil {
+		missing = append(missing, "MirrorsActive")
 	}
 	for _, l := range []struct {
 		name string

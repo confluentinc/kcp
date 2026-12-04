@@ -21,12 +21,15 @@ import (
 
 // interruptAfterSettled runs mani toward the destination and stops it after
 // settled: the route still fenced on the source, every topic writable on the
-// destination.
+// destination. It then waits for the source to mirror every topic again: a
+// back-out sent before that is refused, as the link cannot reverse a topic
+// whose way back is not ACTIVE yet.
 func (e *env) interruptAfterSettled(t *testing.T, ctx context.Context, mani string) {
 	t.Helper()
 	out, err := e.Execute(t, "kcp-run-1-interrupted.log", mani, e2ekit.CancelAfter(rs.StateSettled), nil)
 	e2ekit.RequireInterrupted(t, out, err)
-	e.requireWorld(t, ctx, world{sourceSide, true, destSide})
+	e.requireWorld(t, ctx, world{sourceSide, true, writableOnDest})
+	e.awaitMirrorsBack(t)
 }
 
 // requireBackedOut asserts the reset's state again, with the seeds' offsets on

@@ -364,6 +364,9 @@ func buildReversibleServices(g *manifest.GatewayMigration, gw *gateway.K8sServic
 			Settled: func(ctx context.Context, onto reconcile.Side, topics []string) (reconcile.Report, []string, error) {
 				return migplan.CheckSettled(ctx, in, unfence, onto, topics)
 			},
+			MirrorsActive: func(ctx context.Context, onto reconcile.Side, topics []string) (reconcile.Report, []string, error) {
+				return migplan.CheckMirrorsActive(ctx, in, unfence, onto, topics)
+			},
 			SourceLink: rs.LinkCopy{Client: sourceLink.Service, Config: sourceLink.Config},
 			TargetLink: rs.LinkCopy{Client: targetLink.Service, Config: targetLink.Config},
 		},

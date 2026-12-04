@@ -31,8 +31,8 @@ func TestResume_After(t *testing.T) {
 		{rs.StateLagsOK, world{sourceSide, false, sourceSide}, 1},
 		{rs.StateFenceVerified, world{sourceSide, true, sourceSide}, 1},
 		{killpoint.AfterReverseAccepted, world{sourceSide, true, reversing}, 0},
-		{rs.StateSettled, world{sourceSide, true, destSide}, 0},
-		{rs.StateSwitched, world{destSide, false, destSide}, 0},
+		{rs.StateSettled, world{sourceSide, true, writableOnDest}, 0},
+		{rs.StateSwitched, world{destSide, false, writableOnDest}, 0},
 	} {
 		t.Run(c.stop, func(t *testing.T) {
 			e := newEnv(t)
@@ -47,10 +47,15 @@ func TestResume_After(t *testing.T) {
 			e.requireWorld(t, ctx, c.afterRun1)
 
 			out, err = e.Execute(t, "kcp-run-2-resume.log", mani, nil, nil)
-			if c.stop == rs.StateSwitched {
-				migration.RequireNothingToDo(t, out, err, id)
-			} else {
+			switch {
+			case c.stop != rs.StateSwitched:
 				migration.RequireCompleted(t, out, err, id)
+			case strings.Contains(out, "Only the wait for the mirrors back"):
+				// Run 1 stopped before its mirrors back were ACTIVE: run 2 only waits for them.
+				migration.RequireCompleted(t, out, err, id)
+				require.NotContains(t, out, "Fencing route...", "a switched route is not fenced again")
+			default:
+				migration.RequireNothingToDo(t, out, err, id)
 			}
 			require.Equal(t, c.run2Accepts, strings.Count(out, "Reverse-and-start accepted for"), "reverse-and-start requests sent by run 2")
 			e.requireEndState(t, ctx, seeds)

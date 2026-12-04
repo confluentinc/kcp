@@ -34,7 +34,14 @@ var canonicalWorkflow = []WorkflowStep{
 	{EventReverse, "reversing mirror topics", StateFenceVerified, StateReversed},
 	{EventAwaitSettled, "waiting for the reversal to settle", StateReversed, StateSettled},
 	{EventSwitch, "switching route", StateSettled, StateSwitched},
+	{EventAwaitMirrors, mirrorsStepDescription, StateSwitched, StateMirrored},
 }
+
+const mirrorsStepDescription = "confirming the mirrors back (post-migration; clients are not affected)"
+
+// settlingOnlyStep is the one step after initialize for a plan whose route is already switched and whose only
+// work is the mirrors back (reconcile.Reversal.SettlingOnly): no fence, no reversal, no gateway change.
+var settlingOnlyStep = WorkflowStep{EventAwaitMirrors, mirrorsStepDescription, StateInitialized, StateMirrored}
 
 // executionParams is passed to fsm.Event and read back by the callbacks.
 type executionParams struct {
@@ -66,7 +73,11 @@ func NewRSOrchestrator(config *migrun.MigrationConfig, actions *RSActions) *RSOr
 
 	events := make(fsm.Events, 0, len(canonicalWorkflow)+1)
 	for _, step := range canonicalWorkflow {
-		events = append(events, fsm.EventDesc{Name: step.Event, Src: []string{step.FromState}, Dst: step.ToState})
+		src := []string{step.FromState}
+		if step.Event == settlingOnlyStep.Event {
+			src = append(src, settlingOnlyStep.FromState)
+		}
+		events = append(events, fsm.EventDesc{Name: step.Event, Src: src, Dst: step.ToState})
 	}
 	events = append(events, fsm.EventDesc{
 		Name: EventAbortFence,
@@ -83,6 +94,7 @@ func NewRSOrchestrator(config *migrun.MigrationConfig, actions *RSActions) *RSOr
 		"before_" + EventReverse:      o.onReverse,
 		"before_" + EventAwaitSettled: o.onAwaitSettled,
 		"before_" + EventSwitch:       o.onSwitch,
+		"before_" + EventAwaitMirrors: o.onAwaitMirrors,
 		"before_" + EventAbortFence:   o.onAbortFence,
 	})
 	return o
@@ -114,7 +126,9 @@ func (o *RSOrchestrator) Execute(ctx context.Context, res *migplan.Result, p Pol
 	defer cancel()
 
 	params := executionParams{res: res, policy: p}
-	for _, step := range canonicalWorkflow {
+	steps := canonicalWorkflow
+	for i := 0; i < len(steps); i++ {
+		step := steps[i]
 		o.reporter.section(capitalize(step.Description) + "...")
 		stepCtx, stepSpan := tracing.Start(ctx, tracerName, "step."+step.Event,
 			attribute.String("kcp.step.from", step.FromState),
@@ -130,6 +144,10 @@ func (o *RSOrchestrator) Execute(ctx context.Context, res *migplan.Result, p Pol
 		}
 		if step.Event == EventInitialize {
 			runSpan.SetAttributes(migrun.RunAttributes(o.config)...)
+			if o.actions.reversal.SettlingOnly() {
+				// The capacity limit makes append copy rather than write into canonicalWorkflow.
+				steps = append(steps[:i+1:i+1], settlingOnlyStep)
+			}
 		}
 		o.reporter.stepDone()
 
@@ -164,6 +182,12 @@ func (o *RSOrchestrator) Execute(ctx context.Context, res *migplan.Result, p Pol
 // the FSM callbacks: the FSM's event lock is not reentrant, and abort_fence is an event.
 func (o *RSOrchestrator) handleStepFailure(ctx context.Context, step WorkflowStep, stepErr error) error {
 	stepFailure := fmt.Errorf("failed during %s: %w", step.Description, stepErr)
+
+	// The route is already unfenced on the writable side, so there is no fence to keep or remove.
+	if step.Event == EventAwaitMirrors {
+		o.reporter.warn("%s", MirrorsUnconfirmedWarning(o.actions.reversal.Sides.WritableDomain))
+		return fmt.Errorf("failed during %s: %w", step.Description, fsmCause(stepErr))
+	}
 
 	if errors.Is(stepErr, gateway.ErrGatewayChanged) {
 		return o.stopOnGatewayChange(stepFailure, stepErr, o.stoppedAt())
@@ -250,6 +274,12 @@ func (o *RSOrchestrator) pastTheLine() bool {
 	return o.actions.ReverseSubmitted() || (!beforeFenceStep(o.fsm.Current()) && !o.fsm.Can(EventAbortFence))
 }
 
+// MirrorsUnconfirmedWarning is what a run whose unfenced watch for the mirrors back failed or was cancelled says:
+// clients are fine, only the way back is unconfirmed.
+func MirrorsUnconfirmedWarning(writableDomain string) string {
+	return fmt.Sprintf("Clients are not affected: the route is unfenced on %s and every topic is writable there. Only the mirrors back are unconfirmed; re-run the same command to finish the check", writableDomain)
+}
+
 const (
 	cancelledReason     = "the run was cancelled. Re-run the same command to continue"
 	cancelledKeepsFence = "Run cancelled — keeping the fence (every topic on the route is blocked). Re-run the same command to continue"
@@ -330,7 +360,9 @@ func stoppedAt(state string, fencedAtStart, reverseSubmitted bool) string {
 	case StateSettled:
 		return "fence applied, topics reversed, route not switched"
 	case StateSwitched:
-		return "route switched"
+		return "route switched, mirrors back not confirmed"
+	case StateMirrored:
+		return "route switched, mirrors back confirmed"
 	default:
 		return "run stopped at state " + state
 	}
@@ -412,6 +444,12 @@ func (o *RSOrchestrator) onAwaitSettled(ctx context.Context, e *fsm.Event) {
 
 func (o *RSOrchestrator) onSwitch(ctx context.Context, e *fsm.Event) {
 	if err := o.actions.Switch(ctx, o.config); err != nil {
+		e.Cancel(err)
+	}
+}
+
+func (o *RSOrchestrator) onAwaitMirrors(ctx context.Context, e *fsm.Event) {
+	if err := o.actions.AwaitMirrors(ctx, o.config, execParamsFromEvent(e).policy); err != nil {
 		e.Cancel(err)
 	}
 }

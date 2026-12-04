@@ -26,8 +26,8 @@ func testPolicy() Policy { return Policy{PollInterval: time.Millisecond} }
 func planFixture() *migplan.Result { return rstest.Plan("a", "b") }
 
 // world is everything the state machine reads and writes besides the gateway. Besides the rstest.Link and
-// rstest.Gateway entries, log holds "gather", "unfence:<side>:<topics>" (ReadyToUnfence) and
-// "settled:<side>:<topics>" (Settled).
+// rstest.Gateway entries, log holds "gather", "unfence:<side>:<topics>" (ReadyToUnfence),
+// "settled:<side>:<topics>" (Settled) and "mirrors:<side>:<topics>" (MirrorsActive).
 type world struct {
 	log            *rstest.CallLog
 	source, target *rstest.Link
@@ -35,6 +35,7 @@ type world struct {
 	gatherErr      error
 	unfence        func(ctx context.Context, onto reconcile.Side, topics []string) (reconcile.Report, error)
 	settled        func(ctx context.Context, onto reconcile.Side, topics []string) (reconcile.Report, []string, error)
+	mirrors        func(ctx context.Context, onto reconcile.Side, topics []string) (reconcile.Report, []string, error)
 	// rendered receives a verify_fence refusal.
 	rendered bytes.Buffer
 }
@@ -85,6 +86,13 @@ func (w *world) deps() Dependencies {
 			w.log.Record("settled:" + string(onto) + ":" + strings.Join(topics, ","))
 			if w.settled != nil {
 				return w.settled(ctx, onto, topics)
+			}
+			return reconcile.Report{}, nil, nil
+		},
+		MirrorsActive: func(ctx context.Context, onto reconcile.Side, topics []string) (reconcile.Report, []string, error) {
+			w.log.Record("mirrors:" + string(onto) + ":" + strings.Join(topics, ","))
+			if w.mirrors != nil {
+				return w.mirrors(ctx, onto, topics)
 			}
 			return reconcile.Report{}, nil, nil
 		},

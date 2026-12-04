@@ -44,10 +44,11 @@ func TestCheckReadyToUnfence(t *testing.T) {
 			want:   []string{"a is not settled writable on the source cluster (src-id) (source copy none, target copy ACTIVE): it does not exist on the source cluster (src-id)"}},
 		{name: "reversing toward onto", onto: SideTarget, source: rows("a", pendingMirror, "b", active), target: rows("a", pendingSynchronize, "b", stopped),
 			want: []string{"a is not settled writable on the target cluster (tgt-id) (target copy PENDING_SYNCHRONIZE, source copy PENDING_MIRROR): its reversal onto that cluster has not finished"}},
-		{name: "half settled", onto: SideTarget, source: rows("a", pendingMirror, "b", active), target: rows("a", stopped, "b", stopped),
-			want: []string{"(target copy STOPPED, source copy PENDING_MIRROR): its reversal onto that cluster has not finished"}},
+		{name: "writable, mirror back pending", onto: SideTarget, source: rows("a", pendingMirror, "b", active), target: rows("a", stopped, "b", stopped), ready: true},
 		{name: "stuck reversing", onto: SideTarget, source: rows("a", pendingMirror, "b", active), target: rows("a", pendingStopped, "b", stopped),
 			want: []string{"(target copy PENDING_STOPPED, source copy PENDING_MIRROR): its reversal onto that cluster has not finished"}},
+		{name: "writable on the other side, onto still becoming a mirror", onto: SideSource, source: rows("a", pendingMirror, "b", active), target: rows("a", stopped, "b", stopped),
+			want: []string{"a is not settled writable on the source cluster (src-id) (source copy PENDING_MIRROR, target copy STOPPED): it is reversing toward the target cluster (tgt-id)"}},
 		{name: "reversing away from onto", onto: SideSource, source: rows("a", pendingMirror), target: rows("a", pendingSynchronize, "b", active),
 			want: []string{"a is not settled writable on the source cluster (src-id) (source copy PENDING_MIRROR, target copy PENDING_SYNCHRONIZE): it is reversing toward the target cluster (tgt-id)"}, deny: []string{"the mirror side", "rerun"}},
 		{name: "failed over", onto: SideSource, source: rows("a", stopped), target: rows("a", stopped, "b", active),
@@ -92,6 +93,41 @@ func TestCheckReadyToUnfence(t *testing.T) {
 				if strings.Contains(detail, d) {
 					t.Errorf("failure detail carries planner wording %q:\n%s", d, detail)
 				}
+			}
+		})
+	}
+}
+
+// CheckMirrorsActive is the strict check the unfenced watch runs: a topic passes only once the other side is an
+// ACTIVE mirror of it.
+func TestCheckMirrorsActive(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		source, target map[string]MirrorRow
+		unsettled      []string
+		want           string
+	}{
+		{name: "both mirrored back", source: map[string]MirrorRow{"a": active, "b": active}, target: map[string]MirrorRow{"a": stopped, "b": stopped}},
+		{name: "one still becoming a mirror", source: map[string]MirrorRow{"a": pendingMirror, "b": active}, target: map[string]MirrorRow{"a": stopped, "b": stopped},
+			unsettled: []string{"a"},
+			want:      "a is not confirmed as mirrored back from the target cluster (tgt-id) (target copy STOPPED, source copy PENDING_MIRROR): it is writable there, but the link has not made it an ACTIVE mirror on the source cluster (src-id) yet"},
+		{name: "not writable yet", source: map[string]MirrorRow{"a": pendingMirror, "b": active}, target: map[string]MirrorRow{"a": pendingStopped, "b": stopped},
+			unsettled: []string{"a"}, want: "its reversal onto that cluster has not finished"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := placedFacts(reversibleGateway("cc", false), tc.source, tc.target, "a", "b")
+			rep, unsettled := CheckMirrorsActive(reversibleInput("cc"), SideTarget, f, []string{"a", "b"})
+			if !reflect.DeepEqual(unsettled, tc.unsettled) {
+				t.Errorf("unsettled = %v, want %v", unsettled, tc.unsettled)
+			}
+			if rep.Refused() != (tc.want != "") {
+				t.Fatalf("Refused() = %v: %+v", rep.Refused(), rep.Preconditions)
+			}
+			if tc.want != "" && !strings.Contains(refusalDetail(rep), tc.want) {
+				t.Errorf("failure detail lacks %q:\n%s", tc.want, refusalDetail(rep))
+			}
+			if got := checkNames(rep.Preconditions); !reflect.DeepEqual(got, []string{"both copies of the link exist", RsMirrorsActiveCheckName}) {
+				t.Errorf("checks = %v", got)
 			}
 		})
 	}

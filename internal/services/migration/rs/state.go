@@ -1,8 +1,9 @@
 // Package rs implements the FSM-driven orchestrator for a reversible static migration
 // (spec.reversibleStaticMigration): wait for the mirrors being reversed to catch up, fence the static route,
 // re-check the whole plan behind the fence, reverse the bidirectional link's mirrors so the writable side's
-// copies become writable, wait for the reversal to settle on both clusters, and switch the route to the
-// writable side.
+// copies become writable, wait until every topic is writable there, switch the route to the writable side, and
+// then, unfenced, confirm the other side became an ACTIVE mirror of every topic so the link can reverse them back.
+// A run that finds the route already switched and only mirrors back still settling runs only that last step.
 //
 // The state machine is its own, in d2s's shape. Gateway changes go through gateway.Transitioner. Nothing is
 // persisted: every run starts at uninitialized and re-derives everything from the live world.
@@ -17,6 +18,7 @@ const (
 	StateReversed      = "reversed"
 	StateSettled       = "settled"
 	StateSwitched      = "switched"
+	StateMirrored      = "mirrored"
 )
 
 const (
@@ -27,6 +29,9 @@ const (
 	EventReverse      = "reverse"
 	EventAwaitSettled = "await_settled"
 	EventSwitch       = "switch"
+	// EventAwaitMirrors runs unfenced, after the switch or, when the route is already switched, straight after
+	// initialize: it waits, bounded, for the mirrors back to become ACTIVE. Clients are not affected by it.
+	EventAwaitMirrors = "await_mirrors"
 
 	// EventAbortFence rolls back to initialized from fenced or fence_verified, and only while no
 	// reverse-and-start has been submitted: once one has, unfencing onto the bound side could send clients

@@ -38,7 +38,7 @@ func TestExecute_HappyPath(t *testing.T) {
 
 	require.NoError(t, run.execute(context.Background(), planFixture()))
 
-	assert.Equal(t, StateSwitched, run.state())
+	assert.Equal(t, StateMirrored, run.state())
 	assert.Equal(t, []string{
 		"list:target",
 		"patch:fence",
@@ -50,6 +50,7 @@ func TestExecute_HappyPath(t *testing.T) {
 		"verify-unchanged",
 		"unfence:target:a,b",
 		"patch:route",
+		"mirrors:target:a,b",
 	}, w.log.Entries())
 	assertInOrder(t, run.out.String(),
 		"Initializing reversible static migration...",
@@ -59,6 +60,9 @@ func TestExecute_HappyPath(t *testing.T) {
 		"Reversing mirror topics...",
 		"Waiting for the reversal to settle...",
 		"Switching route...",
+		"Confirming the mirrors back (post-migration; clients are not affected)...",
+		"[OK] Clients are migrated: every topic is writable on the target cluster (lkc-tgt), and the gateway routes clients to cc",
+		"[OK] All 2 topic(s) are ACTIVE mirrors on the source cluster (src-id): the link can reverse them back",
 		"Reversible static migration complete!",
 	)
 	got := waits()
@@ -76,18 +80,18 @@ func TestExecute_RerunsRunToSwitched(t *testing.T) {
 			name: "an earlier run's fence is not applied again",
 			res:  fencedAtStart,
 			want: []string{"list:target", "gather", "validate:target:a,b", "verify-unchanged", "reverse:target:a,b",
-				"settled:target:a,b", "verify-unchanged", "unfence:target:a,b", "patch:route"},
+				"settled:target:a,b", "verify-unchanged", "unfence:target:a,b", "patch:route", "mirrors:target:a,b"},
 		},
 		{
 			name: "every topic already reversed goes straight to the switch, which still checks them",
 			res:  allSwitchOnly,
-			want: []string{"gather", "verify-unchanged", "unfence:target:a,b", "patch:route"},
+			want: []string{"gather", "verify-unchanged", "unfence:target:a,b", "patch:route", "mirrors:target:a,b"},
 		},
 		{
 			name: "a back-out reverses on the source's copy and switches onto the source",
 			res:  backOutToSource,
 			want: []string{"list:source", "gather", "validate:source:a,b", "verify-unchanged", "reverse:source:a,b",
-				"settled:source:a,b", "verify-unchanged", "unfence:source:a,b", "patch:route"},
+				"settled:source:a,b", "verify-unchanged", "unfence:source:a,b", "patch:route", "mirrors:source:a,b"},
 		},
 	}
 	for _, tt := range tests {
@@ -98,7 +102,7 @@ func TestExecute_RerunsRunToSwitched(t *testing.T) {
 
 			require.NoError(t, run.execute(context.Background(), res))
 
-			assert.Equal(t, StateSwitched, run.state())
+			assert.Equal(t, StateMirrored, run.state())
 			assert.Equal(t, tt.want, w.log.Entries())
 		})
 	}
@@ -687,7 +691,7 @@ func TestExecute_MissingDependenciesFailBeforeAnyStep(t *testing.T) {
 		err := o.Execute(context.Background(), planFixture(), testPolicy())
 
 		require.EqualError(t, err, "the reversible static migration is missing dependencies: "+
-			"Input.Route, Gather, ReadyToUnfence, Settled, SourceLink.Client, SourceLink.Config, TargetLink.Client, TargetLink.Config, GatewayService")
+			"Input.Route, Gather, ReadyToUnfence, Settled, MirrorsActive, SourceLink.Client, SourceLink.Config, TargetLink.Client, TargetLink.Config, GatewayService")
 		assert.Equal(t, StateUninitialized, o.fsm.Current())
 	})
 	t.Run("a link config without its link name", func(t *testing.T) {
@@ -728,7 +732,8 @@ func TestStoppedAt(t *testing.T) {
 		{StateFenceVerified, false, true, "fence applied, reversal submitted, not finished"},
 		{StateReversed, false, true, "fence applied, reversal accepted, not settled"},
 		{StateSettled, false, true, "fence applied, topics reversed, route not switched"},
-		{StateSwitched, false, true, "route switched"},
+		{StateSwitched, false, true, "route switched, mirrors back not confirmed"},
+		{StateMirrored, false, true, "route switched, mirrors back confirmed"},
 		{"some_future_state", false, false, "run stopped at state some_future_state"},
 	} {
 		assert.Equal(t, tt.want, stoppedAt(tt.state, tt.fencedAtStart, tt.reverseSubmitted), "%+v", tt)

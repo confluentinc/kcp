@@ -29,7 +29,7 @@ func TestFailAt(t *testing.T) {
 		{"fence-on-rerun", rs.EventFence, e2ekit.CancelAfter(rs.StateFenced), world{sourceSide, false, sourceSide}, nil},
 		{"await-settled", rs.EventAwaitSettled, nil, world{sourceSide, true, reversing},
 			func(e *env) string { return rs.PastLineRemediation(e.domains.Source) }},
-		{"switch", rs.EventSwitch, nil, world{sourceSide, true, destSide},
+		{"switch", rs.EventSwitch, nil, world{sourceSide, true, writableOnDest},
 			func(*env) string { return "Switch failed — keeping the fence" }},
 	} {
 		t.Run(c.name, func(t *testing.T) {

@@ -68,6 +68,9 @@ func (w *reversibleWorld) services(g *manifest.GatewayMigration, _ *gateway.K8sS
 			Settled: func(context.Context, reconcile.Side, []string) (reconcile.Report, []string, error) {
 				return reconcile.Report{}, nil, nil
 			},
+			MirrorsActive: func(context.Context, reconcile.Side, []string) (reconcile.Report, []string, error) {
+				return reconcile.Report{}, nil, nil
+			},
 			SourceLink: link(w.source, in.SourceClusterID),
 			TargetLink: link(w.target, in.TargetClusterID),
 		},

@@ -216,6 +216,7 @@ var stepDescriptions = map[string]string{
 	rs.EventReverse:      "reversing mirror topics",
 	rs.EventAwaitSettled: "waiting for the reversal to settle",
 	rs.EventSwitch:       "switching route",
+	rs.EventAwaitMirrors: "confirming the mirrors back (post-migration; clients are not affected)",
 }
 
 // requireFailedAt asserts a run exited non-zero with step (an rs event) as the

@@ -232,3 +232,17 @@ func CheckSettled(ctx context.Context, in reconcile.ReversibleInput, p Reversibl
 	report, unsettled := reconcile.CheckSettled(in, onto, f, topics)
 	return report, unsettled, nil
 }
+
+// CheckMirrorsActive gathers the unfence facts and runs
+// reconcile.CheckMirrorsActive. A read error is returned as an error, never as
+// a refusal.
+func CheckMirrorsActive(ctx context.Context, in reconcile.ReversibleInput, p ReversibleProviders, onto reconcile.Side, topics []string) (reconcile.Report, []string, error) {
+	ctx, span := tracing.Start(ctx, tracerName, "migplan.check_mirrors_active", attribute.String("kcp.unfence.onto", string(onto)))
+	f, err := GatherUnfenceFacts(ctx, p)
+	tracing.End(span, err)
+	if err != nil {
+		return reconcile.Report{}, nil, err
+	}
+	report, unsettled := reconcile.CheckMirrorsActive(in, onto, f, topics)
+	return report, unsettled, nil
+}
