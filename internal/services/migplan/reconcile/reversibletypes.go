@@ -141,13 +141,22 @@ type Sides struct {
 // Reversal is what a reversible static plan asks the state machine to do:
 // reverse Reverse on ReverseOn's copy of the link (always the writable side),
 // wait for AwaitStopped to settle there, and switch the route with SwitchOnly
-// already writable. InScopeGroups are the groups to re-check before
-// reversing. Every list is sorted.
+// already writable. MirrorSettling is set only when the route is already
+// unfenced on the writable side: those topics need no gateway change, only the
+// wait for their mirror back to become ACTIVE. InScopeGroups are the groups to
+// re-check before reversing. Every list is sorted.
 type Reversal struct {
-	Sides         Sides
-	ReverseOn     Side
-	Reverse       []string
-	AwaitStopped  []string
-	SwitchOnly    []string
-	InScopeGroups []string
+	Sides          Sides
+	ReverseOn      Side
+	Reverse        []string
+	AwaitStopped   []string
+	SwitchOnly     []string
+	MirrorSettling []string
+	InScopeGroups  []string
+}
+
+// SettlingOnly reports whether the run has nothing to change on the gateway or
+// the link and only has to wait for mirrors back to become ACTIVE.
+func (r Reversal) SettlingOnly() bool {
+	return len(r.MirrorSettling) > 0 && !r.Sides.Moving
 }

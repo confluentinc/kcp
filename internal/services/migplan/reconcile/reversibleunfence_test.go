@@ -44,10 +44,11 @@ func TestCheckReadyToUnfence(t *testing.T) {
 			want:   []string{"a is not settled writable on the source cluster (src-id) (source copy none, target copy ACTIVE): it does not exist on the source cluster (src-id)"}},
 		{name: "reversing toward onto", onto: SideTarget, source: rows("a", pendingMirror, "b", active), target: rows("a", pendingSynchronize, "b", stopped),
 			want: []string{"a is not settled writable on the target cluster (tgt-id) (target copy PENDING_SYNCHRONIZE, source copy PENDING_MIRROR): its reversal onto that cluster has not finished"}},
-		{name: "half settled", onto: SideTarget, source: rows("a", pendingMirror, "b", active), target: rows("a", stopped, "b", stopped),
-			want: []string{"(target copy STOPPED, source copy PENDING_MIRROR): its reversal onto that cluster has not finished"}},
+		{name: "writable, mirror back pending", onto: SideTarget, source: rows("a", pendingMirror, "b", active), target: rows("a", stopped, "b", stopped), ready: true},
 		{name: "stuck reversing", onto: SideTarget, source: rows("a", pendingMirror, "b", active), target: rows("a", pendingStopped, "b", stopped),
 			want: []string{"(target copy PENDING_STOPPED, source copy PENDING_MIRROR): its reversal onto that cluster has not finished"}},
+		{name: "writable on the other side, onto still becoming a mirror", onto: SideSource, source: rows("a", pendingMirror, "b", active), target: rows("a", stopped, "b", stopped),
+			want: []string{"a is not settled writable on the source cluster (src-id) (source copy PENDING_MIRROR, target copy STOPPED): it is reversing toward the target cluster (tgt-id)"}},
 		{name: "reversing away from onto", onto: SideSource, source: rows("a", pendingMirror), target: rows("a", pendingSynchronize, "b", active),
 			want: []string{"a is not settled writable on the source cluster (src-id) (source copy PENDING_MIRROR, target copy PENDING_SYNCHRONIZE): it is reversing toward the target cluster (tgt-id)"}, deny: []string{"the mirror side", "rerun"}},
 		{name: "failed over", onto: SideSource, source: rows("a", stopped), target: rows("a", stopped, "b", active),
@@ -97,11 +98,133 @@ func TestCheckReadyToUnfence(t *testing.T) {
 	}
 }
 
+// CheckMirrorsActive is the strict check the unfenced watch runs: a topic passes only once the other side is an
+// ACTIVE mirror of it.
+func TestCheckMirrorsActive(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		source, target map[string]MirrorRow
+		unsettled      []string
+		want           string
+	}{
+		{name: "both mirrored back", source: map[string]MirrorRow{"a": active, "b": active}, target: map[string]MirrorRow{"a": stopped, "b": stopped}},
+		{name: "one still becoming a mirror", source: map[string]MirrorRow{"a": pendingMirror, "b": active}, target: map[string]MirrorRow{"a": stopped, "b": stopped},
+			unsettled: []string{"a"},
+			want:      "a is not confirmed as mirrored back from the target cluster (tgt-id) (target copy STOPPED, source copy PENDING_MIRROR): it is writable there, but the link has not made it an ACTIVE mirror on the source cluster (src-id) yet"},
+		{name: "not writable yet", source: map[string]MirrorRow{"a": pendingMirror, "b": active}, target: map[string]MirrorRow{"a": pendingStopped, "b": stopped},
+			unsettled: []string{"a"}, want: "its reversal onto that cluster has not finished"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := placedFacts(reversibleGateway("cc", false), tc.source, tc.target, "a", "b")
+			rep, unsettled := CheckMirrorsActive(reversibleInput("cc"), SideTarget, f, []string{"a", "b"})
+			if !reflect.DeepEqual(unsettled, tc.unsettled) {
+				t.Errorf("unsettled = %v, want %v", unsettled, tc.unsettled)
+			}
+			if rep.Refused() != (tc.want != "") {
+				t.Fatalf("Refused() = %v: %+v", rep.Refused(), rep.Preconditions)
+			}
+			if tc.want != "" && !strings.Contains(refusalDetail(rep), tc.want) {
+				t.Errorf("failure detail lacks %q:\n%s", tc.want, refusalDetail(rep))
+			}
+			if got := checkNames(rep.Preconditions); !reflect.DeepEqual(got, []string{"both copies of the link exist", RsMirrorsActiveCheckName}) {
+				t.Errorf("checks = %v", got)
+			}
+		})
+	}
+}
+
 func TestCheckReadyToUnfence_ChecksInOrder(t *testing.T) {
 	f := placedFacts(reversibleGateway("cp", true), map[string]MirrorRow{}, map[string]MirrorRow{"a": active, "b": active}, "a", "b")
 	rep := CheckReadyToUnfence(reversibleInput("cp"), SideSource, f, []string{"a", "b"})
 	want := []string{"both copies of the link exist", RsUnfenceCheckName, rsCoverageCheckName}
 	if got := checkNames(rep.Preconditions); !reflect.DeepEqual(got, want) {
 		t.Errorf("checks = %v, want %v", got, want)
+	}
+}
+
+// halfReversedFacts is a batched reversal onto the target after its first batch: a and b are reversed, c and d
+// are still mirrors on the target's copy.
+func halfReversedFacts() ReversibleFacts {
+	return placedFacts(reversibleGateway("cp", true),
+		map[string]MirrorRow{"a": active, "b": active},
+		map[string]MirrorRow{"a": stopped, "b": stopped, "c": active, "d": active},
+		"a", "b", "c", "d")
+}
+
+func TestCheckSettled_IgnoresMirrorsOutsideTheSelection(t *testing.T) {
+	rep, _ := CheckSettled(reversibleInput("cp"), SideTarget, halfReversedFacts(), []string{"a", "b"})
+
+	if rep.Refused() {
+		t.Fatalf("CheckSettled refused a settled selection: %+v", rep.Preconditions)
+	}
+	want := []string{"both copies of the link exist", RsUnfenceCheckName}
+	if got := checkNames(rep.Preconditions); !reflect.DeepEqual(got, want) {
+		t.Errorf("checks = %v, want %v", got, want)
+	}
+}
+
+func TestCheckReadyToUnfence_RefusesMirrorsOutsideTheSelection(t *testing.T) {
+	rep := CheckReadyToUnfence(reversibleInput("cp"), SideTarget, halfReversedFacts(), []string{"a", "b"})
+
+	if !rep.Refused() {
+		t.Fatalf("CheckReadyToUnfence passed with c and d still mirrors: %+v", rep.Preconditions)
+	}
+	cov, ok := findCheck(rep.Preconditions, rsCoverageCheckName)
+	if !ok || cov.OK || !strings.Contains(cov.Detail, "topic(s) c, d have a mirror row") {
+		t.Errorf("coverage check = %+v, want it to refuse c, d", cov)
+	}
+	if pc, _ := findCheck(rep.Preconditions, RsUnfenceCheckName); !pc.OK {
+		t.Errorf("per-topic check refused settled topics: %+v", pc)
+	}
+}
+
+func TestCheckSettled_IsReadyToUnfenceWithoutCoverage(t *testing.T) {
+	in := reversibleInput("cp")
+	for _, tc := range []struct {
+		name   string
+		onto   Side
+		f      ReversibleFacts
+		topics []string
+	}{
+		{"half reversed, first batch", SideTarget, halfReversedFacts(), []string{"a", "b"}},
+		{"half reversed, second batch", SideTarget, halfReversedFacts(), []string{"c", "d"}},
+		{"half reversed, everything", SideTarget, halfReversedFacts(), []string{"a", "b", "c", "d"}},
+		{"onto source", SideSource, halfReversedFacts(), []string{"a", "b"}},
+		{"no topics", SideTarget, halfReversedFacts(), []string{}},
+		{"unknown side", Side("x"), halfReversedFacts(), []string{"a"}},
+		{"copy not found", SideTarget, func() ReversibleFacts { f := halfReversedFacts(); f.TargetLink.Found = false; return f }(), []string{"a"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			settled, _ := CheckSettled(in, tc.onto, tc.f, tc.topics)
+			ready := CheckReadyToUnfence(in, tc.onto, tc.f, tc.topics)
+			var withoutCoverage []PreconditionResult
+			for _, pc := range ready.Preconditions {
+				if pc.Name != rsCoverageCheckName {
+					withoutCoverage = append(withoutCoverage, pc)
+				}
+			}
+			if !reflect.DeepEqual(settled.Preconditions, withoutCoverage) {
+				t.Errorf("CheckSettled = %+v\nCheckReadyToUnfence without coverage = %+v", settled.Preconditions, withoutCoverage)
+			}
+		})
+	}
+}
+
+func TestCheckSettled_ReturnsTheUnsettledTopics(t *testing.T) {
+	in := reversibleInput("cp")
+	f := placedFacts(reversibleGateway("cp", true),
+		map[string]MirrorRow{"a": active, "b": pendingMirror, "d": active},
+		map[string]MirrorRow{"a": stopped, "b": pendingSynchronize, "c": pendingStopped, "d": active, "e": active},
+		"a", "b", "c", "d", "e")
+
+	_, unsettled := CheckSettled(in, SideTarget, f, []string{"e", "d", "c", "b", "a"})
+	if want := []string{"e", "d", "c", "b"}; !reflect.DeepEqual(unsettled, want) {
+		t.Errorf("unsettled = %v, want %v", unsettled, want)
+	}
+
+	g := halfReversedFacts()
+	g.SourceLink.Found = false
+	if rep, unsettled := CheckSettled(in, SideTarget, g, []string{"a"}); !rep.Refused() || len(unsettled) != 0 {
+		t.Errorf("copies missing: refused=%v unsettled=%v, want a refusal naming no topic", rep.Refused(), unsettled)
 	}
 }

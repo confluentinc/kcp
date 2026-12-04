@@ -20,7 +20,7 @@ func TestPlaceRow(t *testing.T) {
 		{"no row on either copy", none, none, true, true, placeInvalid, "is not a mirror on the cluster link on either cluster"},
 		{"promote in progress on W", pendingStopped, none, true, true, placeInvalid, "is being promoted; once that finishes the link can't flip it back"},
 		{"promote in progress on M", none, pendingStopped, true, true, placeInvalid, "is being promoted"},
-		{"toward M: M synchronizing, W stopped", stopped, pendingSynchronize, true, true, placeInvalid, "is mid-reversal toward M-cluster, the mirror side; wait for it to settle (about 10 s) and rerun — the rerun reverses it back"},
+		{"toward M: M synchronizing, W stopped", stopped, pendingSynchronize, true, true, placeInvalid, "is mid-reversal toward M-cluster, the mirror side; wait until it is an ACTIVE mirror on W-cluster (seconds for a few topics, minutes for hundreds) and rerun — the rerun reverses it back"},
 		{"toward M: M synchronizing, W none", none, pendingSynchronize, true, true, placeInvalid, "is mid-reversal toward M-cluster"},
 		{"toward M: M synchronizing, W pending mirror", pendingMirror, pendingSynchronize, true, true, placeInvalid, "is mid-reversal toward M-cluster"},
 		{"toward M: M pending stopped, W pending mirror", pendingMirror, pendingStopped, true, true, placeInvalid, "is mid-reversal toward M-cluster"},
@@ -29,7 +29,7 @@ func TestPlaceRow(t *testing.T) {
 		{"reversing: W synchronizing, M none", pendingSynchronize, none, true, true, placeReversing, ""},
 		{"reversing: W synchronizing, M pending mirror", pendingSynchronize, pendingMirror, true, true, placeReversing, ""},
 		{"reversing: W pending stopped, M pending mirror", pendingStopped, pendingMirror, true, true, placeReversing, ""},
-		{"reversing: W stopped, M pending mirror", stopped, pendingMirror, true, true, placeReversing, ""},
+		{"writable: W stopped, M pending mirror", stopped, pendingMirror, true, true, placeWritable, ""},
 		{"reversible: W active, M stopped", active, stopped, true, true, placeReversible, ""},
 		{"reversible: W active, M none", active, none, true, true, placeReversible, ""},
 		{"W active, M none, missing on M", active, none, true, false, placeInvalid, "does not exist on M-cluster"},
@@ -141,6 +141,51 @@ func TestPlaceTopics_WritableSideUnfencedReversedIsUnchanged(t *testing.T) {
 	}
 }
 
+// After a switch onto cc, cc's mirror back to cp may still be PENDING_MIRROR:
+// the route needs no change, only the wait for cp to mirror it.
+func TestPlaceTopics_WritableSideUnfencedMirrorPendingIsSettling(t *testing.T) {
+	f := placedFacts(reversibleGateway("cc", false),
+		map[string]MirrorRow{"a": pendingMirror, "b": active},
+		map[string]MirrorRow{"a": stopped, "b": stopped},
+		"a", "b")
+	tvs, check := place(t, reversibleInput("cc"), f, "a", "b")
+	if want := map[string]Verdict{"a": MirrorSettling, "b": Unchanged}; !reflect.DeepEqual(verdictsOf(tvs), want) {
+		t.Errorf("verdicts = %v, want %v", verdictsOf(tvs), want)
+	}
+	if !check.OK {
+		t.Errorf("a writable topic is where the clients are: %+v", check)
+	}
+}
+
+// A run fenced on cp stopped after cc became writable but before the switch:
+// the topic only needs switching.
+func TestPlaceTopics_FencedMirrorPendingOnlySwitches(t *testing.T) {
+	f := placedFacts(reversibleGateway("cp", true),
+		map[string]MirrorRow{"a": pendingMirror, "b": active},
+		map[string]MirrorRow{"a": stopped, "b": stopped},
+		"a", "b")
+	tvs, _ := place(t, reversibleInput("cc"), f, "a", "b")
+	if want := map[string]Verdict{"a": SwitchOnly, "b": SwitchOnly}; !reflect.DeepEqual(verdictsOf(tvs), want) {
+		t.Errorf("verdicts = %v, want %v", verdictsOf(tvs), want)
+	}
+}
+
+// Unfenced on cp while cc is writable and cp still becoming a mirror: clients
+// would write to a read-only topic.
+func TestPlaceTopics_MirrorSideUnfencedMirrorPendingFailsClientsCheck(t *testing.T) {
+	f := placedFacts(reversibleGateway("cp", false),
+		map[string]MirrorRow{"a": pendingMirror, "b": active},
+		map[string]MirrorRow{"a": stopped, "b": active},
+		"a", "b")
+	tvs, check := place(t, reversibleInput("cc"), f, "a", "b")
+	if got := verdictsOf(tvs); got["a"] != FailFast {
+		t.Errorf("verdicts = %v, want a fail-fast", got)
+	}
+	if check.OK {
+		t.Errorf("clients check = %+v, want a failure", check)
+	}
+}
+
 func TestPlaceTopics_WritableSideUnfencedReversibleFailsClientsCheck(t *testing.T) {
 	f := neverReversedFacts()
 	f.Gateway = reversibleGateway("cc", false)
@@ -219,5 +264,25 @@ func TestLinkTopicSet_UnionOfBothCopies(t *testing.T) {
 	f := placedFacts(reversibleGateway("cp", false), map[string]MirrorRow{"x": active}, map[string]MirrorRow{"a": active}, "a", "x")
 	if got := linkTopicSet(f); !reflect.DeepEqual(got, map[string]struct{}{"a": {}, "x": {}}) {
 		t.Errorf("linkTopicSet = %v", got)
+	}
+}
+
+// A re-run after a switch onto cc, while cp is still becoming a mirror of a, plans only the wait for that
+// mirror: no reversal, no topic to switch, and not nothing to do.
+func TestReconcileReversible_SettlingOnlyAfterSwitch(t *testing.T) {
+	f := placedFacts(reversibleGateway("cc", false),
+		map[string]MirrorRow{"a": pendingMirror, "b": active},
+		map[string]MirrorRow{"a": stopped, "b": stopped},
+		"a", "b")
+	p := ReconcileReversibleStatic(reversibleInput("cc"), f)
+	if p.Report.Refused() || p.NothingToDo || p.Reversal == nil || p.Artifacts == nil {
+		t.Fatalf("plan = refused %v, nothing to do %v, reversal %v, artifacts %v: %+v", p.Report.Refused(), p.NothingToDo, p.Reversal, p.Artifacts, p.Report.Preconditions)
+	}
+	r := p.Reversal
+	if !r.SettlingOnly() || !reflect.DeepEqual(r.MirrorSettling, []string{"a"}) || len(r.Reverse)+len(r.AwaitStopped)+len(r.SwitchOnly) != 0 {
+		t.Errorf("reversal = %+v, want only a settling", r)
+	}
+	if !reflect.DeepEqual(p.Artifacts.MigrateTopics, []string{"a"}) {
+		t.Errorf("MigrateTopics = %v, want [a]", p.Artifacts.MigrateTopics)
 	}
 }

@@ -13,7 +13,9 @@ import (
 	"github.com/confluentinc/kcp/internal/services/gateway"
 	"github.com/confluentinc/kcp/internal/services/groupoffsets"
 	"github.com/confluentinc/kcp/internal/services/migplan"
+	"github.com/confluentinc/kcp/internal/services/migplan/reconcile"
 	"github.com/confluentinc/kcp/internal/services/migration/d2s"
+	"github.com/confluentinc/kcp/internal/services/migration/rs"
 	"github.com/confluentinc/kcp/internal/services/offset"
 	"github.com/confluentinc/kcp/internal/types"
 )
@@ -47,9 +49,12 @@ type executorDependencies struct {
 	// convert builds a route conversion's services besides the gateway. Only
 	// runConvertBranch calls it.
 	convert convertServicesFunc
-	// convertOver is the shared gateway service handed to convert; set by
-	// shareGatewayService, nil otherwise.
-	convertOver *gateway.K8sService
+	// reversible builds a reversible static migration's services besides the
+	// gateway. Only runReversibleBranch calls it.
+	reversible reversibleServicesFunc
+	// sharedK8s is the shared gateway service handed to convert and
+	// reversible; set by shareGatewayService, nil otherwise.
+	sharedK8s *gateway.K8sService
 }
 
 // liveExecutorDependencies dials the real source and destination Kafka
@@ -60,6 +65,7 @@ var liveExecutorDependencies = executorDependencies{
 	k8s:         buildK8sService,
 	clusterLink: buildClusterLinkService,
 	convert:     buildConvertServices,
+	reversible:  buildReversibleServices,
 }
 
 // executorServices is everything a branch drives its FSM with, built the same
@@ -225,13 +231,13 @@ func buildGatewayService(g *manifest.GatewayMigration) (gateway.TransitionClient
 }
 
 // shareGatewayService builds the run's gateway service once, through deps.k8s,
-// and returns it with deps rewired so the executors and the conversion's
-// providers use that same instance; the caller hands svc to migplan too. With
-// no deps.k8s, or when the service cannot be built (for example an unresolvable
-// kubeconfig path), it returns a nil svc and deps unchanged. It never fails the
-// run: with nothing shared, the plan read and each branch build their own
-// service and surface the same error at their own stage, as they did before
-// sharing.
+// and returns it with deps rewired so the executors and the providers of a
+// conversion or reversible migration use that same instance; the caller hands
+// svc to migplan too. With no deps.k8s, or when the service cannot be built
+// (for example an unresolvable kubeconfig path), it returns a nil svc and deps
+// unchanged. It never fails the run: with nothing shared, the plan read and
+// each branch build their own service and surface the same error at their own
+// stage, as they did before sharing.
 func shareGatewayService(g *manifest.GatewayMigration, deps executorDependencies) (*gateway.K8sService, executorDependencies) {
 	if deps.k8s == nil {
 		return nil, deps
@@ -241,7 +247,7 @@ func shareGatewayService(g *manifest.GatewayMigration, deps executorDependencies
 		return nil, deps
 	}
 	deps.gateway = func(*manifest.GatewayMigration) (gateway.TransitionClient, error) { return svc, nil }
-	deps.convertOver = svc
+	deps.sharedK8s = svc
 	return svc, deps
 }
 
@@ -320,6 +326,51 @@ func buildConvertServices(g *manifest.GatewayMigration, gw *gateway.K8sService) 
 			},
 		},
 		close: func() error { return errors.Join(sweepClient.Close(), providersCloser.Close()) },
+	}, nil
+}
+
+// buildReversibleServices builds a reversible static migration's services from
+// the manifest: the full re-gather behind the fence, the unfence and settle
+// checks over the lighter unfence providers, and each copy of the link's REST
+// leg for the reversal. gw, when non-nil, is the run's shared gateway service.
+func buildReversibleServices(g *manifest.GatewayMigration, gw *gateway.K8sService) (reversibleServices, error) {
+	in, err := migplan.BuildReversibleInput(g)
+	if err != nil {
+		return reversibleServices{}, err
+	}
+	sourceLink, targetLink, err := migplan.BuildReversibleLinkWriters(g)
+	if err != nil {
+		return reversibleServices{}, err
+	}
+	full, fullCloser, err := migplan.BuildReversibleProviders(g, migplan.WithGatewayService(gw))
+	if err != nil {
+		return reversibleServices{}, err
+	}
+	unfence, unfenceCloser, err := migplan.BuildUnfenceProviders(g)
+	if err != nil {
+		_ = fullCloser.Close()
+		return reversibleServices{}, err
+	}
+
+	return reversibleServices{
+		deps: rs.Dependencies{
+			Input: in,
+			Gather: func(ctx context.Context) (*reconcile.Plan, error) {
+				return migplan.RunReversible(ctx, in, full)
+			},
+			ReadyToUnfence: func(ctx context.Context, onto reconcile.Side, topics []string) (reconcile.Report, error) {
+				return migplan.CheckReadyToUnfence(ctx, in, unfence, onto, topics)
+			},
+			Settled: func(ctx context.Context, onto reconcile.Side, topics []string) (reconcile.Report, []string, error) {
+				return migplan.CheckSettled(ctx, in, unfence, onto, topics)
+			},
+			MirrorsActive: func(ctx context.Context, onto reconcile.Side, topics []string) (reconcile.Report, []string, error) {
+				return migplan.CheckMirrorsActive(ctx, in, unfence, onto, topics)
+			},
+			SourceLink: rs.LinkCopy{Client: sourceLink.Service, Config: sourceLink.Config},
+			TargetLink: rs.LinkCopy{Client: targetLink.Service, Config: targetLink.Config},
+		},
+		close: func() error { return errors.Join(unfenceCloser.Close(), fullCloser.Close()) },
 	}, nil
 }
 

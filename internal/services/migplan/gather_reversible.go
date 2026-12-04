@@ -184,11 +184,11 @@ func RunReversible(ctx context.Context, in reconcile.ReversibleInput, p Reversib
 	return plan, nil
 }
 
-// GatherUnfenceFacts reads only what reconcile.CheckReadyToUnfence decides on:
-// both clusters' topics and both copies of the link. It runs on every poll
-// before an unfence, so it skips the gateway CR, groups, secrets and cluster
-// IDs; identity is checked at plan time and the gateway by
-// VerifyUnchangedSincePlan.
+// GatherUnfenceFacts reads only what reconcile.CheckReadyToUnfence and
+// reconcile.CheckSettled decide on: both clusters' topics and both copies of
+// the link. It runs on every poll before an unfence, so it skips the gateway
+// CR, groups, secrets and cluster IDs; identity is checked at plan time and
+// the gateway by VerifyUnchangedSincePlan.
 func GatherUnfenceFacts(ctx context.Context, p ReversibleProviders) (reconcile.ReversibleFacts, error) {
 	var f reconcile.ReversibleFacts
 	var err error
@@ -218,4 +218,31 @@ func CheckReadyToUnfence(ctx context.Context, in reconcile.ReversibleInput, p Re
 		return reconcile.Report{}, err
 	}
 	return reconcile.CheckReadyToUnfence(in, onto, f, topics), nil
+}
+
+// CheckSettled gathers the unfence facts and runs reconcile.CheckSettled. A
+// read error is returned as an error, never as a refusal.
+func CheckSettled(ctx context.Context, in reconcile.ReversibleInput, p ReversibleProviders, onto reconcile.Side, topics []string) (reconcile.Report, []string, error) {
+	ctx, span := tracing.Start(ctx, tracerName, "migplan.check_settled", attribute.String("kcp.unfence.onto", string(onto)))
+	f, err := GatherUnfenceFacts(ctx, p)
+	tracing.End(span, err)
+	if err != nil {
+		return reconcile.Report{}, nil, err
+	}
+	report, unsettled := reconcile.CheckSettled(in, onto, f, topics)
+	return report, unsettled, nil
+}
+
+// CheckMirrorsActive gathers the unfence facts and runs
+// reconcile.CheckMirrorsActive. A read error is returned as an error, never as
+// a refusal.
+func CheckMirrorsActive(ctx context.Context, in reconcile.ReversibleInput, p ReversibleProviders, onto reconcile.Side, topics []string) (reconcile.Report, []string, error) {
+	ctx, span := tracing.Start(ctx, tracerName, "migplan.check_mirrors_active", attribute.String("kcp.unfence.onto", string(onto)))
+	f, err := GatherUnfenceFacts(ctx, p)
+	tracing.End(span, err)
+	if err != nil {
+		return reconcile.Report{}, nil, err
+	}
+	report, unsettled := reconcile.CheckMirrorsActive(in, onto, f, topics)
+	return report, unsettled, nil
 }

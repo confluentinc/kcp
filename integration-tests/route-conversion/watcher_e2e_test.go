@@ -28,9 +28,9 @@ func (e *env) startWatcher(ctx context.Context) *watcher {
 		tick := time.NewTicker(500 * time.Millisecond)
 		defer tick.Stop()
 		for {
-			raw, err := e.svc.GetGatewayYAML(ctx, e.namespace, e.gateway)
+			raw, err := e.Svc.GetGatewayYAML(ctx, e.Namespace, e.GatewayName)
 			if err == nil {
-				r := FindRoute(raw, e.route)
+				r := FindRoute(raw, e.RouteName)
 				now := time.Now()
 				w.mu.Lock()
 				if w.fenceOnset.IsZero() && HasConvertFence(r) {

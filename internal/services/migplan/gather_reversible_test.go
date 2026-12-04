@@ -305,3 +305,12 @@ func TestCheckReadyToUnfence_Verdict(t *testing.T) {
 	}
 	assert.Equal(t, []string{reconcile.RsUnfenceCheckName}, failed)
 }
+
+func TestCheckSettled_ReadErrorIsNotARefusal(t *testing.T) {
+	boom := errors.New("boom")
+	p, _ := unfenceFakes()
+	p.SourceLink = &fakeLinkCopy{err: boom}
+	rep, _, err := CheckSettled(context.Background(), revInput("cp"), p, reconcile.SideTarget, []string{"a"})
+	require.ErrorIs(t, err, boom)
+	assert.Empty(t, rep.Preconditions)
+}

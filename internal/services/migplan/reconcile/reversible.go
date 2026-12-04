@@ -55,6 +55,8 @@ func reconcileReversible(in ReversibleInput, f ReversibleFacts) *Plan {
 			report.SwitchOnly = append(report.SwitchOnly, tv)
 		case Unchanged:
 			report.Unchanged = append(report.Unchanged, tv)
+		case MirrorSettling:
+			report.MirrorSettling = append(report.MirrorSettling, tv)
 		default:
 			report.FailFast = append(report.FailFast, tv)
 		}
@@ -93,7 +95,8 @@ func reconcileReversible(in ReversibleInput, f ReversibleFacts) *Plan {
 	reverse := sortedCopy(topicsOf(report.Migratable))
 	awaitStopped := sortedCopy(topicsOf(report.AwaitStopped))
 	switchOnly := sortedCopy(topicsOf(report.SwitchOnly))
-	migrate := append(append(append([]string(nil), reverse...), awaitStopped...), switchOnly...)
+	settling := sortedCopy(topicsOf(report.MirrorSettling))
+	migrate := append(append(append(append([]string(nil), reverse...), awaitStopped...), switchOnly...), settling...)
 	sort.Strings(migrate)
 	// A back-out's route is bound to the side where its Migratable topics are
 	// read-only mirrors, and its rollback is its switch.
@@ -111,12 +114,13 @@ func reconcileReversible(in ReversibleInput, f ReversibleFacts) *Plan {
 			AwaitStopped:       awaitStopped,
 		},
 		Reversal: &Reversal{
-			Sides:         sides,
-			ReverseOn:     sides.Writable,
-			Reverse:       reverse,
-			AwaitStopped:  awaitStopped,
-			SwitchOnly:    switchOnly,
-			InScopeGroups: groups.InScope,
+			Sides:          sides,
+			ReverseOn:      sides.Writable,
+			Reverse:        reverse,
+			AwaitStopped:   awaitStopped,
+			SwitchOnly:     switchOnly,
+			MirrorSettling: settling,
+			InScopeGroups:  groups.InScope,
 		},
 	}
 }
