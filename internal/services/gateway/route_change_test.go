@@ -39,9 +39,10 @@ func readGoldenPatch(t *testing.T, fsm, name string) goldenPatch {
 
 // fsmChanges is how each FSM maps its artifacts onto RouteChange.
 var fsmChanges = map[string]struct{ fence, sw, unfence RouteEdit }{
-	"aao": {EditRouteFence, EditRoute, EditRoute},
-	"tbm": {EditRouteRules, EditRouteRules, EditRouteRules},
-	"d2s": {EditRouteRules, EditRoute, EditRouteRules},
+	"aao":        {EditRouteFence, EditRoute, EditRoute},
+	"tbm":        {EditRouteRules, EditRouteRules, EditRouteRules},
+	"d2s":        {EditRouteRules, EditRoute, EditRouteRules},
+	"reversible": {EditRouteFence, EditRoute, EditRoute},
 }
 
 func TestRouteChange_Patch(t *testing.T) {
