@@ -116,7 +116,7 @@ func halfReversedFacts() ReversibleFacts {
 }
 
 func TestCheckSettled_IgnoresMirrorsOutsideTheSelection(t *testing.T) {
-	rep := CheckSettled(reversibleInput("cp"), SideTarget, halfReversedFacts(), []string{"a", "b"})
+	rep, _ := CheckSettled(reversibleInput("cp"), SideTarget, halfReversedFacts(), []string{"a", "b"})
 
 	if rep.Refused() {
 		t.Fatalf("CheckSettled refused a settled selection: %+v", rep.Preconditions)
@@ -159,7 +159,7 @@ func TestCheckSettled_IsReadyToUnfenceWithoutCoverage(t *testing.T) {
 		{"copy not found", SideTarget, func() ReversibleFacts { f := halfReversedFacts(); f.TargetLink.Found = false; return f }(), []string{"a"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			settled := CheckSettled(in, tc.onto, tc.f, tc.topics)
+			settled, _ := CheckSettled(in, tc.onto, tc.f, tc.topics)
 			ready := CheckReadyToUnfence(in, tc.onto, tc.f, tc.topics)
 			var withoutCoverage []PreconditionResult
 			for _, pc := range ready.Preconditions {
@@ -174,41 +174,21 @@ func TestCheckSettled_IsReadyToUnfenceWithoutCoverage(t *testing.T) {
 	}
 }
 
-func TestUnsettledTopics(t *testing.T) {
+func TestCheckSettled_ReturnsTheUnsettledTopics(t *testing.T) {
 	in := reversibleInput("cp")
 	f := placedFacts(reversibleGateway("cp", true),
-		map[string]MirrorRow{"a": active, "b.x-1_y": pendingMirror, "d": active},
-		map[string]MirrorRow{"a": stopped, "b.x-1_y": pendingSynchronize, "c": pendingStopped, "d": active, "e": active},
-		"a", "b.x-1_y", "c", "d", "e")
-	topics := []string{"e", "d", "c", "b.x-1_y", "a"}
+		map[string]MirrorRow{"a": active, "b": pendingMirror, "d": active},
+		map[string]MirrorRow{"a": stopped, "b": pendingSynchronize, "c": pendingStopped, "d": active, "e": active},
+		"a", "b", "c", "d", "e")
 
-	for name, rep := range map[string]Report{
-		"CheckSettled":        CheckSettled(in, SideTarget, f, topics),
-		"CheckReadyToUnfence": CheckReadyToUnfence(in, SideTarget, f, topics),
-	} {
-		t.Run(name, func(t *testing.T) {
-			pc, _ := findCheck(rep.Preconditions, RsUnfenceCheckName)
-			if !strings.Contains(pc.Detail, "being promoted; once") {
-				t.Fatalf("the fixture should carry a reason holding \"; \": %q", pc.Detail)
-			}
-			want := []string{"b.x-1_y", "c", "d", "e"}
-			if got := UnsettledTopics(rep); !reflect.DeepEqual(got, want) {
-				t.Errorf("UnsettledTopics = %v, want %v", got, want)
-			}
-		})
+	_, unsettled := CheckSettled(in, SideTarget, f, []string{"e", "d", "c", "b", "a"})
+	if want := []string{"e", "d", "c", "b"}; !reflect.DeepEqual(unsettled, want) {
+		t.Errorf("unsettled = %v, want %v", unsettled, want)
 	}
 
-	t.Run("settled", func(t *testing.T) {
-		rep := CheckReadyToUnfence(in, SideTarget, halfReversedFacts(), []string{"a", "b"})
-		if got := UnsettledTopics(rep); len(got) != 0 {
-			t.Errorf("UnsettledTopics = %v, want none (only coverage refuses)", got)
-		}
-	})
-	t.Run("copies missing", func(t *testing.T) {
-		g := halfReversedFacts()
-		g.SourceLink.Found = false
-		if got := UnsettledTopics(CheckSettled(in, SideTarget, g, []string{"a"})); len(got) != 0 {
-			t.Errorf("UnsettledTopics = %v, want none", got)
-		}
-	})
+	g := halfReversedFacts()
+	g.SourceLink.Found = false
+	if rep, unsettled := CheckSettled(in, SideTarget, g, []string{"a"}); !rep.Refused() || len(unsettled) != 0 {
+		t.Errorf("copies missing: refused=%v unsettled=%v, want a refusal naming no topic", rep.Refused(), unsettled)
+	}
 }

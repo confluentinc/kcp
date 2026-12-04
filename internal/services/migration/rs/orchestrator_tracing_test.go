@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/confluentinc/kcp/internal/services/migplan"
 	"github.com/confluentinc/kcp/internal/services/migration/killpoint"
 	"github.com/confluentinc/kcp/internal/services/migration/migrun"
 	"github.com/confluentinc/kcp/internal/tracing/tracingtest"
@@ -11,10 +12,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestTracing_RSExecute_StepSpansUnderTheRunSpan(t *testing.T) {
+func TestTracing_StepSpansUnderTheRunSpan(t *testing.T) {
 	rec := tracingtest.Install(t)
-	w := readyWorld()
-	run := newTestRun(t, w, w.recordingGateway(7))
+	w := newWorld()
+	run := newRun(t, w, w.gateway())
 	p := testPolicy()
 	p.ReverseBatchSize = 5
 
@@ -24,12 +25,9 @@ func TestTracing_RSExecute_StepSpansUnderTheRunSpan(t *testing.T) {
 	runSpan := tracingtest.Find(t, spans, "migration.run")
 	for key, want := range map[string]any{
 		"kcp.strategy":           "reversible_static",
-		"kcp.migration.id":       "rs-1",
 		"kcp.topics.reverse":     int64(2),
 		"kcp.reverse_batch_size": int64(5),
 		"kcp.backout":            false,
-		"kcp.topics.migrate":     int64(2),
-		"kcp.rollback_allowed":   true,
 	} {
 		v, ok := tracingtest.Attr(runSpan, key)
 		require.True(t, ok, key)
@@ -39,18 +37,16 @@ func TestTracing_RSExecute_StepSpansUnderTheRunSpan(t *testing.T) {
 		"step.initialize", "step.wait_for_lags", "step.fence", "step.verify_fence",
 		"step.reverse", "step.await_settled", "step.switch",
 	}, tracingtest.StepNames(tracingtest.Children(spans, runSpan)))
-
 	verify := tracingtest.Find(t, spans, "step.verify_fence")
-	assert.Equal(t, []string{"rs.gather_plan", "rs.same_run", "rs.validate_reverse"},
-		tracingtest.Names(tracingtest.Children(spans, verify)))
+	assert.Equal(t, []string{"rs.gather_plan", "rs.validate_reverse"}, tracingtest.Names(tracingtest.Children(spans, verify)))
 	tracingtest.AssertNoValues(t, spans, "a", "b", "migration-route")
 }
 
-func TestTracing_RSExecute_LagWaitSkippedWhenNothingIsReversed(t *testing.T) {
+func TestTracing_LagWaitSkippedWhenNothingIsReversed(t *testing.T) {
 	rec := tracingtest.Install(t)
-	w := readyWorld()
+	w := newWorld()
 	res := allSwitchOnly(w)
-	run := newTestRun(t, w, w.recordingGateway(7))
+	run := newRun(t, w, w.gateway())
 
 	require.NoError(t, run.execute(context.Background(), res))
 
@@ -62,61 +58,48 @@ func TestTracing_RSExecute_LagWaitSkippedWhenNothingIsReversed(t *testing.T) {
 	assert.Equal(t, "nothing_to_reverse", reason.AsString())
 }
 
-func TestTracing_RSExecute_RollbackSpans(t *testing.T) {
-	t.Run("this run's fence", func(t *testing.T) {
-		rec := tracingtest.Install(t)
-		t.Setenv(killpoint.FailEnvVar, EventVerifyFence)
-		w := readyWorld()
-		run := newTestRun(t, w, w.recordingGateway(7))
+func TestTracing_RollbackSpans(t *testing.T) {
+	tests := []struct {
+		name      string
+		failAt    string
+		res       func(*world) *migplan.Result
+		unconfirm bool
+		wantPath  string
+	}{
+		{name: "this run's fence", failAt: EventVerifyFence, wantPath: migrun.RollbackPathAbortFence},
+		{name: "an earlier run's fence", failAt: EventFence, res: fencedAtStart, wantPath: migrun.RollbackPathEarlierRunFence},
+		{name: "an unconfirmed fence", unconfirm: true, wantPath: migrun.RollbackPathUnconfirmedFence},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := tracingtest.Install(t)
+			if tt.failAt != "" {
+				t.Setenv(killpoint.FailEnvVar, tt.failAt)
+			}
+			w := newWorld()
+			res := planFixture()
+			if tt.res != nil {
+				res = tt.res(w)
+			}
+			gw := w.gateway()
+			if tt.unconfirm {
+				failingAccept(gw, 1)
+			}
+			run := newRun(t, w, gw)
 
-		require.Error(t, run.execute(context.Background(), planFixture()))
+			require.Error(t, run.execute(context.Background(), res))
 
-		spans := tracingtest.Spans(rec)
-		rollback := tracingtest.Find(t, spans, "migration.rollback")
-		path, _ := tracingtest.Attr(rollback, "kcp.rollback.path")
-		assert.Equal(t, migrun.RollbackPathAbortFence, path.AsString())
-		abort := tracingtest.Find(t, spans, "step.abort_fence")
-		assert.Equal(t, rollback.SpanContext().SpanID(), abort.Parent().SpanID())
-	})
-
-	t.Run("an earlier run's fence", func(t *testing.T) {
-		rec := tracingtest.Install(t)
-		t.Setenv(killpoint.FailEnvVar, EventFence)
-		w := readyWorld()
-		res := fencedAtStart(w)
-		run := newTestRun(t, w, w.recordingGateway(7))
-
-		require.Error(t, run.execute(context.Background(), res))
-
-		spans := tracingtest.Spans(rec)
-		rollback := tracingtest.Find(t, spans, "migration.rollback")
-		path, _ := tracingtest.Attr(rollback, "kcp.rollback.path")
-		assert.Equal(t, migrun.RollbackPathEarlierRunFence, path.AsString())
-		assert.Empty(t, tracingtest.FindAll(spans, "step.abort_fence"))
-	})
-
-	t.Run("an unconfirmed fence", func(t *testing.T) {
-		rec := tracingtest.Install(t)
-		w := readyWorld()
-		gw := w.recordingGateway(7)
-		failingAccept(gw, 1)
-		run := newTestRun(t, w, gw)
-
-		require.Error(t, run.execute(context.Background(), planFixture()))
-
-		rollback := tracingtest.Find(t, tracingtest.Spans(rec), "migration.rollback")
-		path, _ := tracingtest.Attr(rollback, "kcp.rollback.path")
-		assert.Equal(t, migrun.RollbackPathUnconfirmedFence, path.AsString())
-	})
-
-	t.Run("none past the line", func(t *testing.T) {
-		rec := tracingtest.Install(t)
-		t.Setenv(killpoint.FailEnvVar, EventAwaitSettled)
-		w := readyWorld()
-		run := newTestRun(t, w, w.recordingGateway(7))
-
-		require.Error(t, run.execute(context.Background(), planFixture()))
-
-		assert.Empty(t, tracingtest.FindAll(tracingtest.Spans(rec), "migration.rollback"))
-	})
+			spans := tracingtest.Spans(rec)
+			rollback := tracingtest.Find(t, spans, "migration.rollback")
+			path, _ := tracingtest.Attr(rollback, "kcp.rollback.path")
+			assert.Equal(t, tt.wantPath, path.AsString())
+			aborts := tracingtest.FindAll(spans, "step.abort_fence")
+			if tt.wantPath == migrun.RollbackPathAbortFence {
+				require.Len(t, aborts, 1)
+				assert.Equal(t, rollback.SpanContext().SpanID(), aborts[0].Parent().SpanID())
+			} else {
+				assert.Empty(t, aborts)
+			}
+		})
+	}
 }

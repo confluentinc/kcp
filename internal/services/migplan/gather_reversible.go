@@ -220,16 +220,15 @@ func CheckReadyToUnfence(ctx context.Context, in reconcile.ReversibleInput, p Re
 	return reconcile.CheckReadyToUnfence(in, onto, f, topics), nil
 }
 
-// CheckSettled gathers the unfence facts and decides whether every topic in
-// topics is settled writable on side onto, without CheckReadyToUnfence's check
-// that the link carries no mirror outside topics. A read error is returned as
-// an error, never as a refusal.
-func CheckSettled(ctx context.Context, in reconcile.ReversibleInput, p ReversibleProviders, onto reconcile.Side, topics []string) (reconcile.Report, error) {
+// CheckSettled gathers the unfence facts and runs reconcile.CheckSettled. A
+// read error is returned as an error, never as a refusal.
+func CheckSettled(ctx context.Context, in reconcile.ReversibleInput, p ReversibleProviders, onto reconcile.Side, topics []string) (reconcile.Report, []string, error) {
 	ctx, span := tracing.Start(ctx, tracerName, "migplan.check_settled", attribute.String("kcp.unfence.onto", string(onto)))
 	f, err := GatherUnfenceFacts(ctx, p)
 	tracing.End(span, err)
 	if err != nil {
-		return reconcile.Report{}, err
+		return reconcile.Report{}, nil, err
 	}
-	return reconcile.CheckSettled(in, onto, f, topics), nil
+	report, unsettled := reconcile.CheckSettled(in, onto, f, topics)
+	return report, unsettled, nil
 }

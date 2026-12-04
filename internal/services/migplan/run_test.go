@@ -477,7 +477,7 @@ func TestWireGatewayAndSecrets_UsesTheInjectedServiceAndBuildsNone(t *testing.T)
 
 	var o reconcileOptions
 	WithGatewayService(injected)(&o)
-	gw, secrets, err := wireGatewayAndSecrets(g, o, "migration-route")
+	gw, secrets, err := wireGatewayAndSecrets(g, o, "migration-route", true)
 
 	require.NoError(t, err, "nothing is built, so the unresolvable kubeconfig is never read")
 	live, ok := gw.(*GatewayLive)
@@ -485,7 +485,7 @@ func TestWireGatewayAndSecrets_UsesTheInjectedServiceAndBuildsNone(t *testing.T)
 	assert.Same(t, injected, live.svc)
 	assert.NotNil(t, secrets)
 
-	_, _, err = wireGatewayAndSecrets(g, reconcileOptions{}, "migration-route")
+	_, _, err = wireGatewayAndSecrets(g, reconcileOptions{}, "migration-route", true)
 	require.Error(t, err, "with no injected service migplan builds its own")
 	assert.Contains(t, err.Error(), "spec.gateway.kubeconfig")
 }

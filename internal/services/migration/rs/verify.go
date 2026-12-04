@@ -4,7 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/confluentinc/kcp/internal/services/clusterlink"
@@ -35,9 +36,6 @@ func (a *RSActions) VerifyFence(ctx context.Context, config *migrun.MigrationCon
 		if err != nil {
 			return fmt.Errorf("re-reading the migration after the fence: %w", err)
 		}
-		if plan == nil {
-			return errors.New("re-reading the migration after the fence: the gatherer returned no plan")
-		}
 		if err := a.gw.VerifyObservedUnchangedSincePlan(a.target(config), plan.GatewayGeneration); err != nil {
 			return err
 		}
@@ -53,13 +51,8 @@ func (a *RSActions) VerifyFence(ctx context.Context, config *migrun.MigrationCon
 		return err
 	}
 
-	if err := inSpan(ctx, "rs.same_run", func(context.Context) error {
-		if problems := sameRun(a.reversal, *plan.Reversal); len(problems) > 0 {
-			return a.refuse(config, withFailed(plan.Report, sameRunCheckName, strings.Join(problems, "; ")), plan.Reversal)
-		}
-		return nil
-	}); err != nil {
-		return err
+	if problems := sameRun(a.reversal, *plan.Reversal); len(problems) > 0 {
+		return a.refuse(config, withFailed(plan.Report, sameRunCheckName, strings.Join(problems, "; ")), plan.Reversal)
 	}
 
 	if len(a.reversal.Reverse) > 0 {
@@ -70,10 +63,11 @@ func (a *RSActions) VerifyFence(ctx context.Context, config *migrun.MigrationCon
 			if err != nil {
 				return fmt.Errorf("validating reverse-and-start on %s: %w", a.deps.Input.ClusterLabel(side), err)
 			}
-			if resp == nil {
-				return fmt.Errorf("validating reverse-and-start on %s: no response", a.deps.Input.ClusterLabel(side))
-			}
-			if refusals := validateRefusals(a.reversal.Reverse, resp); len(refusals) > 0 {
+			if _, refused := splitAnswer(a.reversal.Reverse, resp); len(refused) > 0 {
+				var refusals []string
+				for _, t := range slices.Sorted(maps.Keys(refused)) {
+					refusals = append(refusals, t+": "+refused[t])
+				}
 				return a.refuse(config, withFailed(plan.Report, reverseAcceptCheckName, strings.Join(refusals, "; ")), plan.Reversal)
 			}
 			return nil
@@ -84,26 +78,6 @@ func (a *RSActions) VerifyFence(ctx context.Context, config *migrun.MigrationCon
 
 	a.reporter.Success("Fence verified: the plan still holds")
 	return nil
-}
-
-// validateRefusals is every requested topic the validate-only answer does not accept, sorted. The cluster answers
-// each requested topic with an entry, so a topic with no entry is not accepted: silence is not consent.
-func validateRefusals(requested []string, resp *clusterlink.ReverseMirrorTopicsResponse) []string {
-	answered := make(map[string]bool, len(resp.Data))
-	for _, d := range resp.Data {
-		answered[d.MirrorTopicName] = true
-	}
-	var refusals []string
-	for topic, msg := range resp.Failed() {
-		refusals = append(refusals, topic+": "+msg)
-	}
-	for _, topic := range requested {
-		if !answered[topic] {
-			refusals = append(refusals, topic+": "+noAnswer)
-		}
-	}
-	sort.Strings(refusals)
-	return refusals
 }
 
 // sameRun returns how fresh differs from orig as a run, or nothing when it is the same run. A topic may move from
@@ -119,17 +93,9 @@ func sameRun(orig, fresh reconcile.Reversal) []string {
 	}
 
 	was, now := buckets(orig), buckets(fresh)
-	topics := make([]string, 0, len(was)+len(now))
-	for t := range was {
-		topics = append(topics, t)
-	}
-	for t := range now {
-		if _, ok := was[t]; !ok {
-			topics = append(topics, t)
-		}
-	}
-	sort.Strings(topics)
-	for _, t := range topics {
+	union := maps.Clone(was)
+	maps.Copy(union, now)
+	for _, t := range slices.Sorted(maps.Keys(union)) {
 		before, inOrig := was[t]
 		after, inFresh := now[t]
 		switch {

@@ -32,15 +32,9 @@ func (a *RSActions) WaitForLags(ctx context.Context, p Policy) error {
 	polls, failures := 0, 0
 	defer func() { tracing.SetAttributes(ctx, attribute.Int("kcp.polls", polls)) }()
 	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
 		polls++
 		mirrors, err := link.Client.ListMirrorTopics(ctx, cfg)
 		if err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return ctxErr
-			}
 			failures++
 			if failures >= maxLagReadFailures {
 				return fmt.Errorf("reading mirror lag failed %d times in a row: %w", failures, err)

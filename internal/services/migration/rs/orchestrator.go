@@ -9,7 +9,6 @@ import (
 
 	"github.com/confluentinc/kcp/internal/services/gateway"
 	"github.com/confluentinc/kcp/internal/services/migplan"
-	"github.com/confluentinc/kcp/internal/services/migplan/reconcile"
 	"github.com/confluentinc/kcp/internal/services/migration/killpoint"
 	"github.com/confluentinc/kcp/internal/services/migration/migrun"
 	"github.com/confluentinc/kcp/internal/tracing"
@@ -35,17 +34,6 @@ var canonicalWorkflow = []WorkflowStep{
 	{EventReverse, "reversing mirror topics", StateFenceVerified, StateReversed},
 	{EventAwaitSettled, "waiting for the reversal to settle", StateReversed, StateSettled},
 	{EventSwitch, "switching route", StateSettled, StateSwitched},
-}
-
-// stepHeaders is the banner Execute prints as it starts each step.
-var stepHeaders = map[string]string{
-	EventInitialize:   "Initializing reversible static migration...",
-	EventWaitForLags:  "Waiting for mirror lag...",
-	EventFence:        "Fencing route...",
-	EventVerifyFence:  "Verifying fence...",
-	EventReverse:      "Reversing mirror topics...",
-	EventAwaitSettled: "Waiting for the reversal to settle...",
-	EventSwitch:       "Switching route...",
 }
 
 // executionParams is passed to fsm.Event and read back by the callbacks.
@@ -87,10 +75,7 @@ func NewRSOrchestrator(config *migrun.MigrationConfig, actions *RSActions) *RSOr
 	})
 
 	o.fsm = fsm.NewFSM(StateUninitialized, events, fsm.Callbacks{
-		"before_event":                o.beforeEventCallback,
 		"after_event":                 o.afterEventCallback,
-		"enter_state":                 o.enterStateCallback,
-		"leave_state":                 o.leaveStateCallback,
 		"before_" + EventInitialize:   o.onInitialize,
 		"before_" + EventWaitForLags:  o.onWaitForLags,
 		"before_" + EventFence:        o.onFence,
@@ -130,10 +115,7 @@ func (o *RSOrchestrator) Execute(ctx context.Context, res *migplan.Result, p Pol
 
 	params := executionParams{res: res, policy: p}
 	for _, step := range canonicalWorkflow {
-		if header, ok := stepHeaders[step.Event]; ok {
-			o.reporter.section(header)
-		}
-		slog.Debug("executing reversible static step", "step", step.Description)
+		o.reporter.section(capitalize(step.Description) + "...")
 		stepCtx, stepSpan := tracing.Start(ctx, tracerName, "step."+step.Event,
 			attribute.String("kcp.step.from", step.FromState),
 			attribute.String("kcp.step.to", step.ToState),
@@ -167,8 +149,8 @@ func (o *RSOrchestrator) Execute(ctx context.Context, res *migplan.Result, p Pol
 
 // handleStepFailure maps a failed step to its compensation, in this order:
 //   - a changed gateway CR stops the run with no further gateway write;
-//   - a fence that may have landed unconfirmed is removed, if the run is not past the line, the context is live and
-//     reconcile allows a rollback;
+//   - a fence that may have landed unconfirmed is removed, if the context is live and reconcile allows a rollback
+//     (only the fence step returns it, so the run is never past the line here);
 //   - a switch failure keeps the fence, whatever reached the CR;
 //   - past the line (see pastTheLine) any failure keeps the fence: a submitted request may still land after any
 //     check kcp could make, so unfencing onto the bound side could send clients to topics that are no longer
@@ -188,9 +170,6 @@ func (o *RSOrchestrator) handleStepFailure(ctx context.Context, step WorkflowSte
 	}
 
 	if errors.Is(stepErr, migrun.ErrFenceUnconfirmed) {
-		if o.pastTheLine() {
-			return o.keepFencePastLine(stepFailure)
-		}
 		if ctx.Err() != nil {
 			o.reporter.warn("%s", gateway.FenceKeptWarning(cancelledReason))
 			return stepFailure
@@ -252,8 +231,8 @@ func (o *RSOrchestrator) handleStepFailure(ctx context.Context, step WorkflowSte
 	if errors.Is(rollbackErr, gateway.ErrGatewayChanged) {
 		return o.stopOnGatewayChange(stepFailure, rollbackErr, o.stoppedAt())
 	}
-	if unfenceCheckFailed(rollbackErr) {
-		return o.fenceKeptUnchecked(stepFailure, fsmCause(rollbackErr))
+	if errors.Is(rollbackErr, ErrNotReadyToUnfence) {
+		return fmt.Errorf("%w; kcp kept the fence: %w", stepFailure, fsmCause(rollbackErr))
 	}
 	if rollbackErr != nil {
 		slog.Debug("failed to remove the fence during rollback", "error", rollbackErr)
@@ -271,18 +250,10 @@ func (o *RSOrchestrator) pastTheLine() bool {
 	return o.actions.ReverseSubmitted() || (!beforeFenceStep(o.fsm.Current()) && !o.fsm.Can(EventAbortFence))
 }
 
-// cancelledKeepsFence is what a cancelled run that leaves a fence on the route before the line tells the user.
-const cancelledKeepsFence = "Run cancelled — keeping the fence (every topic on the route is blocked). Re-run the same command to continue"
-
-// cancelledReason is why an unconfirmed fence is kept on a cancelled run, for gateway.FenceKeptWarning.
-const cancelledReason = "the run was cancelled. Re-run the same command to continue"
-
-// fenceKeptUnchecked folds an unfence check that refused or could not read into stepFailure: no patch was sent, so
-// the fence is still on the route.
-func (o *RSOrchestrator) fenceKeptUnchecked(stepFailure, err error) error {
-	return fmt.Errorf("%w; kcp kept the fence because the topics could not be confirmed writable on %s: %w",
-		stepFailure, o.actions.deps.Input.ClusterLabel(o.actions.reversal.Sides.Bound), err)
-}
+const (
+	cancelledReason     = "the run was cancelled. Re-run the same command to continue"
+	cancelledKeepsFence = "Run cancelled — keeping the fence (every topic on the route is blocked). Re-run the same command to continue"
+)
 
 // RollbackForbiddenReason is why a failure keeps the fence when reconcile forbade a rollback.
 const RollbackForbiddenReason = "reconcile did not allow a rollback for this run (a back-out, or a topic already reversed or reversing at the start). Resolve the failure, then re-run"
@@ -292,8 +263,10 @@ func rollbackReason(step WorkflowStep, err error) string {
 	if errors.Is(err, ErrVerifyRefused) {
 		return "Reversible migration check failed after the fence"
 	}
-	return strings.ToUpper(step.Description[:1]) + step.Description[1:] + " failed"
+	return capitalize(step.Description) + " failed"
 }
+
+func capitalize(s string) string { return strings.ToUpper(s[:1]) + s[1:] }
 
 // PastLineRemediation is what a run that keeps the fence after submitting a reverse-and-start tells the user, where
 // mirrorDomain is the streaming domain that moving back makes writable again.
@@ -301,13 +274,10 @@ func PastLineRemediation(mirrorDomain string) string {
 	return fmt.Sprintf("reverse-and-start was submitted, so kcp keeps the fence and does not undo it. Re-run the same command to finish the migration, or set writableOn to %q and re-run to move back", mirrorDomain)
 }
 
-// pastLineRemediation moves back to the mirror side, which on a back-out is not the side the route is bound to.
-func pastLineRemediation(sides reconcile.Sides) string {
-	return PastLineRemediation(sides.MirrorDomain)
-}
-
+// keepFencePastLine names the mirror side as the way back, which on a back-out is not the side the route is
+// bound to.
 func (o *RSOrchestrator) keepFencePastLine(stepFailure error) error {
-	o.reporter.warn("%s", pastLineRemediation(o.actions.reversal.Sides))
+	o.reporter.warn("%s", PastLineRemediation(o.actions.reversal.Sides.MirrorDomain))
 	return stepFailure
 }
 
@@ -325,8 +295,8 @@ func (o *RSOrchestrator) removeUnconfirmedFence(ctx context.Context, stepFailure
 		if errors.Is(err, gateway.ErrGatewayChanged) {
 			return o.stopOnGatewayChange(stepFailure, err, gateway.UnconfirmedFenceStopped)
 		}
-		if unfenceCheckFailed(err) {
-			return o.fenceKeptUnchecked(stepFailure, err)
+		if errors.Is(err, ErrNotReadyToUnfence) {
+			return fmt.Errorf("%w; kcp kept the fence: %w", stepFailure, err)
 		}
 		slog.Debug("failed to remove an unconfirmed fence", "error", err)
 		return gateway.UnconfirmedFenceNotRestored(stepFailure, err, "removing the fence", "the fenced route")
@@ -377,7 +347,7 @@ func (o *RSOrchestrator) stopOnGatewayChange(stepFailure, err error, stopped str
 		o.reporter.Remediation("%s", gce.Remediation())
 	}
 	if o.pastTheLine() {
-		o.reporter.Remediation("%s", pastLineRemediation(o.actions.reversal.Sides))
+		o.reporter.Remediation("%s", PastLineRemediation(o.actions.reversal.Sides.MirrorDomain))
 	}
 	slog.Debug("stopping on a changed gateway CR", "stopped", stopped, "error", err)
 	if errors.Is(stepFailure, err) {
@@ -400,20 +370,8 @@ func fsmCause(err error) error {
 	return err
 }
 
-func (o *RSOrchestrator) beforeEventCallback(_ context.Context, e *fsm.Event) {
-	slog.Debug("rs FSM: before event", "event", e.Event, "src", e.Src, "dst", e.Dst)
-}
-
 func (o *RSOrchestrator) afterEventCallback(_ context.Context, e *fsm.Event) {
 	slog.Info("reversible static migration state advanced", "event", e.Event, "from", e.Src, "to", e.Dst, "migration_id", o.config.MigrationId)
-}
-
-func (o *RSOrchestrator) enterStateCallback(_ context.Context, e *fsm.Event) {
-	slog.Debug("rs FSM: entering state", "state", e.Dst)
-}
-
-func (o *RSOrchestrator) leaveStateCallback(_ context.Context, e *fsm.Event) {
-	slog.Debug("rs FSM: leaving state", "state", e.Src)
 }
 
 func (o *RSOrchestrator) onInitialize(ctx context.Context, e *fsm.Event) {
@@ -458,9 +416,7 @@ func (o *RSOrchestrator) onSwitch(ctx context.Context, e *fsm.Event) {
 	}
 }
 
-// onAbortFence unfences the gateway, which refuses once a reverse-and-start was submitted and runs the unfence
-// check first. If it fails the transition is cancelled, so the FSM stays fenced. The reason was announced by
-// handleStepFailure.
+// onAbortFence cancels the transition on a failed unfence, so the FSM stays fenced.
 func (o *RSOrchestrator) onAbortFence(ctx context.Context, e *fsm.Event) {
 	if err := o.actions.unfenceGateway(ctx, o.config); err != nil {
 		e.Cancel(err)

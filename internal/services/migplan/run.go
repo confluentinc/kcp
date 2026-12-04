@@ -199,7 +199,7 @@ func Reconcile(ctx context.Context, g *manifest.GatewayMigration, opts ...Option
 		return runAndRender(ctx, engine, in, g, o)
 	}
 
-	gw, secrets, err := wireGatewayAndSecrets(g, o, in.Route)
+	gw, secrets, err := wireGatewayAndSecrets(g, o, in.Route, true)
 	if err != nil {
 		return nil, err
 	}
@@ -255,7 +255,7 @@ func runReversibleAndRender(ctx context.Context, g *manifest.GatewayMigration, o
 	if err != nil {
 		return nil, err
 	}
-	gw, secrets, err := wireGatewayAndSecrets(g, o, in.Route)
+	gw, secrets, err := wireGatewayAndSecrets(g, o, in.Route, true)
 	if err != nil {
 		return nil, err
 	}
@@ -318,7 +318,7 @@ func newResult(plan *reconcile.Plan) *Result {
 // both the CR read and the staged-secret check, so the kubeconfig is resolved
 // once and the clients are built once; o.svc, when set, is that service and
 // nothing is built.
-func wireGatewayAndSecrets(g *manifest.GatewayMigration, o reconcileOptions, route string) (GatewayConfigSource, SecretExistenceChecker, error) {
+func wireGatewayAndSecrets(g *manifest.GatewayMigration, o reconcileOptions, route string, podCheck bool) (GatewayConfigSource, SecretExistenceChecker, error) {
 	gw := o.gateway
 	secrets := o.secrets
 	if gw == nil || secrets == nil {
@@ -330,7 +330,7 @@ func wireGatewayAndSecrets(g *manifest.GatewayMigration, o reconcileOptions, rou
 			}
 		}
 		if gw == nil {
-			gw = gatewaySourceOver(svc, g, route, true)
+			gw = gatewaySourceOver(svc, g, route, podCheck)
 		}
 		if secrets == nil {
 			secrets = buildSecretExistenceChecker(g, svc)
@@ -755,10 +755,9 @@ func BuildUnfenceProviders(g *manifest.GatewayMigration) (ReversibleProviders, i
 
 // BuildReversibleProviders builds every read RunReversible needs, the way
 // Reconcile builds them for a reversible migration, except that the gateway
-// source's pod check is off (as BuildConvertProviders). WithGatewayService is
-// the only option it reads: it supplies the gateway service the live CR pull
-// and the secret check run over. The returned io.Closer closes every client it
-// opened; on an error nothing is left open and the closer is nil.
+// source's pod check is off (as BuildConvertProviders). The returned io.Closer
+// closes every client it opened; on an error nothing is left open and the
+// closer is nil.
 func BuildReversibleProviders(g *manifest.GatewayMigration, opts ...Option) (ReversibleProviders, io.Closer, error) {
 	in, err := buildReversibleInput(g)
 	if err != nil {
@@ -768,14 +767,11 @@ func BuildReversibleProviders(g *manifest.GatewayMigration, opts ...Option) (Rev
 	for _, opt := range opts {
 		opt(&o)
 	}
-	svc := o.svc
-	if svc == nil {
-		if svc, err = buildGatewayService(g); err != nil {
-			return ReversibleProviders{}, nil, err
-		}
+	gw, secrets, err := wireGatewayAndSecrets(g, o, in.Route, false)
+	if err != nil {
+		return ReversibleProviders{}, nil, err
 	}
-	gw := gatewaySourceOver(svc, g, in.Route, false)
-	return buildReversibleProviders(g, gw, buildSecretExistenceChecker(g, svc))
+	return buildReversibleProviders(g, gw, secrets)
 }
 
 // BuildConvertProviders builds a route conversion's providers from the manifest

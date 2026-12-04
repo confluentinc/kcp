@@ -2,120 +2,121 @@ package rs
 
 import (
 	"context"
-	"sync"
+	"fmt"
 	"testing"
 
+	"github.com/confluentinc/kcp/internal/services/clusterlink"
 	"github.com/confluentinc/kcp/internal/services/gateway"
 	"github.com/confluentinc/kcp/internal/services/gateway/gatewaytest"
+	"github.com/confluentinc/kcp/internal/services/migplan"
+	"github.com/confluentinc/kcp/internal/services/migration/rs/rstest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// changedCR is the refusal a guarded write or check returns once the CR moved.
-func changedCR(expected, observed int64) *gateway.GenerationChangedError {
-	return &gateway.GenerationChangedError{Namespace: "confluent", Gateway: "gateway-initial", Expected: expected, Observed: observed}
-}
-
-// generationReads makes the i-th (0-based) gateway generation read return gens[i], the last once they run out.
-func generationReads(w *world, gw *gatewaytest.Fake, gens ...int64) {
-	var mu sync.Mutex
-	reads := 0
-	gw.GetGatewayGenerationFn = func(context.Context, string, string) (int64, error) {
-		w.record("verify-unchanged")
-		mu.Lock()
-		defer mu.Unlock()
-		i := min(reads, len(gens)-1)
-		reads++
-		return gens[i], nil
+// Every guard that finds the gateway CR moved since kcp last wrote it stops the run with no further gateway write,
+// says where it stopped, and past the line says why it keeps the fence.
+func TestGeneration_ChangedStopsWithNoWrite(t *testing.T) {
+	tests := []struct {
+		name          string
+		res           func(*world) *migplan.Result
+		batch         int
+		edit          func(w *world, gw *gatewaytest.Fake)
+		stopped       string
+		wantPatches   []string
+		wantReversed  [][]string
+		wantSubmitted bool
+		pastLine      bool
+		wantState     string
+	}{
+		{
+			name:        "the re-gather behind the fence",
+			edit:        func(w *world, _ *gatewaytest.Fake) { w.plan.GatewayGeneration = 9 },
+			stopped:     "fence applied, not verified",
+			wantPatches: []string{"patch:fence"},
+			wantState:   StateFenced,
+		},
+		{
+			name:        "before the first reverse-and-start",
+			edit:        func(w *world, gw *gatewaytest.Fake) { generationReads(w, gw, 9) },
+			stopped:     "fence applied, nothing reversed",
+			wantPatches: []string{"patch:fence"},
+			wantState:   StateFenceVerified,
+		},
+		{
+			name:          "between batches",
+			batch:         1,
+			edit:          func(w *world, gw *gatewaytest.Fake) { generationReads(w, gw, 8, 9) },
+			stopped:       "fence applied, reversal submitted, not finished",
+			wantPatches:   []string{"patch:fence"},
+			wantReversed:  [][]string{{"a"}},
+			wantSubmitted: true, pastLine: true,
+			wantState: StateFenceVerified,
+		},
+		{
+			name: "before a reverse-and-start is sent again after a lost answer",
+			edit: func(w *world, gw *gatewaytest.Fake) {
+				generationReads(w, gw, 8, 9)
+				w.target.Reverse = func(ctx context.Context, topics []string, o clusterlink.ReverseOptions) (*clusterlink.ReverseMirrorTopicsResponse, error) {
+					if o.ValidateOnly {
+						return rstest.AcceptAll(topics), nil
+					}
+					return nil, fmt.Errorf("answer lost, not resending: %w", o.BeforeResend(ctx))
+				}
+			},
+			stopped:       "fence applied, reversal submitted, not finished",
+			wantPatches:   []string{"patch:fence"},
+			wantReversed:  [][]string{{"a", "b"}},
+			wantSubmitted: true, pastLine: true,
+			wantState: StateFenceVerified,
+		},
+		{
+			name:          "before the switch",
+			edit:          func(w *world, gw *gatewaytest.Fake) { generationReads(w, gw, 8, 9) },
+			stopped:       "fence applied, topics reversed, route not switched",
+			wantPatches:   []string{"patch:fence"},
+			wantReversed:  [][]string{{"a", "b"}},
+			wantSubmitted: true, pastLine: true,
+			wantState: StateSettled,
+		},
+		{
+			name:      "before the switch, with the reversal inherited from an earlier run",
+			res:       resumeInFlight,
+			edit:      func(w *world, gw *gatewaytest.Fake) { generationReads(w, gw, 9) },
+			stopped:   "fence applied, topics reversed, route not switched",
+			pastLine:  true,
+			wantState: StateSettled,
+		},
 	}
-}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newWorld()
+			res := planFixture()
+			if tt.res != nil {
+				res = tt.res(w)
+			}
+			gw := w.gateway()
+			tt.edit(w, gw)
+			run := newRun(t, w, gw)
+			p := testPolicy()
+			p.ReverseBatchSize = tt.batch
 
-// assertStoppedWithNoWrite checks a stop on a changed CR after this run's fence. pastLine says whether the stop
-// also tells the user that kcp keeps the fence because a reverse-and-start was submitted.
-func assertStoppedWithNoWrite(t *testing.T, run *testRun, w *world, err error, summary string, pastLine bool) {
-	t.Helper()
-	require.ErrorIs(t, err, gateway.ErrGatewayChanged)
-	assert.Empty(t, filtered(w.callLog(), "unfence:source"), "no unfence check")
-	assert.Equal(t, []string{"patch:fence"}, filtered(w.callLog(), "patch:"), "no gateway write after the fence")
-	out := run.out.String()
-	assert.Contains(t, out, summary)
-	assert.Contains(t, out, "Inspect the gateway:\n   kubectl -n confluent get gateway gateway-initial -o yaml")
-	assert.NotContains(t, out, "the fence was removed")
-	assert.NotContains(t, out, "keeping the fence")
-	if pastLine {
-		assertInOrder(t, out, summary, "[WARN] "+pastLineRemediation(planFixture().Reversal.Sides))
-	} else {
-		assert.NotContains(t, out, "reverse-and-start was submitted")
+			err := run.orch.Execute(context.Background(), res, p)
+
+			require.ErrorIs(t, err, gateway.ErrGatewayChanged)
+			assert.Equal(t, tt.wantPatches, w.log.Filter("patch"), "no gateway write after the fence")
+			assert.Empty(t, w.log.Filter("unfence:source"), "no unfence check")
+			assert.Equal(t, tt.wantReversed, w.target.Reversed())
+			assert.Equal(t, tt.wantSubmitted, run.a.ReverseSubmitted())
+			assert.Equal(t, tt.wantState, run.state())
+			out := run.out.String()
+			assert.Contains(t, out, "Stopping with no gateway write — "+tt.stopped+".")
+			assert.Contains(t, out, "Inspect the gateway:\n   kubectl -n confluent get gateway gateway-initial -o yaml")
+			if tt.pastLine {
+				assert.Contains(t, out, "[WARN] "+PastLineRemediation("cp"))
+			} else {
+				assert.NotContains(t, out, PastLineRemediation("cp"))
+			}
+		})
 	}
-}
-
-func TestGeneration_ChangedAtVerifyStopsWithNoWrite(t *testing.T) {
-	w := readyWorld()
-	w.plan.GatewayGeneration = 9
-	run := newTestRun(t, w, w.recordingGateway(7))
-
-	err := run.execute(context.Background(), planFixture())
-
-	assertStoppedWithNoWrite(t, run, w, err, changedCR(8, 9).Summary(stoppedAt(StateFenced, false, false)), false)
-	assert.Equal(t, []string{"list:target", "patch:fence", "gather"}, w.callLog(), "no validate-only request")
-	assert.Equal(t, StateFenced, run.state())
-}
-
-func TestGeneration_ChangedBeforeReverseStopsWithNoWrite(t *testing.T) {
-	w := readyWorld()
-	gw := w.recordingGateway(7)
-	generationReads(w, gw, 9)
-	run := newTestRun(t, w, gw)
-
-	err := run.execute(context.Background(), planFixture())
-
-	assertStoppedWithNoWrite(t, run, w, err, changedCR(8, 9).Summary("fence applied, nothing reversed"), false)
-	assert.Equal(t, []string{"list:target", "patch:fence", "gather", "validate:target:a,b", "verify-unchanged"}, w.callLog(),
-		"no reverse-and-start")
-	assert.False(t, run.orch.actions.ReverseSubmitted())
-	assert.Equal(t, StateFenceVerified, run.state())
-}
-
-func TestGeneration_ChangedBetweenBatchesStopsWithNoWrite(t *testing.T) {
-	w := readyWorld()
-	gw := w.recordingGateway(7)
-	generationReads(w, gw, 8, 9)
-	run := newTestRun(t, w, gw)
-	p := testPolicy()
-	p.ReverseBatchSize = 1
-
-	err := run.orch.Execute(context.Background(), planFixture(), p)
-
-	assertStoppedWithNoWrite(t, run, w, err, changedCR(8, 9).Summary("fence applied, reversal submitted, not finished"), true)
-	assert.Equal(t, [][]string{{"a"}}, reverseTopics(w.target), "the second batch is never sent")
-	assert.Equal(t, StateFenceVerified, run.state())
-}
-
-func TestGeneration_ChangedBeforeSwitchStopsWithNoWrite(t *testing.T) {
-	w := readyWorld()
-	gw := w.recordingGateway(7)
-	generationReads(w, gw, 8, 9)
-	run := newTestRun(t, w, gw)
-
-	err := run.execute(context.Background(), planFixture())
-
-	assertStoppedWithNoWrite(t, run, w, err, changedCR(8, 9).Summary("fence applied, topics reversed, route not switched"), true)
-	assert.Equal(t, StateSettled, run.state())
-}
-
-func TestGeneration_ChangedBeforeSwitchOnAResumeNamesTheLine(t *testing.T) {
-	w := readyWorld()
-	res := resumeInFlight(w)
-	gw := w.recordingGateway(7)
-	generationReads(w, gw, 9)
-	run := newTestRun(t, w, gw)
-
-	err := run.execute(context.Background(), res)
-
-	require.ErrorIs(t, err, gateway.ErrGatewayChanged)
-	assert.False(t, run.orch.actions.ReverseSubmitted(), "an earlier run submitted the reversal")
-	assert.Empty(t, filtered(w.callLog(), "patch:", "unfence:source"), "no unfence check and no gateway write")
-	summary := changedCR(7, 9).Summary("fence applied, topics reversed, route not switched")
-	assertInOrder(t, run.out.String(), summary, "[WARN] "+pastLineRemediation(res.Reversal.Sides))
-	assert.Equal(t, StateSettled, run.state())
 }

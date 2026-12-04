@@ -50,9 +50,7 @@ func runReversibleBranch(
 		return fmt.Errorf("failed to build reversible-migration services: %w", err)
 	}
 	defer func() { _ = svc.close() }()
-	if svc.deps.Out == nil {
-		svc.deps.Out = cmd.OutOrStdout()
-	}
+	svc.deps.Out = cmd.OutOrStdout()
 
 	actions := rs.NewRSActions(newGatewayTransitioner(gatewayService, policy.RolloutTimeout, policy.HotReloadTimeout, policy.GatewayConfigPort), svc.deps)
 

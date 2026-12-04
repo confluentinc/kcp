@@ -202,13 +202,12 @@ kcp migration cutover execute                       root span, one per command
 | `step.promote` | `kcp.polls`, `kcp.batches`, `kcp.promote_errors`; one `clusterlink.promote_mirror_topics` per batch; `wait.promote_poll` between polls |
 | `wait.offset_sync_drain` | Static pause_offset_sync drain |
 | `wait.retry_backoff` | Between two attempts of a call that failed on a connection error (see Retries) |
-| `step.reverse` | Reversible static: `kcp.polls`, `kcp.batches`, `kcp.reverse_errors`; one `clusterlink.reverse_and_start_mirror_topics` per request, and one `clusterlink.list_mirror_topics` re-read of that copy after any per-topic refusal; with `reverseBatchSize` set, one `migplan.check_settled` per poll of a batch, and `wait.reverse_poll` between polls; without it, `wait.reverse_poll` between the rounds that send refused topics again; `kcp.step.skip_reason = nothing_to_reverse` when nothing is left to reverse |
-| `step.await_settled` | Reversible static: `kcp.polls`; one `migplan.check_ready_to_unfence` per poll, `wait.settle_poll` between them; `kcp.step.skip_reason = nothing_reversing` when nothing is reversing |
+| `step.reverse` | Reversible static: one `clusterlink.reverse_and_start_mirror_topics` per request, and one `clusterlink.list_mirror_topics` re-read of that copy after any per-topic refusal; with `reverseBatchSize` set, one `migplan.check_settled` per poll of each batch and `wait.settle_poll` between them; `wait.reverse_poll` before refused topics are sent again; `kcp.step.skip_reason = nothing_to_reverse` when nothing is left to reverse |
+| `step.await_settled` | Reversible static: one `migplan.check_settled` per poll, `wait.settle_poll` between them; `kcp.step.skip_reason = nothing_reversing` when nothing is reversing |
 | `rs.gather_plan` | Reversible static verify_fence: re-gathering every fact behind the fence (`migplan.gather_facts`) and re-planning |
-| `rs.same_run` | Reversible static verify_fence: the fresh plan is the same run as the one being executed |
 | `rs.validate_reverse` | Reversible static verify_fence: a validate-only `clusterlink.reverse_and_start_mirror_topics` for the topics to reverse; absent when there are none |
-| `migplan.check_ready_to_unfence` | Reversible static: reads both clusters' topics and both copies of the link before every unfence (the switch's included) and each settle poll; `kcp.unfence.onto` (`source` or `target`) |
-| `migplan.check_settled` | Reversible static with `reverseBatchSize` set: the same reads, deciding whether one batch has settled; `kcp.unfence.onto` |
+| `migplan.check_ready_to_unfence` | Reversible static: reads both clusters' topics and both copies of the link before every unfence (the switch's included); `kcp.unfence.onto` (`source` or `target`) |
+| `migplan.check_settled` | Reversible static: the same reads, deciding whether the topics reversed so far have settled; `kcp.unfence.onto` |
 | `d2s.gather_facts` | Dynamic-to-static verify_fence: re-gathering the facts and re-checking the route and credentials |
 | `groupoffsets.list_groups` | A consumer-group listing in the plan read and in verify_fence; `kcp.cluster` (`source` or `destination`; reversible static: `source` or `target`), `kcp.groups`. Reversible static lists each cluster's groups, only the one cluster's on a back-out, and none when the route is not moving |
 | `groupoffsets.snapshot` | `kcp.groups`, `kcp.groups.with_commits`, `kcp.workers`; one `groupoffsets.open_client` and one `kafka.group_worker` per worker |

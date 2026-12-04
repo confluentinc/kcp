@@ -58,6 +58,10 @@ type PlanGatherer func(ctx context.Context) (*reconcile.Plan, error)
 // route at.
 type UnfenceChecker func(ctx context.Context, onto reconcile.Side, topics []string) (reconcile.Report, error)
 
+// SettledChecker reads afresh whether topics are settled writable on onto and returns those that are not. It
+// does not refuse over mirrors outside topics, so it can judge one batch while later batches are still mirrors.
+type SettledChecker func(ctx context.Context, onto reconcile.Side, topics []string) (reconcile.Report, []string, error)
+
 // Dependencies is everything the state machine reads or writes besides the gateway. The command layer builds it
 // from the manifest; tests pass fakes.
 type Dependencies struct {
@@ -66,9 +70,8 @@ type Dependencies struct {
 	Gather PlanGatherer
 	// ReadyToUnfence runs before every unfence, the switch's included.
 	ReadyToUnfence UnfenceChecker
-	// BatchSettled decides whether one batch of a batched reversal has settled. It must not refuse over mirrors
-	// outside the batch, as ReadyToUnfence does: the later batches are still mirrors on the link.
-	BatchSettled           UnfenceChecker
+	// Settled is polled while a reversal settles.
+	Settled                SettledChecker
 	SourceLink, TargetLink LinkCopy
 	// Out receives a verify_fence refusal, rendered as --dry-run renders a report; os.Stdout when nil.
 	Out io.Writer
@@ -93,8 +96,8 @@ func (d Dependencies) missing() []string {
 	if d.ReadyToUnfence == nil {
 		missing = append(missing, "ReadyToUnfence")
 	}
-	if d.BatchSettled == nil {
-		missing = append(missing, "BatchSettled")
+	if d.Settled == nil {
+		missing = append(missing, "Settled")
 	}
 	for _, l := range []struct {
 		name string
@@ -122,11 +125,12 @@ type RSActions struct {
 	reversal reconcile.Reversal
 
 	// reverseSubmitted is set before the first reverse-and-start request is sent, so a request whose answer
-	// is lost still counts: from then on the run never unfences onto the bound side.
+	// is lost still counts.
 	reverseSubmitted bool
 }
 
-// NewRSActions creates the reversible migration's actions over gatewayTransitioner and deps.
+// NewRSActions creates the reversible migration's actions over gatewayTransitioner and deps. A nil deps.Out
+// is os.Stdout.
 func NewRSActions(gatewayTransitioner gateway.TransitionerFactory, deps Dependencies) *RSActions {
 	if deps.Out == nil {
 		deps.Out = os.Stdout
@@ -234,27 +238,19 @@ func (a *RSActions) Fence(ctx context.Context, config *migrun.MigrationConfig) e
 // ErrUnfencePastLine is returned by an unfence once the run submitted a reverse-and-start.
 var ErrUnfencePastLine = errors.New("reverse-and-start was submitted, so kcp does not unfence onto the bound side")
 
-// ErrNotReadyToUnfence is returned when the unfence check refuses: unfencing would send clients to topics that are
-// not writable on the cluster the route would point at.
-var ErrNotReadyToUnfence = errors.New("the topics are not settled writable on the cluster the route would point at")
+// ErrNotReadyToUnfence is returned, with no patch sent, when the unfence check refuses or cannot read the topics:
+// unfencing could send clients to topics that are not writable on the cluster the route would point at.
+var ErrNotReadyToUnfence = errors.New("the topics are not confirmed settled writable on the cluster the route would point at")
 
-// errUnfenceCheckRead marks an unfence check that could not read the topics.
-var errUnfenceCheckRead = errors.New("checking the topics before unfencing")
-
-// unfenceCheckFailed reports whether err is the unfence check refusing or failing to read, so no patch was sent.
-func unfenceCheckFailed(err error) bool {
-	return errors.Is(err, ErrNotReadyToUnfence) || errors.Is(err, errUnfenceCheckRead)
-}
-
-// checkReadyToUnfence reads afresh whether every topic the run moves is settled writable on onto. A refusal is
-// ErrNotReadyToUnfence and a read failure errUnfenceCheckRead; the caller keeps the fence on either.
+// checkReadyToUnfence reads afresh whether every topic the run moves is settled writable on onto.
 func (a *RSActions) checkReadyToUnfence(ctx context.Context, c *migrun.MigrationConfig, onto reconcile.Side) error {
+	label := a.deps.Input.ClusterLabel(onto)
 	report, err := a.deps.ReadyToUnfence(ctx, onto, c.MigrateTopics)
 	if err != nil {
-		return fmt.Errorf("%w: %w", errUnfenceCheckRead, err)
+		return fmt.Errorf("%w, %s: reading the topics failed: %w", ErrNotReadyToUnfence, label, err)
 	}
 	if report.Refused() {
-		return fmt.Errorf("%w, %s:\n%s", ErrNotReadyToUnfence, a.deps.Input.ClusterLabel(onto), strings.Join(failedChecks(report), "\n"))
+		return fmt.Errorf("%w, %s:\n%s", ErrNotReadyToUnfence, label, strings.Join(failedChecks(report), "\n"))
 	}
 	return nil
 }
@@ -279,8 +275,8 @@ func (a *RSActions) Switch(ctx context.Context, c *migrun.MigrationConfig) error
 	}).ErrMarkedWith(migrun.ErrSwitchUnconfirmed)
 }
 
-// unfenceGateway puts the start-of-run route back, without the fence, once every topic is settled writable on the
-// side the route is bound to. It is the rollback, so only for a run that has not submitted a reverse-and-start.
+// unfenceGateway is the rollback: it puts the start-of-run route back, without the fence, once every topic is
+// settled writable on the side the route is bound to.
 func (a *RSActions) unfenceGateway(ctx context.Context, c *migrun.MigrationConfig) error {
 	// A submitted reverse-and-start whose answer was lost can still land after the check below reads the
 	// rows as they were, so the check alone can't make unfencing onto the bound side safe past the line.

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"time"
 
 	"github.com/IBM/sarama"
@@ -330,34 +329,11 @@ func buildConvertServices(g *manifest.GatewayMigration, gw *gateway.K8sService) 
 	}, nil
 }
 
-// reversibleProviderBuilders opens the reads a reversible static migration's
-// services are built over. Tests replace them to see what is closed and which
-// set each service reads. full gets the run's shared gateway service.
-type reversibleProviderBuilders struct {
-	full    func(*manifest.GatewayMigration, *gateway.K8sService) (migplan.ReversibleProviders, io.Closer, error)
-	unfence func(*manifest.GatewayMigration) (migplan.ReversibleProviders, io.Closer, error)
-}
-
-var liveReversibleProviders = reversibleProviderBuilders{
-	full: func(g *manifest.GatewayMigration, gw *gateway.K8sService) (migplan.ReversibleProviders, io.Closer, error) {
-		return migplan.BuildReversibleProviders(g, migplan.WithGatewayService(gw))
-	},
-	unfence: migplan.BuildUnfenceProviders,
-}
-
 // buildReversibleServices builds a reversible static migration's services from
-// the manifest: the full re-gather behind the fence over providers built the
-// way migplan.Reconcile builds its own, the unfence and batch-settled checks
-// over the lighter unfence providers, and each copy of the link's REST leg for
-// the reversal. gw, when non-nil, is the run's shared gateway service.
+// the manifest: the full re-gather behind the fence, the unfence and settle
+// checks over the lighter unfence providers, and each copy of the link's REST
+// leg for the reversal. gw, when non-nil, is the run's shared gateway service.
 func buildReversibleServices(g *manifest.GatewayMigration, gw *gateway.K8sService) (reversibleServices, error) {
-	return liveReversibleProviders.services(g, gw)
-}
-
-func (b reversibleProviderBuilders) services(g *manifest.GatewayMigration, gw *gateway.K8sService) (reversibleServices, error) {
-	if g.Spec.MigrationType() != manifest.MigrationTypeReversibleStatic {
-		return reversibleServices{}, fmt.Errorf("spec.reversibleStaticMigration is not set: this manifest is not a reversible static migration")
-	}
 	in, err := migplan.BuildReversibleInput(g)
 	if err != nil {
 		return reversibleServices{}, err
@@ -366,11 +342,11 @@ func (b reversibleProviderBuilders) services(g *manifest.GatewayMigration, gw *g
 	if err != nil {
 		return reversibleServices{}, err
 	}
-	full, fullCloser, err := b.full(g, gw)
+	full, fullCloser, err := migplan.BuildReversibleProviders(g, migplan.WithGatewayService(gw))
 	if err != nil {
 		return reversibleServices{}, err
 	}
-	unfence, unfenceCloser, err := b.unfence(g)
+	unfence, unfenceCloser, err := migplan.BuildUnfenceProviders(g)
 	if err != nil {
 		_ = fullCloser.Close()
 		return reversibleServices{}, err
@@ -385,7 +361,7 @@ func (b reversibleProviderBuilders) services(g *manifest.GatewayMigration, gw *g
 			ReadyToUnfence: func(ctx context.Context, onto reconcile.Side, topics []string) (reconcile.Report, error) {
 				return migplan.CheckReadyToUnfence(ctx, in, unfence, onto, topics)
 			},
-			BatchSettled: func(ctx context.Context, onto reconcile.Side, topics []string) (reconcile.Report, error) {
+			Settled: func(ctx context.Context, onto reconcile.Side, topics []string) (reconcile.Report, []string, error) {
 				return migplan.CheckSettled(ctx, in, unfence, onto, topics)
 			},
 			SourceLink: rs.LinkCopy{Client: sourceLink.Service, Config: sourceLink.Config},

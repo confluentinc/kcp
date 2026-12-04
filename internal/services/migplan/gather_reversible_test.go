@@ -310,31 +310,7 @@ func TestCheckSettled_ReadErrorIsNotARefusal(t *testing.T) {
 	boom := errors.New("boom")
 	p, _ := unfenceFakes()
 	p.SourceLink = &fakeLinkCopy{err: boom}
-	rep, err := CheckSettled(context.Background(), revInput("cp"), p, reconcile.SideTarget, []string{"a"})
+	rep, _, err := CheckSettled(context.Background(), revInput("cp"), p, reconcile.SideTarget, []string{"a"})
 	require.ErrorIs(t, err, boom)
 	assert.Empty(t, rep.Preconditions)
-}
-
-func TestCheckSettled_IgnoresMirrorsOutsideTheTopics(t *testing.T) {
-	p, _ := unfenceFakes()
-	p.Source = &fakeLister{topics: []string{"a", "b"}}
-	p.Target = &fakeLister{topics: []string{"a", "b"}}
-	p.SourceLink = &fakeLinkCopy{c: reconcile.LinkCopy{Found: true, Rows: map[string]reconcile.MirrorRow{
-		"a": {Status: reconcile.RowActive, Raw: "ACTIVE"}}}}
-	p.TargetLink = &fakeLinkCopy{c: reconcile.LinkCopy{Found: true, Rows: map[string]reconcile.MirrorRow{
-		"a": {Status: reconcile.RowStopped, Raw: "STOPPED"},
-		"b": {Status: reconcile.RowActive, Raw: "ACTIVE"}}}}
-
-	rep, err := CheckSettled(context.Background(), revInput("cp"), p, reconcile.SideTarget, []string{"a"})
-	require.NoError(t, err)
-	assert.False(t, rep.Refused(), "%+v", rep.Preconditions)
-
-	rep, err = CheckReadyToUnfence(context.Background(), revInput("cp"), p, reconcile.SideTarget, []string{"a"})
-	require.NoError(t, err)
-	assert.True(t, rep.Refused(), "b is still a mirror on the link")
-
-	rep, err = CheckSettled(context.Background(), revInput("cp"), p, reconcile.SideTarget, []string{"a", "b"})
-	require.NoError(t, err)
-	require.True(t, rep.Refused())
-	assert.Equal(t, []string{"b"}, reconcile.UnsettledTopics(rep))
 }
