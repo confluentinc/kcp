@@ -2,6 +2,7 @@
   "steps": [
     {
       "step": "scan-clusters",
+      "target": "demo",
       "args": ["scan", "clusters", "--source-type", "msk"],
       "exit_code": 0,
       "duration_ms": 1234,
@@ -11,6 +12,7 @@
   ],
   "duration_ms": 1500,
   "state": {"schema_version": "x"},
+  "state_gzip_b64": "H4sIAAAAAAAC/6tWKk7OSM1NjC9LLSrOzM9TslKqUKoFABnScZ4WAAAA",
   "state_bytes": 24,
   "log_gzip_b64": "H4sIAAAAAAAC/zMyMDLTNTAEIgVPPzd/heLkxLy8zLx0LiOERLhjkJ9CcX5uakkGUEYhPyWFCwBrvKvENwAAAA==",
   "log_truncated": true,

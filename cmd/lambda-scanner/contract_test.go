@@ -11,8 +11,10 @@ import (
 )
 
 // The fixtures in testdata/contract are the wire contract with the kcp CLI (internal/lambdascan),
-// which keeps its own copy of these fields and tests against the same files. Renaming a JSON tag
-// on either side fails one of the two tests.
+// which keeps its own copy of these fields and tests against the same files. They hold every field
+// the CLI sends or reads (state and state_gzip_b64 are exclusive in practice, both are pinned
+// here), so renaming one of those JSON tags on either side fails one of the two tests. Add a
+// field here when the CLI starts using it.
 
 func TestContractEvent(t *testing.T) {
 	b, err := os.ReadFile("testdata/contract/event.json")
