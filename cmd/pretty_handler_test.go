@@ -133,9 +133,9 @@ func TestColorizeLevel(t *testing.T) {
 func TestPrettyHandlerFileLineFormatForSkipDetection(t *testing.T) {
 	buf := &bytes.Buffer{}
 	log := slog.New(NewPrettyHandler(buf, PrettyHandlerOptions{SlogOpts: slog.HandlerOptions{Level: slog.LevelDebug}}))
-	log.Warn(sources.SkippedClusterMsg, "cluster", "demo", "error", "boom")
+	log.Warn(sources.SkippedClusterMsg, sources.SkippedClusterAttr, "demo", "error", "boom")
 	line := strings.TrimSpace(buf.String())
-	re := regexp.MustCompile(`^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} WARN ` + regexp.QuoteMeta(sources.SkippedClusterMsg) + ` (.* )?cluster=demo( |$)`)
+	re := regexp.MustCompile(`^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} WARN ` + regexp.QuoteMeta(sources.SkippedClusterMsg) + ` (.* )?` + sources.SkippedClusterAttr + `=demo( |$)`)
 	if !re.MatchString(line) {
 		t.Fatalf("file log line %q no longer matches the format cmd/lambda-scanner relies on", line)
 	}

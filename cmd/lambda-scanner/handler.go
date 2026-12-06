@@ -940,7 +940,7 @@ func warningLine(b []byte, msg string) string {
 		// The trailing space only excludes a longer last word (e.g. "skipping clusters"); a longer
 		// message such as "skipping cluster link ..." still matches it, and is excluded by the
 		// cluster= attribute check (it carries link= instead). Attribute order does not matter.
-		if strings.Contains(l, " WARN "+msg+" ") && strings.Contains(l, " cluster=") {
+		if strings.Contains(l, " WARN "+msg+" ") && strings.Contains(l, " "+sources.SkippedClusterAttr+"=") {
 			return l
 		}
 	}

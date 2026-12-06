@@ -55,3 +55,7 @@ type ClusterScanResult struct {
 // (the scan carries on with the other clusters and still exits 0). cmd/lambda-scanner matches
 // it in kcp.log to report a failed single-cluster scan.
 const SkippedClusterMsg = "skipping cluster"
+
+// SkippedClusterAttr is the attribute naming the skipped cluster on that warning; cmd/lambda-scanner
+// matches " <SkippedClusterAttr>=" to tell it from other warnings starting with the same words.
+const SkippedClusterAttr = "cluster"
