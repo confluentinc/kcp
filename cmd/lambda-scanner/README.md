@@ -72,7 +72,8 @@ make build-lambda-scanner VERSION=v1.2.3   # dist/kcp-lambda-scanner-linux-arm64
 
 ## Response
 
-`steps[]` (`step`, `args` with passwords redacted, `exit_code` (-1 = skipped), `duration_ms`,
+`steps[]` (`step`, `args` with passwords redacted, `exit_code` (-1 = skipped; for `scan-clusters`, also 1 when kcp exited 0 but skipped the
+cluster), `duration_ms`,
 `log_tail`, `warnings` = the last 40 WARN/ERROR lines the step wrote to `kcp.log`; for a
 `scan-clusters` step that skipped the cluster, the `skipping cluster` line is kept, at the end, even
 when it is older), `duration_ms`, `error`, `state_bytes`,
