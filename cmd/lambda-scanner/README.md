@@ -84,7 +84,8 @@ logs and args.
 
 `log_gzip_b64` is the whole invocation's `kcp.log` (every step, rotated backups included, oldest
 first, timestamps in UTC), scrubbed of known secrets, gzipped and base64-encoded, so the caller can append it to its
-own `kcp.log`. It is capped at 1 MiB encoded: when the log is bigger, the oldest whole lines are
+own `kcp.log`. The caller's lines are usually in local time, so it should mark the block (the kcp CLI
+wraps it in `lambda kcp.log begin`/`end` lines that say the timestamps are UTC). It is capped at 1 MiB encoded: when the log is bigger, the oldest whole lines are
 dropped (a single line longer than the cap is cut, so the first line can be partial) and
 `log_truncated` is `true`. It is also `true` when an unreadable backup was left out (a gap in the
 middle) or the whole log was withheld. An omitted log with `log_truncated` `false` means kcp
