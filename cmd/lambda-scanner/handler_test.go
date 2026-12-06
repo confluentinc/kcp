@@ -537,6 +537,25 @@ echo '{}' > kcp-state.json
 	assert.NotContains(t, res.Steps[0].Warnings[0], "S3CRETVALUE")
 }
 
+// A secret spanning lines in kcp.log (the file log writes values raw) is masked in warnings.
+func TestHandleScrubsMultilineSecretInWarnings(t *testing.T) {
+	h, _ := newTestHandler(t, "")
+	script := `#!/bin/sh
+printf '2025-01-01 WARN x error=MULTI\nLINESECRET tail\n' >> kcp.log
+echo '{}' > kcp-state.json
+`
+	require.NoError(t, os.WriteFile(h.kcpPath, []byte(script), 0o755))
+	res := h.handle(context.Background(), event{
+		ClusterArn: testArn, AccessKeyID: "AKIA", SecretAccessKey: "MULTI\nLINESECRET",
+		Region: "us-east-1", Steps: []string{"discover"},
+	})
+	require.Empty(t, res.Error)
+	require.NotEmpty(t, res.Steps[0].Warnings)
+	for _, w := range res.Steps[0].Warnings {
+		assert.NotContains(t, w, "MULTI")
+	}
+}
+
 func TestValidateReturnsCopyOfAllSteps(t *testing.T) {
 	ev := event{ClusterArn: testArn, AccessKeyID: "AKIA", SecretAccessKey: "sek", Region: "us-east-1"}
 	got, err := ev.validate()
@@ -701,7 +720,7 @@ func TestStateGzipB64RoundTrip(t *testing.T) {
 func TestWarnLinesResetsOnRotation(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "kcp.log"), []byte("2025 WARN fresh\n"), 0o600))
-	got := warnLines(stepLog(dir, 1<<20, nil), 10, scrubber{})
+	got := warnLines(stepLog(dir, 1<<20, nil), 10)
 	require.Len(t, got, 1)
 	assert.Contains(t, got[0], "fresh")
 }
@@ -712,7 +731,8 @@ func TestWarnLinesKeepsLast(t *testing.T) {
 		fmt.Fprintf(&b, "2025 INFO info-%d\n2025 WARN warn-%d secret-x\n", i, i)
 	}
 	b.WriteString("2025 ERROR final failure\n")
-	got := warnLines([]byte(b.String()), 3, scrubber{secrets: []string{"secret-x"}})
+	sc := scrubber{secrets: []string{"secret-x"}}
+	got := warnLines([]byte(sc.apply(b.String())), 3)
 	require.Len(t, got, 3)
 	assert.Contains(t, got[0], "warn-4")
 	assert.Contains(t, got[1], "warn-5")

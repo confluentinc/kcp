@@ -447,8 +447,9 @@ func (h *handler) handle(ctx context.Context, ev event) result {
 			t := time.Now()
 			err := cmd.Run()
 			sr.DurationMs = time.Since(t).Milliseconds()
-			stepLines := stepLog(dir, off, backups)
-			sr.Warnings = warnLines(stepLines, maxWarnings, scrub)
+			// Scrubbed whole, before it is split into lines, so a multiline secret is matched.
+			stepLines := []byte(scrub.apply(string(stepLog(dir, off, backups))))
+			sr.Warnings = warnLines(stepLines, maxWarnings)
 			// kcp skips a cluster it fails to scan and still exits 0; this step scans exactly one
 			// cluster, so a skip is a failure.
 			skipped := false
@@ -456,7 +457,7 @@ func (h *handler) handle(ctx context.Context, ev event) result {
 				if l := warningLine(stepLines, sources.SkippedClusterMsg); l != "" {
 					skipped = true
 					// Keep the cause visible even when 40 later lines pushed it out.
-					if l = warnLine(l, scrub); !slices.Contains(sr.Warnings, l) {
+					if l = warnLine(l); !slices.Contains(sr.Warnings, l) {
 						sr.Warnings = append(sr.Warnings, l)
 						if len(sr.Warnings) > maxWarnings {
 							sr.Warnings = sr.Warnings[1:]
@@ -856,8 +857,8 @@ func fileExists(p string) bool {
 	return err == nil
 }
 
-// warnLines returns the last max scrubbed WARN/ERROR lines of a step's log (see stepLog).
-func warnLines(b []byte, max int, scrub scrubber) []string {
+// warnLines returns the last max WARN/ERROR lines of a step's (already scrubbed) log.
+func warnLines(b []byte, max int) []string {
 	// Keep the last max matches: the errors that ended a failed step are at the end of the log.
 	var out []string
 	for _, l := range strings.Split(string(b), "\n") {
@@ -869,15 +870,13 @@ func warnLines(b []byte, max int, scrub scrubber) []string {
 		}
 	}
 	for i, l := range out {
-		out[i] = warnLine(l, scrub)
+		out[i] = warnLine(l)
 	}
 	return out
 }
 
-// warnLine scrubs a log line, then caps its length (scrubbing first, so a secret cannot be cut
-// in half).
-func warnLine(l string, scrub scrubber) string {
-	l = scrub.apply(l)
+// warnLine caps a (scrubbed) log line's length.
+func warnLine(l string) string {
 	if len(l) > maxWarnLineLen {
 		l = l[:maxWarnLineLen]
 	}
