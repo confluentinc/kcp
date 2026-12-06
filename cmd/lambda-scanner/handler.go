@@ -885,7 +885,11 @@ func warnLines(b []byte, max int) []string {
 // warnLine caps a (scrubbed) log line's length.
 func warnLine(l string) string {
 	if len(l) > maxWarnLineLen {
-		l = l[:maxWarnLineLen]
+		n := maxWarnLineLen
+		for n > 0 && !utf8.RuneStart(l[n]) { // keep the last rune whole
+			n--
+		}
+		l = l[:n]
 	}
 	return l
 }
@@ -965,7 +969,11 @@ func gunzip(b []byte) ([]byte, error) {
 
 func tail(s string, n int) string {
 	if len(s) > n {
-		return "..." + s[len(s)-n:]
+		i := len(s) - n
+		for i < len(s) && !utf8.RuneStart(s[i]) { // keep the first rune whole
+			i++
+		}
+		return "..." + s[i:]
 	}
 	return s
 }

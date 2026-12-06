@@ -255,6 +255,12 @@ func TestCollectLogLongLineCutAtRune(t *testing.T) {
 	assert.True(t, utf8.ValidString(decodeLog(t, enc)))
 }
 
+func TestLineCutsKeepRunesWhole(t *testing.T) {
+	long := strings.Repeat("é", maxWarnLineLen)
+	assert.True(t, utf8.ValidString(warnLine(long)))
+	assert.True(t, utf8.ValidString(tail(long, 7)))
+}
+
 func TestScrubberMasksEscapedForms(t *testing.T) {
 	var sc scrubber
 	sc.add(`p@ss"w/rd\x`)
