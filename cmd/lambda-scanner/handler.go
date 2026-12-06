@@ -626,12 +626,12 @@ func (h *handler) handle(ctx context.Context, ev event) result {
 // scrubbed, gzipped and base64-encoded. If the encoding exceeds maxB64 it keeps the newest lines
 // that fit and reports truncated. No log yields "".
 func collectLog(dir string, maxB64 int, scrub scrubber) (string, bool, error) {
-	raw, truncated, err := readLogs(dir, maxRawLogBytes)
+	raw, truncated, err := readLogs(dir, maxRawLogBytes, scrub)
 	if err != nil || len(raw) == 0 {
-		return "", false, err
+		// truncated stays set when every line was dropped (e.g. one line over the budget).
+		return "", truncated && err == nil, err
 	}
-	// Scrub before compressing or cutting, so a secret cannot be cut in half.
-	log := scrub.apply(string(raw))
+	log := string(raw)
 	for range 8 {
 		enc, err := gzipBase64([]byte(log))
 		if err != nil {
@@ -657,8 +657,9 @@ func collectLog(dir string, maxB64 int, scrub scrubber) (string, bool, error) {
 // either form (or both, if kcp exited mid-compression: the .log is then the complete copy).
 //
 // Only the newest maxRaw bytes are read (kcp keeps every backup), which bounds the work done
-// after the steps; truncated reports that older lines were left out.
-func readLogs(dir string, maxRaw int) ([]byte, bool, error) {
+// after the steps; truncated reports that older lines were left out. Each file is scrubbed
+// before it is cut, so a secret (even a multiline one) cannot be cut in half.
+func readLogs(dir string, maxRaw int, scrub scrubber) ([]byte, bool, error) {
 	plain, _ := filepath.Glob(filepath.Join(dir, "kcp-*.log"))
 	gz, _ := filepath.Glob(filepath.Join(dir, "kcp-*.log.gz"))
 	backups := slices.Clone(plain)
@@ -694,9 +695,9 @@ func readLogs(dir string, maxRaw int) ([]byte, bool, error) {
 				return nil, false, fmt.Errorf("failed to read %s: %w", filepath.Base(f), err)
 			}
 		}
+		b = []byte(scrub.apply(string(b)))
 		if len(b) > maxRaw-total {
-			// Cut unscrubbed bytes only at a line boundary: drop the partial first line, so a
-			// secret cut in half cannot survive the scrubber as an unrecognised fragment.
+			// Cut at a line boundary: drop the partial first line.
 			b, truncated = b[len(b)-(maxRaw-total):], true
 			if i := bytes.IndexByte(b, '\n'); i >= 0 {
 				b = b[i+1:]
@@ -880,6 +881,8 @@ func warnLines(path string, off int64, max int, scrub scrubber) []string {
 func logHasWarning(dir string, off int64, since time.Time, msg string) bool {
 	plain, _ := filepath.Glob(filepath.Join(dir, "kcp-*.log"))
 	gz, _ := filepath.Glob(filepath.Join(dir, "kcp-*.log.gz"))
+	// File mtimes can be coarser than the clock (Linux), so allow a second of slack.
+	since = since.Add(-time.Second)
 	var backups []string
 	for _, f := range append(plain, gz...) {
 		fi, err := os.Stat(f)

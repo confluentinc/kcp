@@ -290,7 +290,10 @@ func TestLogHasWarningInRotatedBackup(t *testing.T) {
 	dir := t.TempDir()
 	start := time.Now()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "kcp.log"), []byte("t INFO after rotation\n"), 0o600))
-	gzipFile(t, filepath.Join(dir, "kcp-2026-01-01T00-00-00.000.log.gz"), "t WARN "+sources.SkippedClusterMsg+" cluster=a\n")
+	bk := filepath.Join(dir, "kcp-2026-01-01T00-00-00.000.log.gz")
+	gzipFile(t, bk, "t WARN "+sources.SkippedClusterMsg+" cluster=a\n")
+	// A coarse filesystem clock (Linux) can stamp it slightly before start.
+	require.NoError(t, os.Chtimes(bk, start.Add(-10*time.Millisecond), start.Add(-10*time.Millisecond)))
 	// The offset is past the new kcp.log's end: it is read from 0, and does not hold the warning.
 	assert.True(t, logHasWarning(dir, 1<<20, start, sources.SkippedClusterMsg))
 }
@@ -301,7 +304,9 @@ func TestLogHasWarningRotatedLogOutgrowsOffset(t *testing.T) {
 	dir := t.TempDir()
 	const off = 100
 	start := time.Now()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "kcp-2026-01-01T00-00-00.000.log"), []byte("t INFO before rotation\n"), 0o600))
+	bk := filepath.Join(dir, "kcp-2026-01-01T00-00-00.000.log")
+	require.NoError(t, os.WriteFile(bk, []byte("t INFO before rotation\n"), 0o600))
+	require.NoError(t, os.Chtimes(bk, start.Add(-10*time.Millisecond), start.Add(-10*time.Millisecond)))
 	warn := "t WARN " + sources.SkippedClusterMsg + " cluster=a\n"
 	require.Less(t, len(warn), off)
 	content := warn + strings.Repeat("t INFO filler\n", 20)
@@ -328,35 +333,49 @@ func TestReadLogsBounded(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "kcp-2026-01-01T00-00-01.000.log"), []byte("mid\n"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "kcp.log"), []byte("new\n"), 0o600))
 
-	raw, truncated, err := readLogs(dir, 1<<20)
-	require.NoError(t, err)
+	raw, truncated, err := readLogs(dir, 1<<20, scrubber{})
+	require.NoError(t, err, scrubber{})
 	assert.False(t, truncated)
 	assert.Equal(t, "old1\nold2\nmid\nnew\n", string(raw))
 
-	raw, truncated, err = readLogs(dir, len("mid\nnew\n"))
+	raw, truncated, err = readLogs(dir, len("mid\nnew\n"), scrubber{})
 	require.NoError(t, err)
 	assert.True(t, truncated)
 	assert.Equal(t, "mid\nnew\n", string(raw))
 
 	// A cut inside a line drops that partial line.
-	raw, truncated, err = readLogs(dir, len("ld2\nmid\nnew\n"))
+	raw, truncated, err = readLogs(dir, len("ld2\nmid\nnew\n"), scrubber{})
 	require.NoError(t, err)
 	assert.True(t, truncated)
 	assert.Equal(t, "mid\nnew\n", string(raw))
 }
 
-// A secret cut by the raw-size cap must not survive as a fragment.
-func TestCollectLogRawCutCannotLeakSecretFragment(t *testing.T) {
+// A secret cut by the raw-size cap must not survive as a fragment, including a multiline one
+// whose later lines would otherwise remain after the partial first line is dropped.
+func TestReadLogsRawCutCannotLeakSecretFragment(t *testing.T) {
+	for _, secret := range []string{"hunter2hunter2", "hunter2\nhunter2"} {
+		dir := t.TempDir()
+		content := "2026 ERROR key=" + secret + "\n2026 INFO after\n"
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "kcp.log"), []byte(content), 0o600))
+		var sc scrubber
+		sc.add(secret)
+		// The budget starts inside the secret (before scrubbing).
+		raw, truncated, err := readLogs(dir, len("ter2hunter2\n2026 INFO after\n"), sc)
+		require.NoError(t, err)
+		assert.True(t, truncated)
+		assert.NotContains(t, string(raw), "hunter2", secret)
+		assert.Contains(t, string(raw), "2026 INFO after\n", secret)
+	}
+}
+
+// A single line over the budget is dropped; the log is reported truncated, not empty.
+func TestCollectLogKeepsTruncatedWhenEverythingDropped(t *testing.T) {
 	dir := t.TempDir()
-	content := "2026 ERROR password=hunter2hunter2\n2026 INFO after\n"
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "kcp.log"), []byte(content), 0o600))
-	var sc scrubber
-	sc.add("hunter2hunter2")
-	// Budget starts mid-secret: "ter2hunter2\n2026 INFO after\n".
-	raw, truncated, err := readLogs(dir, len("ter2hunter2\n2026 INFO after\n"))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "kcp.log"), []byte(strings.Repeat("x", maxRawLogBytes+1)), 0o600))
+	enc, truncated, err := collectLog(dir, maxLogB64Bytes, scrubber{})
 	require.NoError(t, err)
+	assert.Empty(t, enc)
 	assert.True(t, truncated)
-	assert.Equal(t, "2026 INFO after\n", sc.apply(string(raw)))
 }
 
 func TestLogHasWarningAttributeOrder(t *testing.T) {
@@ -372,7 +391,7 @@ func TestReadLogsStopsAfterCut(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "kcp-2026-01-01T00-00-00.000.log"), []byte("o\n"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "kcp.log"), []byte("partial-line\nnew\n"), 0o600))
 	// The budget cuts inside "partial-line"; dropping it leaves room for "o\n", which must stay out.
-	raw, truncated, err := readLogs(dir, len("line\nnew\n"))
+	raw, truncated, err := readLogs(dir, len("line\nnew\n"), scrubber{})
 	require.NoError(t, err)
 	assert.True(t, truncated)
 	assert.Equal(t, "new\n", string(raw))
