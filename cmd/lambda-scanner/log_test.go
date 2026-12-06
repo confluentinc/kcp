@@ -325,9 +325,11 @@ func TestStepLogIgnoresOlderBackup(t *testing.T) {
 func TestStepLogWarningsAcrossRotation(t *testing.T) {
 	dir := t.TempDir()
 	before := logBackups(dir)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "kcp-2026-01-01T00-00-00.000.log"), []byte("t ERROR in backup\n"), 0o600))
+	// The backup is kcp.log as it was at step start: its first off bytes are an earlier step's.
+	earlier := "t ERROR earlier step\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "kcp-2026-01-01T00-00-00.000.log"), []byte(earlier+"t ERROR in backup\n"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "kcp.log"), []byte("t ERROR early in new file\n"+strings.Repeat("t INFO filler\n", 20)), 0o600))
-	got := warnLines(stepLog(dir, 30, before), 10, scrubber{})
+	got := warnLines(stepLog(dir, int64(len(earlier)), before), 10, scrubber{})
 	assert.Equal(t, []string{"t ERROR in backup", "t ERROR early in new file"}, got)
 }
 

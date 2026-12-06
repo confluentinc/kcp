@@ -43,7 +43,8 @@ const (
 	maxWarnLineLen      = 600
 	// maxLogB64Bytes caps log_gzip_b64 (base64 of the gzipped kcp.log); the newest lines are kept.
 	maxLogB64Bytes = 1 << 20
-	// maxRawLogBytes bounds how much of kcp.log (newest first) is read, scrubbed and compressed.
+	// maxRawLogBytes bounds how much of kcp.log (newest first) is returned. Each file is read and
+	// scrubbed whole before the cut, so the work is up to this plus one file (lumberjack MaxSize).
 	maxRawLogBytes = 8 << 20
 )
 
@@ -674,8 +675,8 @@ func collectLog(dir string, maxB64 int, scrub scrubber) (string, bool, error) {
 // backup kcp-<UTC timestamp>.log and gzips it to .log.gz in the background, so a backup can be in
 // either form (or both, if kcp exited mid-compression: the .log is then the complete copy).
 //
-// Only the newest maxRaw bytes are read (kcp keeps every backup), which bounds the work done
-// after the steps; truncated reports that older lines were left out. Each file is scrubbed
+// Only the newest maxRaw bytes are kept (kcp keeps every backup); files older than those are not
+// read. truncated reports that older lines were left out. Each file is scrubbed
 // before it is cut, so a secret (even a multiline one) cannot be cut in half.
 func readLogs(dir string, maxRaw int, scrub scrubber) ([]byte, bool, error) {
 	plain, _ := filepath.Glob(filepath.Join(dir, "kcp-*.log"))
@@ -896,8 +897,9 @@ func logBackups(dir string) map[string]bool {
 }
 
 // stepLog returns the log lines written during a step: kcp.log after offset off, preceded by any
-// backup that was not in before. Such a backup is kcp.log rotated during the step, so the
-// current kcp.log is then a new file and is read from 0 (even when it has already grown past off).
+// backup that was not in before. Such a backup is kcp.log rotated during the step: the oldest one
+// is kcp.log as it was when the step started, so it too is read from off, and the current
+// kcp.log is then a new file, read from 0 (even when it has already grown past off).
 func stepLog(dir string, off int64, before map[string]bool) []byte {
 	var rotated []string
 	for f := range logBackups(dir) {
@@ -907,16 +909,20 @@ func stepLog(dir string, off int64, before map[string]bool) []byte {
 	}
 	slices.Sort(rotated) // the timestamp sorts lexically: oldest first
 	var parts [][]byte
-	for _, f := range rotated {
+	for i, f := range rotated {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			if b, err = os.ReadFile(f + ".gz"); err == nil {
 				b, err = gunzip(b)
 			}
 		}
-		if err == nil {
-			parts = append(parts, b)
+		if err != nil {
+			continue
 		}
+		if i == 0 && int64(len(b)) >= off {
+			b = b[off:] // earlier steps' lines
+		}
+		parts = append(parts, b)
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, "kcp.log")); err == nil {
 		if len(rotated) > 0 || int64(len(b)) < off { // rotated: a new file
