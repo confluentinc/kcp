@@ -73,7 +73,9 @@ make build-lambda-scanner VERSION=v1.2.3   # dist/kcp-lambda-scanner-linux-arm64
 ## Response
 
 `steps[]` (`step`, `args` with passwords redacted, `exit_code` (-1 = skipped), `duration_ms`,
-`log_tail`, `warnings` = the last 40 WARN/ERROR lines from `kcp.log`), `duration_ms`, `error`, `state_bytes`,
+`log_tail`, `warnings` = the last 40 WARN/ERROR lines the step wrote to `kcp.log`; for a
+`scan-clusters` step that skipped the cluster, the `skipping cluster` line is kept, at the end, even
+when it is older), `duration_ms`, `error`, `state_bytes`,
 and the state as either `state` (raw JSON, up to 3 MiB) or `state_gzip_b64` (gzip + base64).
 `credentials_yaml` is returned when `discover` ran, with usernames, passwords and client keys
 blanked (keep your own copy of any secrets you supplied); TLS `client_key` (like `ca_cert` and
@@ -81,7 +83,7 @@ blanked (keep your own copy of any secrets you supplied); TLS `client_key` (like
 logs and args.
 
 `log_gzip_b64` is the whole invocation's `kcp.log` (every step, rotated backups included, oldest
-first), scrubbed of known secrets, gzipped and base64-encoded, so the caller can append it to its
+first, timestamps in UTC), scrubbed of known secrets, gzipped and base64-encoded, so the caller can append it to its
 own `kcp.log`. It is capped at 1 MiB encoded: when the log is bigger, the oldest whole lines are
 dropped (a single line longer than the cap is cut, so the first line can be partial) and
 `log_truncated` is `true`. It is also `true` when an unreadable backup was left out (a gap in the

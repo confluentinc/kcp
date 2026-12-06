@@ -366,6 +366,7 @@ func (h *handler) handle(ctx context.Context, ev event) result {
 	// Only the payload credentials are visible to kcp; the function role's are dropped.
 	env := []string{
 		"HOME=" + dir,
+		"TZ=UTC", // log_gzip_b64 timestamps are documented as UTC
 		"AWS_ACCESS_KEY_ID=" + ev.AccessKeyID,
 		"AWS_SECRET_ACCESS_KEY=" + ev.SecretAccessKey,
 		"AWS_SESSION_TOKEN=" + ev.SessionToken,
