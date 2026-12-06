@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/goccy/go-yaml"
 
@@ -667,6 +668,10 @@ func collectLog(dir string, maxB64 int, scrub scrubber) (string, bool, error) {
 		cut := len(log) - keep
 		if i := strings.IndexByte(log[cut:len(log)-1], '\n'); i >= 0 {
 			cut += i + 1
+		} else {
+			for cut < len(log)-1 && !utf8.RuneStart(log[cut]) { // keep the first rune whole
+				cut++
+			}
 		}
 		log, truncated = log[cut:], true
 	}
@@ -788,7 +793,9 @@ func (sc *scrubber) add(v string) {
 		return
 	}
 	quoted := strconv.Quote(v)
-	sc.secrets = append(sc.secrets, v, quoted[1:len(quoted)-1], url.QueryEscape(v), url.PathEscape(v))
+	// The URL forms: query, path, and userinfo (which escapes only a few characters).
+	userinfo := strings.TrimPrefix(url.UserPassword("", v).String(), ":")
+	sc.secrets = append(sc.secrets, v, quoted[1:len(quoted)-1], url.QueryEscape(v), url.PathEscape(v), userinfo)
 	if j, err := json.Marshal(v); err == nil {
 		sc.secrets = append(sc.secrets, string(j[1:len(j)-1]))
 	}

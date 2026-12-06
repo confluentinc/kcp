@@ -10,10 +10,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -235,6 +237,24 @@ func TestCollectLogLongSingleLine(t *testing.T) {
 	assert.True(t, strings.HasSuffix(line, got))
 }
 
+// A byte cut inside one long line keeps the first rune whole.
+func TestCollectLogLongLineCutAtRune(t *testing.T) {
+	dir := t.TempDir()
+	b := make([]byte, 30_000)
+	_, err := rand.Read(b)
+	require.NoError(t, err)
+	var line strings.Builder
+	for _, c := range hex.EncodeToString(b) {
+		line.WriteString("é")
+		line.WriteRune(c)
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "kcp.log"), []byte(line.String()+"\n"), 0o600))
+	enc, truncated, err := collectLog(dir, 8<<10, scrubber{})
+	require.NoError(t, err)
+	assert.True(t, truncated)
+	assert.True(t, utf8.ValidString(decodeLog(t, enc)))
+}
+
 func TestScrubberMasksEscapedForms(t *testing.T) {
 	var sc scrubber
 	sc.add(`p@ss"w/rd\x`)
@@ -254,6 +274,16 @@ func TestScrubberMasksEscapedForms(t *testing.T) {
 
 // kcp's MSK source logs a warning and exits 0 when it cannot scan a cluster; the handler scans
 // one cluster, so that is a failed step.
+// url.URL renders userinfo with its own escaping (only a few characters), unlike QueryEscape.
+func TestScrubberMasksURLUserinfo(t *testing.T) {
+	var sc scrubber
+	sc.add("p+w@x")
+	u := url.URL{Scheme: "https", User: url.UserPassword("u", "p+w@x"), Host: "host"}
+	out := sc.apply("url=" + u.String())
+	assert.NotContains(t, out, "p+w")
+	assert.Contains(t, out, redacted)
+}
+
 func TestHandleScanClustersSkipIsFailure(t *testing.T) {
 	h, _ := newTestHandler(t, "")
 	script := `#!/bin/sh
