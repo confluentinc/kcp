@@ -137,7 +137,7 @@ type result struct {
 	StateBytes      int             `json:"state_bytes"`                // uncompressed size
 	CredentialsYAML string          `json:"credentials_yaml,omitempty"` // from discover (no secrets: auth methods + bootstrap)
 	LogGzipB64      string          `json:"log_gzip_b64,omitempty"`     // gzip + base64 of this invocation's scrubbed kcp.log
-	LogTruncated    bool            `json:"log_truncated,omitempty"`    // oldest log lines (or the whole log) were dropped
+	LogTruncated    bool            `json:"log_truncated,omitempty"`    // lines are missing: the oldest, an unreadable backup, or the whole log
 	Error           string          `json:"error,omitempty"`
 
 	// fatal marks hard failures (bad event, working-dir setup) that are reported to the Lambda
@@ -445,14 +445,15 @@ func (h *handler) handle(ctx context.Context, ev event) result {
 			t := time.Now()
 			err := cmd.Run()
 			sr.DurationMs = time.Since(t).Milliseconds()
-			sr.Warnings = warnLines(logPath, off, maxWarnings, scrub)
+			stepLines := stepLog(dir, off, backups)
+			sr.Warnings = warnLines(stepLines, maxWarnings, scrub)
 			// kcp skips a cluster it fails to scan and still exits 0; this step scans exactly one
 			// cluster, so a skip is a failure.
 			skipped := false
 			if name == stepScanClusters {
-				if l := stepWarning(dir, off, backups, sources.SkippedClusterMsg); l != "" {
+				if l := warningLine(stepLines, sources.SkippedClusterMsg); l != "" {
 					skipped = true
-					// The line may be in a rotated backup that warnings (kcp.log only) missed.
+					// Keep the cause visible even when 40 later lines pushed it out.
 					if l = warnLine(l, scrub); !slices.Contains(sr.Warnings, l) {
 						sr.Warnings = append(sr.Warnings, l)
 						if len(sr.Warnings) > maxWarnings {
@@ -853,24 +854,8 @@ func fileExists(p string) bool {
 	return err == nil
 }
 
-// warnLines returns the last max scrubbed WARN/ERROR lines written to the log file after offset off.
-func warnLines(path string, off int64, max int, scrub scrubber) []string {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil
-	}
-	defer func() { _ = f.Close() }()
-	// kcp.log is rotated (lumberjack): a file smaller than the saved offset is a new one.
-	if fi, err := f.Stat(); err == nil && fi.Size() < off {
-		off = 0
-	}
-	if _, err := f.Seek(off, io.SeekStart); err != nil {
-		return nil
-	}
-	b, err := io.ReadAll(f)
-	if err != nil {
-		return nil
-	}
+// warnLines returns the last max scrubbed WARN/ERROR lines of a step's log (see stepLog).
+func warnLines(b []byte, max int, scrub scrubber) []string {
 	// Keep the last max matches: the errors that ended a failed step are at the end of the log.
 	var out []string
 	for _, l := range strings.Split(string(b), "\n") {
@@ -910,19 +895,18 @@ func logBackups(dir string) map[string]bool {
 	return names
 }
 
-// stepWarning returns the first WARN line with message msg and a cluster= attribute written
-// during a step, or "". The step's lines are kcp.log after offset off plus any backup that was
-// not in before: such a backup is kcp.log rotated during the step, so the current kcp.log is a
-// new file and is read from 0 (even when it has already grown past off).
-// kcp.log lines are "<date> <time> WARN <message> <k=v>...".
-func stepWarning(dir string, off int64, before map[string]bool, msg string) string {
+// stepLog returns the log lines written during a step: kcp.log after offset off, preceded by any
+// backup that was not in before. Such a backup is kcp.log rotated during the step, so the
+// current kcp.log is then a new file and is read from 0 (even when it has already grown past off).
+func stepLog(dir string, off int64, before map[string]bool) []byte {
 	var rotated []string
 	for f := range logBackups(dir) {
 		if !before[f] {
 			rotated = append(rotated, f)
 		}
 	}
-	slices.Sort(rotated)
+	slices.Sort(rotated) // the timestamp sorts lexically: oldest first
+	var parts [][]byte
 	for _, f := range rotated {
 		b, err := os.ReadFile(f)
 		if err != nil {
@@ -930,22 +914,21 @@ func stepWarning(dir string, off int64, before map[string]bool, msg string) stri
 				b, err = gunzip(b)
 			}
 		}
-		if err != nil {
-			continue
-		}
-		if l := warningLine(b, msg); l != "" {
-			return l
+		if err == nil {
+			parts = append(parts, b)
 		}
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, "kcp.log")); err == nil {
 		if len(rotated) > 0 || int64(len(b)) < off { // rotated: a new file
 			off = 0
 		}
-		return warningLine(b[off:], msg)
+		parts = append(parts, b[off:])
 	}
-	return ""
+	return bytes.Join(parts, nil)
 }
 
+// warningLine returns the first WARN line in b with message msg and a cluster= attribute, or "".
+// kcp.log lines are "<date> <time> WARN <message> <k=v>...".
 func warningLine(b []byte, msg string) string {
 	for _, l := range strings.Split(string(b), "\n") {
 		// The trailing space only excludes a longer last word (e.g. "skipping clusters"); a longer

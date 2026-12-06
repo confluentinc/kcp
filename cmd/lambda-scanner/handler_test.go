@@ -699,22 +699,20 @@ func TestStateGzipB64RoundTrip(t *testing.T) {
 }
 
 func TestWarnLinesResetsOnRotation(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "kcp.log")
-	require.NoError(t, os.WriteFile(p, []byte("2025 WARN fresh\n"), 0o600))
-	got := warnLines(p, 1<<20, 10, scrubber{})
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "kcp.log"), []byte("2025 WARN fresh\n"), 0o600))
+	got := warnLines(stepLog(dir, 1<<20, nil), 10, scrubber{})
 	require.Len(t, got, 1)
 	assert.Contains(t, got[0], "fresh")
 }
 
 func TestWarnLinesKeepsLast(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "kcp.log")
 	var b strings.Builder
 	for i := 1; i <= 5; i++ {
 		fmt.Fprintf(&b, "2025 INFO info-%d\n2025 WARN warn-%d secret-x\n", i, i)
 	}
 	b.WriteString("2025 ERROR final failure\n")
-	require.NoError(t, os.WriteFile(p, []byte(b.String()), 0o600))
-	got := warnLines(p, 0, 3, scrubber{secrets: []string{"secret-x"}})
+	got := warnLines([]byte(b.String()), 3, scrubber{secrets: []string{"secret-x"}})
 	require.Len(t, got, 3)
 	assert.Contains(t, got[0], "warn-4")
 	assert.Contains(t, got[1], "warn-5")
