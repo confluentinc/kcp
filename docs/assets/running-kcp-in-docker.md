@@ -143,25 +143,36 @@ network:
 ```bash
 docker run --rm --publish 127.0.0.1:5556:5556 -v "$PWD:/work" -w /work --user "$(id -u):$(id -g)" \
   confluentinc/kcp:latest ui --host 0.0.0.0 --state-file kcp-state.json
-# then open http://localhost:5556
 ```
 
-### Exposing the UI beyond your machine
+Then open `http://localhost:5556` in your browser.
 
-`kcp ui` has **no authentication** — anyone who can reach it has full access to
+`--publish` is a Docker option, so it goes before the image name. `--host` and
+`--state-file` belong to kcp, so they go after `ui`.
+
+### Keep the UI on your machine
+
+`kcp ui` has **no authentication**: anyone who can reach it has full access to
 your state file (clusters, costs, topology) and the asset-generation wizard.
-`--host 0.0.0.0` makes the server listen on *every* interface, so only use it
-with a network boundary in place:
+`--host 0.0.0.0` makes the server listen on *every* interface inside the container,
+so the address you publish decides who can reach it:
 
-- **In a container**, publish to loopback only: `--publish 127.0.0.1:<port>:<port>`.
-  A publish without the `127.0.0.1` prefix (for example `--publish 5556:5556`) binds
-  every host interface and exposes the UI to your whole network.
-- **On a shared host or network**, restrict access with a firewall or
-  security-group rule scoped to trusted source IPs **and** the specific port you
-  chose — then pick that port deliberately so the rule can be precise.
-- The port is **not** a security control. A non-default port is obscurity, not
-  protection; the network boundary is what protects you. kcp prints a warning
-  whenever it binds a non-local host.
+- **Publish to loopback.** Use `--publish 127.0.0.1:<port>:<port>`. Only your own
+  machine can connect.
+- **Don't publish to other addresses.** A publish without the `127.0.0.1` prefix
+  (for example `--publish 5556:5556`) binds every host interface and exposes the UI
+  to your whole network. On Linux, Docker publishes ports through its own firewall
+  rules, so a host firewall such as `ufw` might not block a published port.
+- **The port is not a security control.** A non-default port is obscurity, not
+  protection. kcp prints a warning whenever it binds a non-local host, but it can't
+  see how Docker publishes the port.
+
+Publishing to loopback keeps other machines out, but a web page in your own browser
+can still try to reach a local server by pointing its own domain name at
+`127.0.0.1` (DNS rebinding). To block this, the UI answers only requests addressed
+to `localhost`, `127.0.0.1`, or `::1`, and refuses any other host name with a 403
+error. Open the UI as `http://localhost:<port>`. This check doesn't replace
+publishing to loopback, because a client on your network can send any host name.
 
 To run on a non-default port, set the same value in both places — the publish
 mapping and `--port`:
