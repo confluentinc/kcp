@@ -178,7 +178,7 @@ kcp migration cutover execute                       root span, one per command
 | `aao` (static route) | initialize, wait_for_lags, fence, pause_offset_sync, verify_fence, promote, switch, restore_offset_sync |
 | `tbm` (dynamic route) | initialize, wait_for_lags, fence, verify_fence, promote, switch |
 | `d2s` (route conversion) | initialize, fence, verify_fence, sync_offsets, switch |
-| `reversible_static` (static route, bidirectional link) | initialize, wait_for_lags, fence, verify_fence, reverse, await_settled, switch |
+| `reversible_static` (static route, bidirectional link) | initialize, wait_for_lags, fence, verify_fence, reverse, await_settled, switch, await_mirrors |
 
 ### Inside the steps
 
@@ -206,8 +206,11 @@ kcp migration cutover execute                       root span, one per command
 | `step.await_settled` | Reversible static: one `migplan.check_settled` per poll, `wait.settle_poll` between them; `kcp.step.skip_reason = nothing_reversing` when nothing is reversing |
 | `rs.gather_plan` | Reversible static verify_fence: re-gathering every fact behind the fence (`migplan.gather_facts`) and re-planning |
 | `rs.validate_reverse` | Reversible static verify_fence: a validate-only `clusterlink.reverse_and_start_mirror_topics` for the topics to reverse; absent when there are none |
+| `step.await_mirrors` | Reversible static, after the switch and unfenced, so none of it is client downtime: one `migplan.check_mirrors_active` per poll, `wait.mirror_poll` between them |
 | `migplan.check_ready_to_unfence` | Reversible static: reads both clusters' topics and both copies of the link before every unfence (the switch's included); `kcp.unfence.onto` (`source` or `target`) |
-| `migplan.check_settled` | Reversible static: the same reads, deciding whether the topics reversed so far have settled; `kcp.unfence.onto` |
+| `migplan.check_settled` | Reversible static: the same reads, deciding whether the topics reversed so far are writable on the side entered; `kcp.unfence.onto` |
+| `migplan.check_mirrors_active` | Reversible static await_mirrors: the same reads, deciding whether the side left is an ACTIVE mirror of every topic; `kcp.unfence.onto` |
+| the three checks above | Each poll's children are `migplan.list_topics` ×2 and `migplan.read_link_copy` ×2 (`kcp.cluster` = `source` or `target`; the copy read contains `clusterlink.list_mirror_topics`). Attributes: `kcp.topics` (topics checked), `kcp.topics.pending` (still waited on; 0 for check_ready_to_unfence), `kcp.refused`, and `kcp.rows.<side>.<status>`: how many of the topics have each mirror status on that side's copy (`active`, `stopped`, `pending_synchronize`, `pending_mirror`, `pending_stopped`, `none`, `other`), present only when non-zero. Read poll by poll, the counts time each stage of a reversal |
 | `d2s.gather_facts` | Dynamic-to-static verify_fence: re-gathering the facts and re-checking the route and credentials |
 | `groupoffsets.list_groups` | A consumer-group listing in the plan read and in verify_fence; `kcp.cluster` (`source` or `destination`; reversible static: `source` or `target`), `kcp.groups`. Reversible static lists each cluster's groups, only the one cluster's on a back-out, and none when the route is not moving |
 | `groupoffsets.snapshot` | `kcp.groups`, `kcp.groups.with_commits`, `kcp.workers`; one `groupoffsets.open_client` and one `kafka.group_worker` per worker |

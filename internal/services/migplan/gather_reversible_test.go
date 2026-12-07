@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/confluentinc/kcp/internal/services/migplan/reconcile"
+	"github.com/confluentinc/kcp/internal/tracing/tracingtest"
 	"github.com/confluentinc/kcp/internal/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -313,4 +314,40 @@ func TestCheckSettled_ReadErrorIsNotARefusal(t *testing.T) {
 	rep, _, err := CheckSettled(context.Background(), revInput("cp"), p, reconcile.SideTarget, []string{"a"})
 	require.ErrorIs(t, err, boom)
 	assert.Empty(t, rep.Preconditions)
+}
+
+func TestCheckSettled_SpanCountsRowStatusesPerSide(t *testing.T) {
+	rec := tracingtest.Install(t)
+	p, _ := unfenceFakes()
+	p.Source = &fakeLister{topics: []string{"a", "b", "c"}}
+	p.Target = &fakeLister{topics: []string{"a", "b", "c"}}
+	p.SourceLink = &fakeLinkCopy{c: reconcile.LinkCopy{Found: true, Rows: map[string]reconcile.MirrorRow{
+		"a": {Status: reconcile.RowPendingMirror}, "b": {Status: reconcile.RowPendingMirror}, "c": {Status: reconcile.RowActive}}}}
+	p.TargetLink = &fakeLinkCopy{c: reconcile.LinkCopy{Found: true, Rows: map[string]reconcile.MirrorRow{
+		"a": {Status: reconcile.RowStopped}, "b": {Status: reconcile.RowPendingSynchronize}, "c": {Status: reconcile.RowStopped}}}}
+
+	_, pending, err := CheckSettled(context.Background(), revInput("cp"), p, reconcile.SideTarget, []string{"a", "b", "c"})
+	require.NoError(t, err)
+
+	spans := tracingtest.Spans(rec)
+	check := tracingtest.Find(t, spans, "migplan.check_settled")
+	assert.Equal(t, []string{"migplan.list_topics", "migplan.list_topics", "migplan.read_link_copy", "migplan.read_link_copy"},
+		tracingtest.Names(tracingtest.Children(spans, check)))
+	want := map[string]int64{
+		"kcp.topics":                          3,
+		"kcp.topics.pending":                  int64(len(pending)),
+		"kcp.rows.source.active":              1,
+		"kcp.rows.source.pending_mirror":      2,
+		"kcp.rows.target.stopped":             2,
+		"kcp.rows.target.pending_synchronize": 1,
+	}
+	for key, n := range want {
+		v, ok := tracingtest.Attr(check, key)
+		require.True(t, ok, key)
+		assert.Equal(t, n, v.AsInt64(), key)
+	}
+	_, ok := tracingtest.Attr(check, "kcp.rows.target.active")
+	assert.False(t, ok, "a status no topic has is left out")
+	assert.Equal(t, []string{"b"}, pending)
+	tracingtest.AssertNoValues(t, spans, "a", "b", "c")
 }
