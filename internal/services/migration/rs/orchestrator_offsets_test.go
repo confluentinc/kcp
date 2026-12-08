@@ -189,7 +189,7 @@ type failSecondAlter struct {
 func (f *failSecondAlter) AlterConfigs(ctx context.Context, cfg clusterlink.Config, alterations []clusterlink.ConfigAlteration) error {
 	f.calls++
 	if f.calls > 1 {
-		f.Link.Log.Record("alter:source:" + alterations[0].Name + "=" + alterations[0].Value)
+		f.Log.Record("alter:source:" + alterations[0].Name + "=" + alterations[0].Value)
 		return errors.New("rest unavailable")
 	}
 	return f.Link.AlterConfigs(ctx, cfg, alterations)
