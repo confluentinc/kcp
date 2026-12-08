@@ -149,8 +149,8 @@ func (s *Source) GetClusters() []sources.ClusterIdentifier {
 func (s *Source) CleanupErr() error { return errors.Join(s.cleanupErrs...) }
 
 // Scan scans each selected cluster in its own Lambda, one after the other. Every cluster is
-// checked (state entry, credentials, auth method) before anything is created. Any failed cluster
-// fails the whole scan, so the caller writes nothing.
+// checked (state entry, credentials, auth method, subnets and security groups) before anything
+// is created. Any failed cluster fails the whole scan, so the caller writes nothing.
 func (s *Source) Scan(ctx context.Context, opts sources.ScanOptions) (*sources.ScanResult, error) {
 	if s.credentials == nil {
 		return nil, fmt.Errorf("credentials not loaded")
@@ -161,18 +161,29 @@ func (s *Source) Scan(ctx context.Context, opts sources.ScanOptions) (*sources.S
 	if len(s.opts.ClusterArns) == 0 {
 		return nil, fmt.Errorf("no cluster ARNs to scan")
 	}
+	targets := make([]target, 0, len(s.opts.ClusterArns))
 	for _, arn := range s.opts.ClusterArns {
-		if _, err := lambdascan.FindCluster(opts.State, arn); err != nil {
+		region, err := lambdascan.RegionFromArn(arn)
+		if err != nil {
+			return nil, err
+		}
+		cluster, err := lambdascan.FindCluster(opts.State, arn)
+		if err != nil {
 			return nil, err
 		}
 		if _, err := lambdascan.ClusterCredentials(s.credentials, arn); err != nil {
 			return nil, err
 		}
+		subnets, sgs, err := s.network(ctx, region, cluster)
+		if err != nil {
+			return nil, err
+		}
+		targets = append(targets, target{arn: arn, region: region, cluster: cluster, subnets: subnets, sgs: sgs})
 	}
 
 	result := &sources.ScanResult{SourceType: types.SourceTypeMSK}
-	for _, arn := range s.opts.ClusterArns {
-		cr, err := s.scanCluster(ctx, opts.State, arn)
+	for _, t := range targets {
+		cr, err := s.scanCluster(ctx, opts.State, t)
 		if err != nil {
 			return nil, err
 		}
@@ -181,22 +192,18 @@ func (s *Source) Scan(ctx context.Context, opts sources.ScanOptions) (*sources.S
 	return result, nil
 }
 
-func (s *Source) scanCluster(ctx context.Context, state *types.State, arn string) (*sources.ClusterScanResult, error) {
-	region, err := lambdascan.RegionFromArn(arn)
-	if err != nil {
-		return nil, err
-	}
-	cluster, err := lambdascan.FindCluster(state, arn)
-	if err != nil {
-		return nil, err
-	}
-	subnets, sgs, err := s.network(ctx, region, cluster)
-	if err != nil {
-		return nil, err
-	}
+// target is one cluster to scan, resolved before anything is created.
+type target struct {
+	arn, region  string
+	cluster      *types.DiscoveredCluster
+	subnets, sgs []string
+}
+
+func (s *Source) scanCluster(ctx context.Context, state *types.State, t target) (*sources.ClusterScanResult, error) {
+	arn, cluster, subnets, sgs := t.arn, t.cluster, t.subnets, t.sgs
 
 	s.say("\nScanning %s via Lambda (%s)\n", cluster.Name, arn)
-	sc, err := s.opts.NewScanner(ctx, region)
+	sc, err := s.opts.NewScanner(ctx, t.region)
 	if err != nil {
 		return nil, err
 	}
