@@ -379,14 +379,19 @@ func TestScan_LambdaLogLinesTagged(t *testing.T) {
 	require.NoError(t, err)
 
 	var tagged []string
+	tz := ""
 	for _, r := range records {
 		r.Attrs(func(a slog.Attr) bool {
 			if a.Key == "source" && a.Value.String() == "lambda" {
 				tagged = append(tagged, r.Message)
 			}
+			if a.Key == "tz" {
+				tz = a.Value.String()
+			}
 			return true
 		})
 	}
+	assert.Equal(t, "UTC", tz)
 	assert.Contains(t, tagged, "2026/01/01 10:00:00 INFO line one")
 	assert.Contains(t, tagged, "2026/01/01 10:00:01 WARN line two")
 	assert.True(t, strings.HasPrefix(tagged[0], "lambda kcp.log begin"))

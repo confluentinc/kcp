@@ -368,10 +368,14 @@ func writeLog(function, arn string, res *lambdascan.Result) {
 		return
 	}
 	if len(lines) == 0 {
+		if res.LogTruncated {
+			slog.Warn("the Lambda's kcp.log was too large or unreadable and was not returned", "function", function)
+		}
 		return
 	}
 	l := logging.File()
-	l.Info("lambda kcp.log begin", "source", "lambda", "function", function, "cluster", arn, "lines", len(lines), "truncated", res.LogTruncated)
+	// The Lambda's lines are in UTC; the local kcp.log is in local time.
+	l.Info("lambda kcp.log begin", "source", "lambda", "function", function, "cluster", arn, "lines", len(lines), "truncated", res.LogTruncated, "tz", "UTC")
 	for _, line := range lines {
 		l.Info(line, "source", "lambda")
 	}
