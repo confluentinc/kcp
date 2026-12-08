@@ -25,7 +25,7 @@ Only required for `--source-type msk`. Apache Kafka scans use credentials from t
 ```
 
 
-Additionally required for `--via-lambda`. The caller's credentials create the function; the Lambda runs the scan with temporary credentials derived from them, so the caller also needs the Kafka access above. `sts:GetSessionToken` is only used with long-lived access keys. The `kcp-lambda-scanner` execution role is created on first use and kept (deleting it right after the function strands the function's VPC network interfaces); it only has `AWSLambdaENIManagementAccess`, so no CloudWatch log group is created.
+Additionally required for `--via-lambda`. The caller's credentials create the function. The Lambda runs the scan with temporary credentials derived from them, so the caller also needs the Kafka access above. `sts:GetSessionToken` is only used with long-lived access keys. The `kcp-lambda-scanner` execution role is created on first use and kept (deleting it right after the function strands the function's VPC network interfaces). It only has `AWSLambdaENIManagementAccess`, so no CloudWatch log group is created.
 
 ```json
 {

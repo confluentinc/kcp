@@ -72,7 +72,7 @@ func scanClustersIAMAnnotation() string {
 			},
 		},
 	) + "\n\n" + iampolicy.RenderStatements(
-		"Additionally required for `--via-lambda`. The caller's credentials create the function; the Lambda runs the scan with temporary credentials derived from them, so the caller also needs the Kafka access above. `sts:GetSessionToken` is only used with long-lived access keys. The `"+lambdascan.DefaultRoleName+"` execution role is created on first use and kept (deleting it right after the function strands the function's VPC network interfaces); it only has `AWSLambdaENIManagementAccess`, so no CloudWatch log group is created.",
+		"Additionally required for `--via-lambda`. The caller's credentials create the function. The Lambda runs the scan with temporary credentials derived from them, so the caller also needs the Kafka access above. `sts:GetSessionToken` is only used with long-lived access keys. The `"+lambdascan.DefaultRoleName+"` execution role is created on first use and kept (deleting it right after the function strands the function's VPC network interfaces). It only has `AWSLambdaENIManagementAccess`, so no CloudWatch log group is created.",
 		[]iampolicy.Statement{
 			{
 				Sid: "LambdaScanExecutionRole",
@@ -139,13 +139,13 @@ Both backends produce the same metric shape and feed reports and the UI. See [Ap
 
 Scanning private MSK clusters (` + "`--via-lambda`" + `):
 
-- ` + "`--via-lambda`" + ` runs the scan inside a temporary AWS Lambda in the cluster's VPC, so kcp does not need a network path to the brokers. Pass each cluster with ` + "`--cluster-arn`" + ` (repeatable); clusters are scanned one after the other, one function each.
-- The function runs in the cluster's own subnets and security groups (from the state file, else ` + "`kafka:DescribeClusterV2`" + `); override them with ` + "`--lambda-subnet-ids`" + ` and ` + "`--lambda-security-group-ids`" + ` when the cluster's security group does not allow traffic from itself.
+- ` + "`--via-lambda`" + ` runs the scan inside a temporary AWS Lambda in the cluster's VPC, so kcp does not need a network path to the brokers. Pass each cluster with ` + "`--cluster-arn`" + ` (repeatable). Clusters are scanned one after the other, one function each.
+- The function runs in the cluster's own subnets and security groups (from the state file, else ` + "`kafka:DescribeClusterV2`" + `). Override them with ` + "`--lambda-subnet-ids`" + ` and ` + "`--lambda-security-group-ids`" + ` when the cluster's security group does not allow traffic from itself.
 - The function code is the ` + "`" + lambdascan.ReleaseAssetName + "`" + ` asset of the release matching this kcp version, checked against ` + "`" + lambdascan.ChecksumAssetName + "`" + `. Development builds must pass ` + "`--lambda-zip`" + ` (built with ` + "`make build-lambda-scanner`" + `).
 - Only temporary AWS credentials are sent to the function (long-lived keys are exchanged with ` + "`sts:GetSessionToken`" + `), with only the scanned cluster's entries from the state and credentials files. TLS (client certificate) authentication is not supported.
-- The function is deleted at the end, also on failure and Ctrl-C; if that fails kcp prints the ` + "`aws lambda delete-function`" + ` command and exits non-zero. The ` + "`" + lambdascan.DefaultRoleName + "`" + ` IAM role is created once and kept.
+- The function is deleted at the end, also on failure and Ctrl+C. If that fails, kcp prints the ` + "`aws lambda delete-function`" + ` command and exits non-zero. The ` + "`" + lambdascan.DefaultRoleName + "`" + ` IAM role is created once and kept.
 - A failed scan leaves the state file unchanged and exits non-zero. The Lambda's kcp.log is appended to the local kcp.log, each line tagged ` + "`source=lambda`" + `.
-- Limits: 15 minutes per cluster; ` + "`--metrics`" + ` and the ` + "`--skip-*`" + ` flags are not supported.`,
+- Limits: 15 minutes per cluster. ` + "`--metrics`" + ` and the ` + "`--skip-*`" + ` flags are not supported.`,
 		Example: `  # Scan an MSK cluster (credentials from kcp discover)
   kcp scan clusters --source-type msk --state-file kcp-state.json --credentials-file msk-credentials.yaml
 
