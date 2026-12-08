@@ -101,10 +101,26 @@ func (ui *UI) getStateBySession(c echo.Context) (*types.State, error) {
 	return state, nil
 }
 
+// Server timeouts. Without them a client can hold a connection open forever by
+// sending its request very slowly. Generation of assets is not bounded here
+// because no write timeout is set.
+const (
+	serverReadHeaderTimeout = 10 * time.Second
+	serverReadTimeout       = 2 * time.Minute // whole request, including an uploaded state file
+	serverIdleTimeout       = 2 * time.Minute
+)
+
 func (ui *UI) Run() error {
 	e := echo.New()
 	e.HideBanner = true
 	e.HidePort = true
+
+	// Refuse requests addressed to any other host name (DNS rebinding).
+	e.Use(hostAllowlist())
+
+	e.Server.ReadHeaderTimeout = serverReadHeaderTimeout
+	e.Server.ReadTimeout = serverReadTimeout
+	e.Server.IdleTimeout = serverIdleTimeout
 
 	frontend.RegisterHandlers(e)
 
