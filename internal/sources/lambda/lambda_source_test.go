@@ -262,6 +262,19 @@ func TestScan_ValidatesBeforeCreatingAnything(t *testing.T) {
 	}
 }
 
+func TestScan_NetworkResolvedBeforeCreatingAnything(t *testing.T) {
+	st := testState()
+	st.MSKSources.Regions[0].Clusters[1].AWSClientInformation.ClusterNetworking = types.ClusterNetworking{}
+	f := &fakeScanner{}
+	s, _ := newSource(f, arnA, arnB)
+	s.opts.LookupNetwork = func(context.Context, string, string) ([]string, []string, error) {
+		return nil, nil, errors.New("AccessDenied: kafka:DescribeClusterV2")
+	}
+	_, err := s.Scan(context.Background(), sources.ScanOptions{State: st})
+	require.ErrorContains(t, err, "DescribeClusterV2")
+	assert.Empty(t, f.calls, "the second cluster's network fails before the first is deployed")
+}
+
 func TestScan_FailedStepCleansUpAndErrors(t *testing.T) {
 	f := &fakeScanner{}
 	f.invoke = scanReturning(t, 1, "x")
