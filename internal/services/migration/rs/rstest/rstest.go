@@ -79,9 +79,51 @@ type Link struct {
 	// Reverse answers ReverseAndStartMirrorTopics; when nil every topic is accepted.
 	Reverse func(ctx context.Context, topics []string, opts clusterlink.ReverseOptions) (*clusterlink.ReverseMirrorTopicsResponse, error)
 
+	// Configs is the copy's live link configs: ListConfigs answers from it and AlterConfigs writes to it.
+	Configs map[string]string
+	// StaleReads makes the next StaleReads ListConfigs after each AlterConfigs answer the configs from before it.
+	StaleReads int
+	// AlterErr fails every AlterConfigs, changing nothing.
+	AlterErr error
+
 	mu       sync.Mutex
 	lists    []clusterlink.Config
 	reverses []ReverseCall
+	before   map[string]string
+	stale    int
+}
+
+// ListConfigs logs "configs:<side>".
+func (l *Link) ListConfigs(_ context.Context, _ clusterlink.Config) (map[string]string, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.Log.Record("configs:" + string(l.Side))
+	if l.stale > 0 {
+		l.stale--
+		return maps.Clone(l.before), nil
+	}
+	return maps.Clone(l.Configs), nil
+}
+
+// AlterConfigs logs "alter:<side>:<name>=<value>" per alteration.
+func (l *Link) AlterConfigs(_ context.Context, _ clusterlink.Config, alterations []clusterlink.ConfigAlteration) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, a := range alterations {
+		l.Log.Record("alter:" + string(l.Side) + ":" + a.Name + "=" + a.Value)
+	}
+	if l.AlterErr != nil {
+		return l.AlterErr
+	}
+	l.before = maps.Clone(l.Configs)
+	if l.Configs == nil {
+		l.Configs = map[string]string{}
+	}
+	for _, a := range alterations {
+		l.Configs[a.Name] = a.Value
+	}
+	l.stale = l.StaleReads
+	return nil
 }
 
 func (l *Link) ListMirrorTopics(ctx context.Context, cfg clusterlink.Config) ([]clusterlink.MirrorTopic, error) {

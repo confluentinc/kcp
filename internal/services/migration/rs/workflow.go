@@ -36,6 +36,14 @@ type Policy struct {
 	// MirrorWatchTimeout bounds the unfenced wait for the mirrors back; 0 means defaultMirrorWatchTimeout. Not
 	// a manifest policy: tests shorten it.
 	MirrorWatchTimeout time.Duration
+	// OffsetSyncConfirmTimeout bounds the read-back after pausing consumer offset sync; 0 means
+	// defaultOffsetSyncConfirmTimeout.
+	OffsetSyncConfirmTimeout time.Duration
+	// OffsetCatchUpTimeout bounds the wait for the side entered to hold every committed offset kcp copies; 0 means
+	// defaultOffsetCatchUpTimeout.
+	OffsetCatchUpTimeout time.Duration
+	// Workers is the number of offset-fetch and offset-commit workers; 0 means manifest.DefaultOffsetSyncConcurrency.
+	Workers int
 }
 
 func (p Policy) interval() time.Duration {
@@ -56,6 +64,8 @@ func (p Policy) mirrorWatchTimeout() time.Duration {
 type LinkClient interface {
 	ReverseAndStartMirrorTopics(ctx context.Context, cfg clusterlink.Config, topics []string, opts ...clusterlink.ReverseOption) (*clusterlink.ReverseMirrorTopicsResponse, error)
 	ListMirrorTopics(ctx context.Context, cfg clusterlink.Config) ([]clusterlink.MirrorTopic, error)
+	ListConfigs(ctx context.Context, cfg clusterlink.Config) (map[string]string, error)
+	AlterConfigs(ctx context.Context, cfg clusterlink.Config, alterations []clusterlink.ConfigAlteration) error
 }
 
 var _ LinkClient = (*clusterlink.ConfluentCloudService)(nil)

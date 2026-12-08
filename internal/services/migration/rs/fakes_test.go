@@ -38,6 +38,8 @@ type world struct {
 	mirrors        func(ctx context.Context, onto reconcile.Side, topics []string) (reconcile.Report, []string, error)
 	// rendered receives a verify_fence refusal.
 	rendered bytes.Buffer
+	// offsetSync is the input's declared baseline: kcp copies offsets when set.
+	offsetSync *reconcile.OffsetSyncBaseline
 }
 
 // newWorld is a world planFixture runs through to the end in: a and b caught up on the target's copy, every
@@ -69,6 +71,7 @@ func testInput() reconcile.ReversibleInput {
 
 func (w *world) deps() Dependencies {
 	in := testInput()
+	in.OffsetSync = w.offsetSync
 	return Dependencies{
 		Input: in,
 		Gather: func(context.Context) (*reconcile.Plan, error) {
