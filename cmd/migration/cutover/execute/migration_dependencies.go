@@ -351,6 +351,24 @@ func buildReversibleServices(g *manifest.GatewayMigration, gw *gateway.K8sServic
 		_ = fullCloser.Close()
 		return reversibleServices{}, err
 	}
+	var sourceGroups, targetGroups rs.GroupSide
+	closeGroups := func() error { return nil }
+	if g.Spec.ReversibleStaticMigration.ConsumerOffsetSync != nil {
+		srcConn, err := sourceConn(g)
+		if err != nil {
+			_ = errors.Join(unfenceCloser.Close(), fullCloser.Close())
+			return reversibleServices{}, err
+		}
+		dstConn, err := destinationConn(g)
+		if err != nil {
+			_ = errors.Join(unfenceCloser.Close(), fullCloser.Close())
+			return reversibleServices{}, err
+		}
+		var closeSource, closeTarget func() error
+		sourceGroups, closeSource = newReversibleGroupSide(srcConn, full.Source, "source")
+		targetGroups, closeTarget = newReversibleGroupSide(dstConn, full.Target, "destination")
+		closeGroups = func() error { return errors.Join(closeSource(), closeTarget()) }
+	}
 
 	return reversibleServices{
 		deps: rs.Dependencies{
@@ -367,10 +385,12 @@ func buildReversibleServices(g *manifest.GatewayMigration, gw *gateway.K8sServic
 			MirrorsActive: func(ctx context.Context, onto reconcile.Side, topics []string) (reconcile.Report, []string, error) {
 				return migplan.CheckMirrorsActive(ctx, in, unfence, onto, topics)
 			},
-			SourceLink: rs.LinkCopy{Client: sourceLink.Service, Config: sourceLink.Config},
-			TargetLink: rs.LinkCopy{Client: targetLink.Service, Config: targetLink.Config},
+			SourceLink:   rs.LinkCopy{Client: sourceLink.Service, Config: sourceLink.Config},
+			TargetLink:   rs.LinkCopy{Client: targetLink.Service, Config: targetLink.Config},
+			SourceGroups: sourceGroups,
+			TargetGroups: targetGroups,
 		},
-		close: func() error { return errors.Join(unfenceCloser.Close(), fullCloser.Close()) },
+		close: func() error { return errors.Join(closeGroups(), unfenceCloser.Close(), fullCloser.Close()) },
 	}, nil
 }
 
