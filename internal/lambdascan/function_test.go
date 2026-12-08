@@ -280,6 +280,20 @@ func TestCleanup_PendingRetriesUntilCtxDone(t *testing.T) {
 		20 * time.Second, 20 * time.Second, 20 * time.Second, 20 * time.Second}, sleeps)
 }
 
+// A ctx without a deadline (e.g. cleanup after Ctrl-C) still bounds the retries.
+func TestCleanup_BoundedWithoutCallerDeadline(t *testing.T) {
+	l := &fakeLambda{deleteErr: &lambdatypes.ResourceConflictException{Message: aws.String("Pending")}}
+	c, _ := newTestClient(l)
+	c.Sleep = func(ctx context.Context, d time.Duration) error {
+		deadline, ok := ctx.Deadline()
+		require.True(t, ok)
+		assert.WithinDuration(t, time.Now().Add(cleanupTimeout), deadline, time.Minute)
+		return context.DeadlineExceeded
+	}
+	err := c.Cleanup(context.Background(), "kcp-scan-abc")
+	require.ErrorContains(t, err, "delete it manually with")
+}
+
 func TestCleanup_PendingStopsOnCancel(t *testing.T) {
 	l := &fakeLambda{deleteErr: &lambdatypes.ResourceConflictException{Message: aws.String("Pending")}}
 	c, _ := newTestClient(l)
