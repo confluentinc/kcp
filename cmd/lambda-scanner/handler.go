@@ -16,11 +16,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/goccy/go-yaml"
 
+	"github.com/confluentinc/kcp/internal/sources"
 	"github.com/confluentinc/kcp/internal/types"
 )
 
@@ -39,6 +42,11 @@ const (
 	redacted            = "***"
 	maxWarnings         = 40
 	maxWarnLineLen      = 600
+	// maxLogB64Bytes caps log_gzip_b64 (base64 of the gzipped kcp.log); the newest lines are kept.
+	maxLogB64Bytes = 1 << 20
+	// maxRawLogBytes bounds how much of kcp.log (newest first) is returned. Each file is read and
+	// scrubbed whole before the cut, so the work is up to this plus one file (lumberjack MaxSize).
+	maxRawLogBytes = 8 << 20
 )
 
 // authMethods are the values accepted for auth_method (the auth_method keys of msk-credentials.yaml).
@@ -120,7 +128,7 @@ type stepResult struct {
 	ExitCode   int      `json:"exit_code"` // -1 = skipped
 	DurationMs int64    `json:"duration_ms"`
 	LogTail    string   `json:"log_tail"`
-	Warnings   []string `json:"warnings,omitempty"` // WARN/ERROR lines kcp wrote to kcp.log during this step
+	Warnings   []string `json:"warnings,omitempty"` // last WARN/ERROR lines kcp wrote to kcp.log during this step
 }
 
 type result struct {
@@ -130,6 +138,8 @@ type result struct {
 	StateGzipB64    string          `json:"state_gzip_b64,omitempty"`   // otherwise
 	StateBytes      int             `json:"state_bytes"`                // uncompressed size
 	CredentialsYAML string          `json:"credentials_yaml,omitempty"` // from discover (no secrets: auth methods + bootstrap)
+	LogGzipB64      string          `json:"log_gzip_b64,omitempty"`     // gzip + base64 of this invocation's scrubbed kcp.log
+	LogTruncated    bool            `json:"log_truncated,omitempty"`    // lines are missing: the oldest, an unreadable backup, or the whole log
 	Error           string          `json:"error,omitempty"`
 
 	// fatal marks hard failures (bad event, working-dir setup) that are reported to the Lambda
@@ -357,6 +367,7 @@ func (h *handler) handle(ctx context.Context, ev event) result {
 	// Only the payload credentials are visible to kcp; the function role's are dropped.
 	env := []string{
 		"HOME=" + dir,
+		"TZ=UTC", // log_gzip_b64 timestamps are documented as UTC
 		"AWS_ACCESS_KEY_ID=" + ev.AccessKeyID,
 		"AWS_SECRET_ACCESS_KEY=" + ev.SecretAccessKey,
 		"AWS_SESSION_TOKEN=" + ev.SessionToken,
@@ -428,6 +439,7 @@ func (h *handler) handle(ctx context.Context, ev event) result {
 			if fi, err := os.Stat(logPath); err == nil {
 				off = fi.Size()
 			}
+			backups := logBackups(dir)
 			cmd := exec.CommandContext(ctx, h.kcpPath, args...)
 			cmd.Dir, cmd.Env = dir, append(slices.Clone(env), extraEnv...)
 			cmd.WaitDelay = 5 * time.Second
@@ -436,7 +448,24 @@ func (h *handler) handle(ctx context.Context, ev event) result {
 			t := time.Now()
 			err := cmd.Run()
 			sr.DurationMs = time.Since(t).Milliseconds()
-			sr.Warnings = warnLines(logPath, off, maxWarnings, scrub)
+			// Scrubbed whole, before it is split into lines, so a multiline secret is matched.
+			stepLines := []byte(scrub.apply(string(stepLog(dir, off, backups))))
+			sr.Warnings = warnLines(stepLines, maxWarnings)
+			// kcp skips a cluster it fails to scan and still exits 0; this step scans exactly one
+			// cluster, so a skip is a failure.
+			skipped := false
+			if name == stepScanClusters {
+				if l := warningLine(stepLines, sources.SkippedClusterMsg); l != "" {
+					skipped = true
+					// Keep the cause visible even when 40 later lines pushed it out.
+					if l = warnLine(l); !slices.Contains(sr.Warnings, l) {
+						sr.Warnings = append(sr.Warnings, l)
+						if len(sr.Warnings) > maxWarnings {
+							sr.Warnings = sr.Warnings[1:]
+						}
+					}
+				}
+			}
 			// Scrub the full output before truncating so a secret cannot be cut in half.
 			sr.LogTail += tail(scrub.apply(out.String()), tailN)
 			if err != nil {
@@ -453,6 +482,9 @@ func (h *handler) handle(ctx context.Context, ev event) result {
 					r.addError("Lambda deadline reached during " + name)
 				}
 				sr.LogTail += "\n" + err.Error()
+			} else if skipped {
+				sr.ExitCode = 1
+				sr.LogTail += "\nkcp skipped the cluster (see warnings): the scan failed"
 			}
 		}
 		r.Steps = append(r.Steps, sr)
@@ -600,8 +632,116 @@ func (h *handler) handle(ctx context.Context, ev event) result {
 			r.CredentialsYAML = string(red)
 		}
 	}
+	// After every step, so the scrubber holds every secret read during the invoke.
+	if r.LogGzipB64, r.LogTruncated, err = collectLog(dir, maxLogB64Bytes, scrub); err != nil {
+		r.addError("kcp.log withheld: " + err.Error())
+	}
 	r.DurationMs = time.Since(start).Milliseconds()
 	return r
+}
+
+// collectLog returns this invocation's kcp.log (rotated backups first, oldest to newest),
+// scrubbed, gzipped and base64-encoded. If the encoding exceeds maxB64 it keeps the newest lines
+// that fit and reports truncated. No log yields "".
+func collectLog(dir string, maxB64 int, scrub scrubber) (string, bool, error) {
+	// truncated is true whenever the caller does not get the whole log, so an omitted log with
+	// truncated false always means kcp wrote none.
+	raw, truncated, err := readLogs(dir, maxRawLogBytes, scrub)
+	if err != nil {
+		return "", true, err
+	}
+	if len(raw) == 0 {
+		return "", truncated, nil // truncated: every line was dropped (one line over the budget)
+	}
+	log := string(raw)
+	for range 8 {
+		enc, err := gzipBase64([]byte(log))
+		if err != nil {
+			return "", true, err
+		}
+		if len(enc) <= maxB64 {
+			return enc, truncated, nil
+		}
+		// Keep a proportional tail (with 10% headroom), cut at a line boundary when there is one
+		// (the text is already scrubbed, so a byte cut cannot expose part of a secret).
+		keep := max(int(float64(len(log))*float64(maxB64)/float64(len(enc))*0.9), 1)
+		cut := len(log) - keep
+		if i := strings.IndexByte(log[cut:len(log)-1], '\n'); i >= 0 {
+			cut += i + 1
+		} else {
+			for cut < len(log)-1 && !utf8.RuneStart(log[cut]) { // keep the first rune whole
+				cut++
+			}
+		}
+		log, truncated = log[cut:], true
+	}
+	return "", true, fmt.Errorf("log does not fit in %d bytes", maxB64)
+}
+
+// readLogs concatenates kcp.log and its lumberjack backups, oldest first. lumberjack names a
+// backup kcp-<UTC timestamp>.log and gzips it to .log.gz in the background, so a backup can be in
+// either form (or both, if kcp exited mid-compression: the .log is then the complete copy).
+//
+// Only the newest maxRaw bytes are kept (kcp keeps every backup); files older than those are not
+// read. truncated reports that older lines were left out. Each file is scrubbed
+// before it is cut, so a secret (even a multiline one) cannot be cut in half.
+func readLogs(dir string, maxRaw int, scrub scrubber) ([]byte, bool, error) {
+	plain, _ := filepath.Glob(filepath.Join(dir, "kcp-*.log"))
+	gz, _ := filepath.Glob(filepath.Join(dir, "kcp-*.log.gz"))
+	backups := slices.Clone(plain)
+	for _, g := range gz {
+		if !slices.Contains(plain, strings.TrimSuffix(g, ".gz")) {
+			backups = append(backups, g)
+		}
+	}
+	// The timestamp sorts lexically; compare without the .gz suffix.
+	slices.SortFunc(backups, func(a, b string) int {
+		return strings.Compare(strings.TrimSuffix(a, ".gz"), strings.TrimSuffix(b, ".gz"))
+	})
+	files := backups
+	files = append(files, filepath.Join(dir, "kcp.log"))
+	// Newest first, until the budget is spent.
+	var parts [][]byte
+	total, truncated := 0, false
+	for i := len(files) - 1; i >= 0; i-- {
+		if total >= maxRaw {
+			truncated = true
+			break
+		}
+		f := files[i]
+		b, err := os.ReadFile(f)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err == nil && strings.HasSuffix(f, ".gz") {
+			b, err = gunzip(b)
+		}
+		if err != nil {
+			if i == len(files)-1 { // kcp.log itself
+				return nil, false, fmt.Errorf("failed to read %s: %w", filepath.Base(f), err)
+			}
+			truncated = true // an unreadable backup is left out; the newer lines are kept
+			continue
+		}
+		b = []byte(scrub.apply(string(b)))
+		if len(b) > maxRaw-total {
+			// Cut at a line boundary: drop the partial first line.
+			b, truncated = b[len(b)-(maxRaw-total):], true
+			if i := bytes.IndexByte(b, '\n'); i >= 0 {
+				b = b[i+1:]
+			} else {
+				b = nil
+			}
+			// The budget is spent (the dropped partial line counts against it): older files
+			// are left out, not read into the bytes the cut freed.
+			parts = append(parts, b)
+			break
+		}
+		parts = append(parts, b)
+		total += len(b)
+	}
+	slices.Reverse(parts)
+	return bytes.Join(parts, nil), truncated, nil
 }
 
 // scrubber masks known secret values in anything returned to the caller.
@@ -609,11 +749,7 @@ type scrubber struct{ secrets []string }
 
 func newScrubber(ev event) scrubber {
 	var sc scrubber
-	add := func(v string) {
-		if v != "" {
-			sc.secrets = append(sc.secrets, v)
-		}
-	}
+	add := sc.add
 	add(ev.SecretAccessKey)
 	add(ev.SessionToken)
 	add(ev.ConnectAuth.Password)
@@ -650,9 +786,18 @@ func (ev event) secretArns(steps []string) []string {
 	return out
 }
 
+// add registers v and the escaped forms it takes in logs (Go/JSON quoting, URL encoding), so
+// a secret logged inside a quoted string, a JSON value or a URL is masked too.
 func (sc *scrubber) add(v string) {
-	if v != "" {
-		sc.secrets = append(sc.secrets, v)
+	if v == "" {
+		return
+	}
+	quoted := strconv.Quote(v)
+	// The URL forms: query, path, and userinfo (which escapes only a few characters).
+	userinfo := strings.TrimPrefix(url.UserPassword("", v).String(), ":")
+	sc.secrets = append(sc.secrets, v, quoted[1:len(quoted)-1], url.QueryEscape(v), url.PathEscape(v), userinfo)
+	if j, err := json.Marshal(v); err == nil {
+		sc.secrets = append(sc.secrets, string(j[1:len(j)-1]))
 	}
 }
 
@@ -719,43 +864,116 @@ func fileExists(p string) bool {
 	return err == nil
 }
 
-// warnLines returns up to max scrubbed WARN/ERROR lines written to the log file after offset off.
-func warnLines(path string, off int64, max int, scrub scrubber) []string {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil
-	}
-	defer func() { _ = f.Close() }()
-	// kcp.log is rotated (lumberjack): a file smaller than the saved offset is a new one.
-	if fi, err := f.Stat(); err == nil && fi.Size() < off {
-		off = 0
-	}
-	if _, err := f.Seek(off, io.SeekStart); err != nil {
-		return nil
-	}
-	b, err := io.ReadAll(f)
-	if err != nil {
-		return nil
-	}
+// warnLines returns the last max WARN/ERROR lines of a step's (already scrubbed) log.
+func warnLines(b []byte, max int) []string {
+	// Keep the last max matches: the errors that ended a failed step are at the end of the log.
 	var out []string
 	for _, l := range strings.Split(string(b), "\n") {
 		if strings.Contains(l, " WARN ") || strings.Contains(l, " ERROR ") {
-			l = scrub.apply(l) // before truncation, so a secret cannot be cut in half
-			if len(l) > maxWarnLineLen {
-				l = l[:maxWarnLineLen]
+			if len(out) == max {
+				out = out[1:]
 			}
 			out = append(out, l)
-			if len(out) == max {
-				break
-			}
 		}
+	}
+	for i, l := range out {
+		out[i] = warnLine(l)
 	}
 	return out
 }
 
+// warnLine caps a (scrubbed) log line's length.
+func warnLine(l string) string {
+	if len(l) > maxWarnLineLen {
+		n := maxWarnLineLen
+		for n > 0 && !utf8.RuneStart(l[n]) { // keep the last rune whole
+			n--
+		}
+		l = l[:n]
+	}
+	return l
+}
+
+// logBackups returns the names of dir's lumberjack backups, without a .gz suffix (lumberjack
+// gzips kcp-<ts>.log to kcp-<ts>.log.gz in the background: the same backup).
+func logBackups(dir string) map[string]bool {
+	names := map[string]bool{}
+	m, _ := filepath.Glob(filepath.Join(dir, "kcp-*.log*"))
+	for _, f := range m {
+		if strings.HasSuffix(f, ".log") || strings.HasSuffix(f, ".log.gz") {
+			names[strings.TrimSuffix(f, ".gz")] = true
+		}
+	}
+	return names
+}
+
+// stepLog returns the log lines written during a step: kcp.log after offset off, preceded by any
+// backup that was not in before. Such a backup is kcp.log rotated during the step: the oldest one
+// is kcp.log as it was when the step started, so it too is read from off, and the current
+// kcp.log is then a new file, read from 0 (even when it has already grown past off).
+func stepLog(dir string, off int64, before map[string]bool) []byte {
+	var rotated []string
+	for f := range logBackups(dir) {
+		if !before[f] {
+			rotated = append(rotated, f)
+		}
+	}
+	slices.Sort(rotated) // the timestamp sorts lexically: oldest first
+	var parts [][]byte
+	for i, f := range rotated {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			if b, err = os.ReadFile(f + ".gz"); err == nil {
+				b, err = gunzip(b)
+			}
+		}
+		if err != nil {
+			continue
+		}
+		if i == 0 && int64(len(b)) >= off {
+			b = b[off:] // earlier steps' lines
+		}
+		parts = append(parts, b)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "kcp.log")); err == nil {
+		if len(rotated) > 0 || int64(len(b)) < off { // rotated: a new file
+			off = 0
+		}
+		parts = append(parts, b[off:])
+	}
+	return bytes.Join(parts, nil)
+}
+
+// warningLine returns the first WARN line in b with message msg and a cluster= attribute, or "".
+// kcp.log lines are "<date> <time> WARN <message> <k=v>...".
+func warningLine(b []byte, msg string) string {
+	for _, l := range strings.Split(string(b), "\n") {
+		// The trailing space only excludes a longer last word (e.g. "skipping clusters"); a longer
+		// message such as "skipping cluster link ..." still matches it, and is excluded by the
+		// cluster= attribute check (it carries link= instead). Attribute order does not matter.
+		if strings.Contains(l, " WARN "+msg+" ") && strings.Contains(l, " "+sources.SkippedClusterAttr+"=") {
+			return l
+		}
+	}
+	return ""
+}
+
+// gunzip decompresses a gzipped lumberjack backup (at most its MaxSize, 25 MB, uncompressed).
+func gunzip(b []byte) ([]byte, error) {
+	zr, err := gzip.NewReader(bytes.NewReader(b))
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(zr)
+}
+
 func tail(s string, n int) string {
 	if len(s) > n {
-		return "..." + s[len(s)-n:]
+		i := len(s) - n
+		for i < len(s) && !utf8.RuneStart(s[i]) { // keep the first rune whole
+			i++
+		}
+		return "..." + s[i:]
 	}
 	return s
 }
