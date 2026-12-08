@@ -30,7 +30,7 @@ For each cluster, kcp:
 2. Creates the `kcp-lambda-scanner` IAM execution role if it does not exist, and attaches the `AWSLambdaENIManagementAccess` policy to it. The role is kept after the scan.
 3. Creates a function named `kcp-scan-<random>` in the cluster's subnets and security groups, and waits for it to become active (usually 1 to 3 minutes while Lambda sets up its network interfaces).
 4. Invokes the function. It runs the scan and returns the result.
-5. Deletes the function. This also happens when the scan fails or you press Ctrl+C. Pressing Ctrl+C a second time exits at once, without deleting the function: delete it with the command in [If cleanup fails](#if-cleanup-fails). To find its name, list the functions kcp created: `aws lambda list-functions --region <region> --query "Functions[?starts_with(FunctionName, 'kcp-scan-')].FunctionName"`.
+5. Deletes the function. This also happens when the scan fails or you press Ctrl+C. Pressing Ctrl+C a second time exits at once, without deleting the function: delete it with the command in [If cleanup fails](#if-cleanup-fails). kcp prints the function name (`Deleting Lambda function <name> ...`) and records it in `kcp.log`. Do not delete other `kcp-scan-` functions: they may belong to someone else's running scan. The `kcp-cluster-arn` tag on each function shows which cluster it scans.
 
 After the last cluster, kcp merges the scanned clusters into your state file.
 
@@ -39,7 +39,7 @@ Clusters are scanned one after the other, with one function each.
 kcp sends the function only:
 
 - Temporary AWS credentials. If yours are already temporary (SSO, an assumed role), kcp sends them with your permissions, refreshed first when your credential provider supports it. Long-lived access keys are exchanged for temporary ones with `sts:GetSessionToken`. When your credentials report an expiry time, kcp refuses them if they expire within 5 minutes and warns if they expire before the function's 15-minute timeout.
-- The state and credentials entries of the cluster being scanned. For a SASL/SCRAM cluster, this includes the username and password from `msk-credentials.yaml`. Other clusters' entries are not sent.
+- The state and credentials entries of the cluster being scanned. Only the selected auth method is sent; for SASL/SCRAM this includes the username and password from `msk-credentials.yaml`. TLS (client certificate) auth is not supported, and a `ca_cert` on the selected method is rejected. Other clusters' entries are not sent.
 
 The function code is the `kcp-lambda-scanner.zip` asset of the kcp release that matches your kcp version. kcp checks it against `kcp_checksums.txt` from the same release before use. Development builds have no matching release, so pass `--lambda-zip` (see [Overrides](#overrides)). If your kcp release has no `kcp-lambda-scanner.zip` asset, build the zip and pass `--lambda-zip`.
 
@@ -118,7 +118,7 @@ aws iam attach-role-policy --role-name kcp-lambda-scanner \
     --policy-arn arn:aws:iam::aws:policy/service-role/AWSLambdaENIManagementAccess
 ```
 
-The same list is in the `kcp scan clusters --help` output and the [command reference](command-reference/scan/clusters.md).
+The [command reference](command-reference/scan/clusters.md) and the `kcp scan clusters --help` output are generated from the code and are the authoritative list. If they differ from this page, use them.
 
 ## State file
 
