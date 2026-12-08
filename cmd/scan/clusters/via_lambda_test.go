@@ -225,6 +225,23 @@ func TestViaLambda_CleanupFailureAfterSuccessPersistsAndErrors(t *testing.T) {
 	assert.Equal(t, "id-a-new", a.KafkaAdminClientInformation.ClusterID, "the scan result is still saved")
 }
 
+func TestViaLambda_CleanupFailureReportedWhenSaveFails(t *testing.T) {
+	statePath, credsPath := writeViaLambdaFiles(t)
+	f := &fakeLambdaScanner{
+		cleanupErr: errors.New("delete it manually with: aws lambda delete-function --function-name kcp-scan-test"),
+		setInfo:    func(info *types.KafkaAdminClientInformation) { info.ClusterID = "id-a-new" },
+	}
+	// A read-only state file and directory make saving the state fail.
+	dir := filepath.Dir(statePath)
+	require.NoError(t, os.Chmod(statePath, 0o400))
+	require.NoError(t, os.Chmod(dir, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	err := runViaLambda(t, f, statePath, credsPath)
+	require.ErrorContains(t, err, "failed to save state")
+	require.ErrorContains(t, err, "aws lambda delete-function", "cleanup failure is reported too")
+}
+
 func TestViaLambda_FlagValidation(t *testing.T) {
 	statePath, credsPath := writeViaLambdaFiles(t)
 	f := &fakeLambdaScanner{setInfo: func(*types.KafkaAdminClientInformation) {}}

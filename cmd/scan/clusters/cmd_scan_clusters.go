@@ -356,7 +356,7 @@ func dedupe(values []string) []string {
 	return out
 }
 
-func runScanClusters(cmd *cobra.Command, args []string) error {
+func runScanClusters(cmd *cobra.Command, args []string) (retErr error) {
 	parent := cmd.Context()
 	if parent == nil {
 		parent = context.Background()
@@ -396,6 +396,17 @@ func runScanClusters(cmd *cobra.Command, args []string) error {
 			NewScanner:       newLambdaScanner,
 		})
 		source = lambdaSource
+		// On every return path: a function that could not be deleted is reported (with its
+		// delete command) and the exit is non-zero.
+		defer func() {
+			if cerr := lambdaSource.CleanupErr(); cerr != nil {
+				if retErr == nil {
+					retErr = fmt.Errorf("scan succeeded but Lambda cleanup failed: %w", cerr)
+				} else {
+					retErr = errors.Join(retErr, cerr)
+				}
+			}
+		}()
 	case sourceType == "msk":
 		source = msk.NewMSKSource()
 	case sourceType == "osk":
@@ -434,9 +445,6 @@ func runScanClusters(cmd *cobra.Command, args []string) error {
 	slog.Info("starting cluster scan", "source", sourceType)
 	scanResult, err := source.Scan(ctx, scanOpts)
 	if err != nil {
-		if lambdaSource != nil {
-			err = errors.Join(err, lambdaSource.CleanupErr())
-		}
 		return fmt.Errorf("scan failed: %w", err)
 	}
 
@@ -462,12 +470,6 @@ func runScanClusters(cmd *cobra.Command, args []string) error {
 	fmt.Printf("\nScan completed successfully\n")
 	fmt.Printf("   Scanned %d cluster(s)\n", len(scanResult.Clusters))
 	fmt.Printf("   State file: %s\n\n", stateFile)
-
-	if lambdaSource != nil {
-		if err := lambdaSource.CleanupErr(); err != nil {
-			return fmt.Errorf("scan succeeded but Lambda cleanup failed: %w", err)
-		}
-	}
 	return nil
 }
 
