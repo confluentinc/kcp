@@ -226,6 +226,9 @@ func TestViaLambda_CleanupFailureAfterSuccessPersistsAndErrors(t *testing.T) {
 }
 
 func TestViaLambda_CleanupFailureReportedWhenSaveFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file permissions")
+	}
 	statePath, credsPath := writeViaLambdaFiles(t)
 	f := &fakeLambdaScanner{
 		cleanupErr: errors.New("delete it manually with: aws lambda delete-function --function-name kcp-scan-test"),
