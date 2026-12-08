@@ -40,6 +40,8 @@ type world struct {
 	rendered bytes.Buffer
 	// offsetSync is the input's declared baseline: kcp copies offsets when set.
 	offsetSync *reconcile.OffsetSyncBaseline
+	// sourceGroups and targetGroups are each cluster's consumer groups.
+	sourceGroups, targetGroups *fakeGroups
 }
 
 // newWorld is a world planFixture runs through to the end in: a and b caught up on the target's copy, every
@@ -47,10 +49,12 @@ type world struct {
 func newWorld() *world {
 	log := &rstest.CallLog{}
 	return &world{
-		log:    log,
-		source: &rstest.Link{Side: reconcile.SideSource, Log: log},
-		target: &rstest.Link{Side: reconcile.SideTarget, Log: log, Lists: []rstest.ListResult{{Mirrors: rstest.MirrorsWithLag(0, "a", "b")}}},
-		plan:   rstest.Fresh(planFixture()),
+		log:          log,
+		source:       &rstest.Link{Side: reconcile.SideSource, Log: log},
+		target:       &rstest.Link{Side: reconcile.SideTarget, Log: log, Lists: []rstest.ListResult{{Mirrors: rstest.MirrorsWithLag(0, "a", "b")}}},
+		plan:         rstest.Fresh(planFixture()),
+		sourceGroups: &fakeGroups{side: reconcile.SideSource, log: log, topics: []string{"a", "b"}},
+		targetGroups: &fakeGroups{side: reconcile.SideTarget, log: log, topics: []string{"a", "b"}},
 	}
 }
 
@@ -99,9 +103,11 @@ func (w *world) deps() Dependencies {
 			}
 			return reconcile.Report{}, nil, nil
 		},
-		SourceLink: LinkCopy{Client: w.source, Config: clusterlink.Config{RestEndpoint: "http://source", ClusterID: in.SourceClusterID, LinkName: in.LinkName}},
-		TargetLink: LinkCopy{Client: w.target, Config: clusterlink.Config{RestEndpoint: "http://target", ClusterID: in.TargetClusterID, LinkName: in.LinkName}},
-		Out:        &w.rendered,
+		SourceLink:   LinkCopy{Client: w.source, Config: clusterlink.Config{RestEndpoint: "http://source", ClusterID: in.SourceClusterID, LinkName: in.LinkName}},
+		TargetLink:   LinkCopy{Client: w.target, Config: clusterlink.Config{RestEndpoint: "http://target", ClusterID: in.TargetClusterID, LinkName: in.LinkName}},
+		Out:          &w.rendered,
+		SourceGroups: w.sourceGroups.groupSide(),
+		TargetGroups: w.targetGroups.groupSide(),
 	}
 }
 
