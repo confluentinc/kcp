@@ -123,6 +123,32 @@ func TestBuildEvent_RejectsTLS(t *testing.T) {
 	require.ErrorContains(t, err, "TLS (client certificate)")
 }
 
+// Only the selected method is sent: an unselected method may still hold a password.
+func TestClusterCredentials_OnlySelectedMethod(t *testing.T) {
+	creds := &types.Credentials{Regions: []types.RegionAuth{{Name: "us-east-1", Clusters: []types.ClusterAuth{{
+		Name: "a", Arn: arnA, AuthMethod: types.AuthMethodConfig{
+			IAM:       &types.IAMConfig{Use: true},
+			SASLScram: &types.SASLScramConfig{Use: false, Username: "old-user", Password: "old-pass"},
+		},
+	}}}}}
+	got, err := ClusterCredentials(creds, arnA)
+	require.NoError(t, err)
+	am := got.Regions[0].Clusters[0].AuthMethod
+	assert.Equal(t, types.AuthMethodConfig{IAM: &types.IAMConfig{Use: true}}, am)
+}
+
+func TestClusterCredentials_RejectsCACert(t *testing.T) {
+	for name, am := range map[string]types.AuthMethodConfig{
+		"scram": {SASLScram: &types.SASLScramConfig{Use: true, Username: "u", Password: "p", CACert: "/ca.pem"}},
+		"plain": {SASLPlain: &types.SASLPlainConfig{Use: true, Username: "u", Password: "p", CACert: "/ca.pem"}},
+		"tls":   {UnauthenticatedTLS: &types.UnauthenticatedTLSConfig{Use: true, CACert: "/ca.pem"}},
+	} {
+		creds := &types.Credentials{Regions: []types.RegionAuth{{Name: "us-east-1", Clusters: []types.ClusterAuth{{Name: "a", Arn: arnA, AuthMethod: am}}}}}
+		_, err := ClusterCredentials(creds, arnA)
+		require.ErrorContains(t, err, "ca_cert is not supported with --via-lambda", name)
+	}
+}
+
 func TestClusterCredentials_Errors(t *testing.T) {
 	_, err := ClusterCredentials(nil, arnA)
 	require.ErrorContains(t, err, "not found")

@@ -51,9 +51,10 @@ func ClusterNetwork(cluster *types.DiscoveredCluster) (subnetIDs, securityGroupI
 	return n.SubnetIds, n.SecurityGroups
 }
 
-// ClusterCredentials returns a credentials file holding only clusterArn, after checking that its
-// selected auth method can run in the Lambda. TLS (client certificate) auth is rejected: the
-// certificate files it references cannot travel in the event.
+// ClusterCredentials returns a credentials file holding only clusterArn and only its selected auth
+// method (unselected methods may still hold secrets), after checking that the method can run in
+// the Lambda. Local certificate files cannot travel in the event, so TLS (client certificate)
+// auth and a ca_cert on any method are rejected.
 func ClusterCredentials(creds *types.Credentials, clusterArn string) (*types.Credentials, error) {
 	region, err := RegionFromArn(clusterArn)
 	if err != nil {
@@ -70,17 +71,44 @@ func ClusterCredentials(creds *types.Credentials, clusterArn string) (*types.Cre
 			if c.Arn != clusterArn {
 				continue
 			}
-			authType, err := c.GetSelectedAuthType()
+			method, err := selectedMethod(c.AuthMethod)
 			if err != nil {
 				return nil, fmt.Errorf("cluster %s: %w", clusterArn, err)
 			}
-			if authType == types.AuthTypeTLS {
-				return nil, fmt.Errorf("cluster %s: TLS (client certificate) authentication is not supported with --via-lambda; the certificate files cannot be sent to the Lambda", clusterArn)
-			}
+			c.AuthMethod = method
 			return &types.Credentials{Regions: []types.RegionAuth{{Name: region, Clusters: []types.ClusterAuth{c}}}}, nil
 		}
 	}
 	return nil, fmt.Errorf("cluster %s not found in the credentials file", clusterArn)
+}
+
+// selectedMethod returns a config holding only amc's selected auth method, or an error if it
+// references a local certificate file.
+func selectedMethod(amc types.AuthMethodConfig) (types.AuthMethodConfig, error) {
+	authType, err := amc.SelectedAuthType(true)
+	if err != nil {
+		return types.AuthMethodConfig{}, err
+	}
+	var out types.AuthMethodConfig
+	var caCert string
+	switch authType {
+	case types.AuthTypeTLS:
+		return types.AuthMethodConfig{}, fmt.Errorf("TLS (client certificate) authentication is not supported with --via-lambda; the certificate files cannot be sent to the Lambda")
+	case types.AuthTypeIAM:
+		out.IAM = amc.IAM
+	case types.AuthTypeSASLSCRAM:
+		out.SASLScram, caCert = amc.SASLScram, amc.SASLScram.CACert
+	case types.AuthTypeSASLPlain:
+		out.SASLPlain, caCert = amc.SASLPlain, amc.SASLPlain.CACert
+	case types.AuthTypeUnauthenticatedTLS:
+		out.UnauthenticatedTLS, caCert = amc.UnauthenticatedTLS, amc.UnauthenticatedTLS.CACert
+	case types.AuthTypeUnauthenticatedPlaintext:
+		out.UnauthenticatedPlaintext = amc.UnauthenticatedPlaintext
+	}
+	if caCert != "" {
+		return types.AuthMethodConfig{}, fmt.Errorf("%s with ca_cert is not supported with --via-lambda; the certificate file cannot be sent to the Lambda", authType)
+	}
+	return out, nil
 }
 
 // TrimState returns a state holding only the region and cluster entry for clusterArn: all the
