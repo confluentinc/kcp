@@ -27,7 +27,7 @@ const (
 
 // DeployOptions configures the role and the function.
 type DeployOptions struct {
-	RoleName               string // default DefaultRoleName
+	RoleName               string // default DefaultRoleName; an existing role gets AWSLambdaENIManagementAccess attached (see EnsureRole)
 	PermissionsBoundaryArn string // set on the role when it is created
 	Tags                   map[string]string
 
