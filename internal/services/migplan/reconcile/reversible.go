@@ -64,10 +64,17 @@ func reconcileReversible(in ReversibleInput, f ReversibleFacts) *Plan {
 	if report.Refused() {
 		return refused()
 	}
+	restore := offsetSyncToRestore(in, f)
+	if !sides.Fenced {
+		report.Warnings = append(report.Warnings, offsetSyncMismatchWarnings(in, f, restore)...)
+	}
 
 	// A fenced route is never done: even with nothing reversed, the switch
 	// still has to lift the fence.
 	if len(report.Unchanged) == len(verdicts) && !sides.Fenced {
+		if len(restore) > 0 {
+			return &Plan{Report: report, Mode: ModeReversibleStatic, Reversal: &Reversal{Sides: sides, RestoreOffsetSync: restore}}
+		}
 		return &Plan{Report: report, Mode: ModeReversibleStatic, NothingToDo: true, Reversal: &Reversal{Sides: sides}}
 	}
 
@@ -114,13 +121,47 @@ func reconcileReversible(in ReversibleInput, f ReversibleFacts) *Plan {
 			AwaitStopped:       awaitStopped,
 		},
 		Reversal: &Reversal{
-			Sides:          sides,
-			ReverseOn:      sides.Writable,
-			Reverse:        reverse,
-			AwaitStopped:   awaitStopped,
-			SwitchOnly:     switchOnly,
-			MirrorSettling: settling,
-			InScopeGroups:  groups.InScope,
+			Sides:             sides,
+			ReverseOn:         sides.Writable,
+			Reverse:           reverse,
+			AwaitStopped:      awaitStopped,
+			SwitchOnly:        switchOnly,
+			MirrorSettling:    settling,
+			InScopeGroups:     groups.InScope,
+			RestoreOffsetSync: restore,
 		},
 	}
+}
+
+// offsetSyncToRestore is every copy whose live consumer.offset.sync.enable
+// differs from its declared baseline, source first; nil when the link copies
+// offsets.
+func offsetSyncToRestore(in ReversibleInput, f ReversibleFacts) []Side {
+	if in.OffsetSync == nil {
+		return nil
+	}
+	var out []Side
+	for _, s := range bothSides {
+		if f.Link(s).OffsetSyncEnabled != in.OffsetSync.Enabled(s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func offsetSyncMismatchWarnings(in ReversibleInput, f ReversibleFacts, sides []Side) []string {
+	var out []string
+	for _, s := range sides {
+		want := manifestBaseline(in.OffsetSync.Enabled(s))
+		out = append(out, fmt.Sprintf("%s has consumer.offset.sync.enable=%t, but spec.reversibleStaticMigration.consumerOffsetSync.baseline.%s is %q; kcp sets it to %q at the end of the run",
+			copyLabel(s), f.Link(s).OffsetSyncEnabled, s, want, want))
+	}
+	return out
+}
+
+func manifestBaseline(enabled bool) string {
+	if enabled {
+		return "enabled"
+	}
+	return "disabled"
 }

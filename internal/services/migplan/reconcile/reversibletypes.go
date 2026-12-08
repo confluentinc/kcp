@@ -65,6 +65,22 @@ type ReversibleInput struct {
 	SourceDomain, TargetDomain       string
 	WritableOn                       string
 	SourceClusterID, TargetClusterID string
+	// OffsetSync, when set, means kcp copies consumer offsets itself and each
+	// copy of the link is restored to its declared consumer.offset.sync.enable
+	// at the end of a run. Nil leaves offsets to the link.
+	OffsetSync *OffsetSyncBaseline
+}
+
+// OffsetSyncBaseline is each link copy's declared consumer.offset.sync.enable
+// before the migration started.
+type OffsetSyncBaseline struct{ Source, Target bool }
+
+// Enabled is side s's declared value.
+func (b OffsetSyncBaseline) Enabled(s Side) bool {
+	if s == SideSource {
+		return b.Source
+	}
+	return b.Target
 }
 
 func (in ReversibleInput) Domain(s Side) string {
@@ -153,6 +169,18 @@ type Reversal struct {
 	SwitchOnly     []string
 	MirrorSettling []string
 	InScopeGroups  []string
+	// RestoreOffsetSync is every copy of the link whose live
+	// consumer.offset.sync.enable differs from its declared baseline, source
+	// first; only kcp-copied offsets set it.
+	RestoreOffsetSync []Side
+}
+
+// RestoreOnly reports whether the run's only work is putting the link copies'
+// consumer offset sync back to its declared baseline: no fence, no reversal,
+// no gateway change.
+func (r Reversal) RestoreOnly() bool {
+	return len(r.RestoreOffsetSync) > 0 && !r.Sides.Moving && len(r.Reverse) == 0 && len(r.AwaitStopped) == 0 &&
+		len(r.SwitchOnly) == 0 && len(r.MirrorSettling) == 0
 }
 
 // SettlingOnly reports whether the run has nothing to change on the gateway or

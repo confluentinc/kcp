@@ -178,20 +178,29 @@ func checkReversibleLink(in ReversibleInput, f ReversibleFacts) []PreconditionRe
 			}
 			return fmt.Sprintf("has cluster.link.prefix=%q; %s doesn't support a prefixed link, because the Gateway routes by topic name", c.Prefix, rsSectionKey)
 		}),
-		perCopy(rsOffsetSyncCheckName, func(c LinkCopy) string {
+	)
+	if in.OffsetSync == nil {
+		res = append(res, perCopy(rsOffsetSyncCheckName, func(c LinkCopy) string {
 			if c.OffsetSyncEnabled {
 				return ""
 			}
 			return "does not have consumer.offset.sync.enable=true, so consumer offsets would not follow a reversal"
-		}),
-	)
+		}))
+	}
 
-	filter := perCopy(rsGroupFilterCheckName, func(c LinkCopy) string {
-		if p := groupFilterProblem(c.GroupFilters); p != "" {
-			return "has a consumer.offset.group.filters that " + p
+	// With kcp copying offsets, a filter matters only on a copy that syncs
+	// between flips, which its declared baseline says, not its live value: kcp
+	// turns sync off mid-cutover.
+	var filterProblems []string
+	for _, s := range bothSides {
+		if in.OffsetSync != nil && !in.OffsetSync.Enabled(s) {
+			continue
 		}
-		return ""
-	})
+		if p := groupFilterProblem(f.Link(s).GroupFilters); p != "" {
+			filterProblems = append(filterProblems, copyLabel(s)+" has a consumer.offset.group.filters that "+p)
+		}
+	}
+	filter := failOrPass(rsGroupFilterCheckName, filterProblems)
 	if !filter.OK {
 		filter.Detail += "; " + rsGroupFilterFix
 	}

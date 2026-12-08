@@ -530,6 +530,19 @@ func TestBuildReversibleInput_FromManifest(t *testing.T) {
 	}, in)
 }
 
+func TestBuildReversibleInput_OffsetSync(t *testing.T) {
+	g := reversibleGM(t)
+	in, err := buildReversibleInput(g)
+	require.NoError(t, err)
+	assert.Nil(t, in.OffsetSync)
+
+	g.Spec.ReversibleStaticMigration.ConsumerOffsetSync = &manifest.ReversibleOffsetSync{
+		Baseline: manifest.ReversibleOffsetSyncBaseline{Source: "enabled", Target: "disabled"}}
+	in, err = buildReversibleInput(g)
+	require.NoError(t, err)
+	assert.Equal(t, &reconcile.OffsetSyncBaseline{Source: true, Target: false}, in.OffsetSync)
+}
+
 func TestBuildReversibleInput_EntryOrderIsIrrelevant(t *testing.T) {
 	g := reversibleGM(t)
 	r := &g.Spec.ReversibleStaticMigration.Route
