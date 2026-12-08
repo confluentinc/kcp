@@ -10,15 +10,18 @@
 package rs
 
 const (
-	StateUninitialized = "uninitialized"
-	StateInitialized   = "initialized"
-	StateLagsOK        = "lags_ok"
-	StateFenced        = "fenced"
-	StateFenceVerified = "fence_verified"
-	StateReversed      = "reversed"
-	StateSettled       = "settled"
-	StateSwitched      = "switched"
-	StateMirrored      = "mirrored"
+	StateUninitialized      = "uninitialized"
+	StateInitialized        = "initialized"
+	StateLagsOK             = "lags_ok"
+	StateFenced             = "fenced"
+	StateOffsetSyncPaused   = "offset_sync_paused"
+	StateFenceVerified      = "fence_verified"
+	StateOffsetsCopied      = "offsets_copied"
+	StateReversed           = "reversed"
+	StateSettled            = "settled"
+	StateSwitched           = "switched"
+	StateOffsetSyncRestored = "offset_sync_restored"
+	StateMirrored           = "mirrored"
 )
 
 const (
@@ -29,11 +32,17 @@ const (
 	EventReverse      = "reverse"
 	EventAwaitSettled = "await_settled"
 	EventSwitch       = "switch"
+	// EventPauseOffsetSync, EventCopyOffsets and EventRestoreOffsetSync pass through unless kcp copies consumer
+	// offsets itself (spec.reversibleStaticMigration.consumerOffsetSync). EventRestoreOffsetSync runs unfenced,
+	// after the switch or straight after initialize on a rerun with only the restore or the mirrors back left.
+	EventPauseOffsetSync   = "pause_offset_sync"
+	EventCopyOffsets       = "copy_offsets"
+	EventRestoreOffsetSync = "restore_offset_sync"
 	// EventAwaitMirrors runs unfenced, after the switch or, when the route is already switched, straight after
 	// initialize: it waits, bounded, for the mirrors back to become ACTIVE. Clients are not affected by it.
 	EventAwaitMirrors = "await_mirrors"
 
-	// EventAbortFence rolls back to initialized from fenced or fence_verified, and only while no
+	// EventAbortFence rolls back to initialized from any fenced state before reverse, and only while no
 	// reverse-and-start has been submitted: once one has, unfencing onto the bound side could send clients
 	// to topics that are no longer writable there.
 	EventAbortFence = "abort_fence"

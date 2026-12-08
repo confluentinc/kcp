@@ -30,18 +30,29 @@ var canonicalWorkflow = []WorkflowStep{
 	{EventInitialize, "initializing reversible static migration", StateUninitialized, StateInitialized},
 	{EventWaitForLags, "waiting for mirror lag", StateInitialized, StateLagsOK},
 	{EventFence, "fencing route", StateLagsOK, StateFenced},
-	{EventVerifyFence, "verifying fence", StateFenced, StateFenceVerified},
-	{EventReverse, "reversing mirror topics", StateFenceVerified, StateReversed},
+	{EventPauseOffsetSync, "pausing consumer offset sync", StateFenced, StateOffsetSyncPaused},
+	{EventVerifyFence, "verifying fence", StateOffsetSyncPaused, StateFenceVerified},
+	{EventCopyOffsets, "copying consumer offsets", StateFenceVerified, StateOffsetsCopied},
+	{EventReverse, "reversing mirror topics", StateOffsetsCopied, StateReversed},
 	{EventAwaitSettled, "waiting for the reversal to settle", StateReversed, StateSettled},
 	{EventSwitch, "switching route", StateSettled, StateSwitched},
-	{EventAwaitMirrors, mirrorsStepDescription, StateSwitched, StateMirrored},
+	{EventRestoreOffsetSync, restoreStepDescription, StateSwitched, StateOffsetSyncRestored},
+	{EventAwaitMirrors, mirrorsStepDescription, StateOffsetSyncRestored, StateMirrored},
 }
 
-const mirrorsStepDescription = "confirming the mirrors back (post-migration; clients are not affected)"
+const (
+	mirrorsStepDescription = "confirming the mirrors back (post-migration; clients are not affected)"
+	restoreStepDescription = "restoring consumer offset sync"
+)
 
-// settlingOnlyStep is the one step after initialize for a plan whose route is already switched and whose only
-// work is the mirrors back (reconcile.Reversal.SettlingOnly): no fence, no reversal, no gateway change.
-var settlingOnlyStep = WorkflowStep{EventAwaitMirrors, mirrorsStepDescription, StateInitialized, StateMirrored}
+// restoreOnlyStep is the one step after initialize for a plan whose only work is putting the link copies' consumer
+// offset sync back to its declared baseline (reconcile.Reversal.RestoreOnly); settlingOnlySteps are the steps
+// after initialize for a plan whose route is already switched and whose only work is the mirrors back
+// (reconcile.Reversal.SettlingOnly). Neither fences, reverses or changes the gateway.
+var (
+	restoreOnlyStep   = WorkflowStep{EventRestoreOffsetSync, restoreStepDescription, StateInitialized, StateOffsetSyncRestored}
+	settlingOnlySteps = []WorkflowStep{restoreOnlyStep, {EventAwaitMirrors, mirrorsStepDescription, StateOffsetSyncRestored, StateMirrored}}
+)
 
 // executionParams is passed to fsm.Event and read back by the callbacks.
 type executionParams struct {
@@ -74,28 +85,31 @@ func NewRSOrchestrator(config *migrun.MigrationConfig, actions *RSActions) *RSOr
 	events := make(fsm.Events, 0, len(canonicalWorkflow)+1)
 	for _, step := range canonicalWorkflow {
 		src := []string{step.FromState}
-		if step.Event == settlingOnlyStep.Event {
-			src = append(src, settlingOnlyStep.FromState)
+		if step.Event == restoreOnlyStep.Event {
+			src = append(src, restoreOnlyStep.FromState)
 		}
 		events = append(events, fsm.EventDesc{Name: step.Event, Src: src, Dst: step.ToState})
 	}
 	events = append(events, fsm.EventDesc{
 		Name: EventAbortFence,
-		Src:  []string{StateFenced, StateFenceVerified},
+		Src:  []string{StateFenced, StateOffsetSyncPaused, StateFenceVerified, StateOffsetsCopied},
 		Dst:  StateInitialized,
 	})
 
 	o.fsm = fsm.NewFSM(StateUninitialized, events, fsm.Callbacks{
-		"after_event":                 o.afterEventCallback,
-		"before_" + EventInitialize:   o.onInitialize,
-		"before_" + EventWaitForLags:  o.onWaitForLags,
-		"before_" + EventFence:        o.onFence,
-		"before_" + EventVerifyFence:  o.onVerifyFence,
-		"before_" + EventReverse:      o.onReverse,
-		"before_" + EventAwaitSettled: o.onAwaitSettled,
-		"before_" + EventSwitch:       o.onSwitch,
-		"before_" + EventAwaitMirrors: o.onAwaitMirrors,
-		"before_" + EventAbortFence:   o.onAbortFence,
+		"after_event":                      o.afterEventCallback,
+		"before_" + EventInitialize:        o.onInitialize,
+		"before_" + EventWaitForLags:       o.onWaitForLags,
+		"before_" + EventFence:             o.onFence,
+		"before_" + EventVerifyFence:       o.onVerifyFence,
+		"before_" + EventPauseOffsetSync:   o.onPauseOffsetSync,
+		"before_" + EventCopyOffsets:       o.onCopyOffsets,
+		"before_" + EventRestoreOffsetSync: o.onRestoreOffsetSync,
+		"before_" + EventReverse:           o.onReverse,
+		"before_" + EventAwaitSettled:      o.onAwaitSettled,
+		"before_" + EventSwitch:            o.onSwitch,
+		"before_" + EventAwaitMirrors:      o.onAwaitMirrors,
+		"before_" + EventAbortFence:        o.onAbortFence,
 	})
 	return o
 }
@@ -144,9 +158,12 @@ func (o *RSOrchestrator) Execute(ctx context.Context, res *migplan.Result, p Pol
 		}
 		if step.Event == EventInitialize {
 			runSpan.SetAttributes(migrun.RunAttributes(o.config)...)
-			if o.actions.reversal.SettlingOnly() {
-				// The capacity limit makes append copy rather than write into canonicalWorkflow.
-				steps = append(steps[:i+1:i+1], settlingOnlyStep)
+			// The capacity limit makes append copy rather than write into canonicalWorkflow.
+			switch {
+			case o.actions.reversal.RestoreOnly():
+				steps = append(steps[:i+1:i+1], restoreOnlyStep)
+			case o.actions.reversal.SettlingOnly():
+				steps = append(steps[:i+1:i+1], settlingOnlySteps...)
 			}
 		}
 		o.reporter.stepDone()
@@ -183,7 +200,11 @@ func (o *RSOrchestrator) Execute(ctx context.Context, res *migplan.Result, p Pol
 func (o *RSOrchestrator) handleStepFailure(ctx context.Context, step WorkflowStep, stepErr error) error {
 	stepFailure := fmt.Errorf("failed during %s: %w", step.Description, stepErr)
 
-	// The route is already unfenced on the writable side, so there is no fence to keep or remove.
+	// The route is already unfenced on the writable side, or was never fenced, so there is no fence to keep or remove.
+	if step.Event == EventRestoreOffsetSync {
+		o.reporter.warn("%s", OffsetSyncRestoreWarning(o.actions.reversal.Sides.WritableDomain))
+		return fmt.Errorf("failed during %s: %w", step.Description, fsmCause(stepErr))
+	}
 	if step.Event == EventAwaitMirrors {
 		o.reporter.warn("%s", MirrorsUnconfirmedWarning(o.actions.reversal.Sides.WritableDomain))
 		return fmt.Errorf("failed during %s: %w", step.Description, fsmCause(stepErr))
@@ -263,7 +284,16 @@ func (o *RSOrchestrator) handleStepFailure(ctx context.Context, step WorkflowSte
 		return fmt.Errorf("%w; additionally, removing the fence failed: %w; the route may still block every topic, so inspect the gateway before re-running", stepFailure, fsmCause(rollbackErr))
 	}
 	o.reporter.warn("%s — the fence was removed", reason)
+	if err := o.actions.restoreOffsetSyncAfterRollback(ctx); err != nil {
+		slog.Debug("failed to restore consumer offset sync after the rollback", "error", err)
+	}
 	return stepFailure
+}
+
+// OffsetSyncRestoreWarning is what a run whose consumer offset sync restore failed says: clients are fine, only
+// the link copies' sync setting is left to put right.
+func OffsetSyncRestoreWarning(writableDomain string) string {
+	return fmt.Sprintf("Clients are not affected: the route is switched to %s and unfenced. consumer.offset.sync.enable is not back to its declared value on every copy of the link; re-run the same command, or set it by hand", writableDomain)
 }
 
 // pastTheLine reports whether the run may no longer unfence onto the bound side: it submitted a reverse-and-start,
@@ -348,9 +378,9 @@ func stoppedAt(state string, fencedAtStart, reverseSubmitted bool) string {
 			return "an earlier run's fence applied"
 		}
 		return "no fence applied"
-	case StateFenced:
+	case StateFenced, StateOffsetSyncPaused:
 		return "fence applied, not verified"
-	case StateFenceVerified:
+	case StateFenceVerified, StateOffsetsCopied:
 		if reverseSubmitted {
 			return "fence applied, reversal submitted, not finished"
 		}
@@ -359,7 +389,7 @@ func stoppedAt(state string, fencedAtStart, reverseSubmitted bool) string {
 		return "fence applied, reversal accepted, not settled"
 	case StateSettled:
 		return "fence applied, topics reversed, route not switched"
-	case StateSwitched:
+	case StateSwitched, StateOffsetSyncRestored:
 		return "route switched, mirrors back not confirmed"
 	case StateMirrored:
 		return "route switched, mirrors back confirmed"
@@ -426,6 +456,24 @@ func (o *RSOrchestrator) onFence(ctx context.Context, e *fsm.Event) {
 
 func (o *RSOrchestrator) onVerifyFence(ctx context.Context, e *fsm.Event) {
 	if err := o.actions.VerifyFence(ctx, o.config); err != nil {
+		e.Cancel(err)
+	}
+}
+
+func (o *RSOrchestrator) onPauseOffsetSync(ctx context.Context, e *fsm.Event) {
+	if err := o.actions.PauseOffsetSync(ctx, execParamsFromEvent(e).policy); err != nil {
+		e.Cancel(err)
+	}
+}
+
+func (o *RSOrchestrator) onCopyOffsets(ctx context.Context, e *fsm.Event) {
+	if err := o.actions.CopyOffsets(ctx, o.config, execParamsFromEvent(e).policy); err != nil {
+		e.Cancel(err)
+	}
+}
+
+func (o *RSOrchestrator) onRestoreOffsetSync(ctx context.Context, e *fsm.Event) {
+	if err := o.actions.RestoreOffsetSync(ctx); err != nil {
 		e.Cancel(err)
 	}
 }

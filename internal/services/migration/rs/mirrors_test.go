@@ -103,7 +103,7 @@ func TestAwaitMirrors_Failures(t *testing.T) {
 			for _, want := range tt.wantErr {
 				assert.Contains(t, err.Error(), want)
 			}
-			assert.Equal(t, StateSwitched, run.state())
+			assert.Equal(t, StateOffsetSyncRestored, run.state())
 			assert.Equal(t, []string{"patch:fence", "patch:route"}, w.log.Filter("patch:"), "no gateway write after the switch")
 			out := run.out.String()
 			assert.Contains(t, out, "[WARN] "+MirrorsUnconfirmedWarning("cc"))
@@ -142,7 +142,7 @@ func TestAwaitMirrors_CancelledSaysClientsAreFine(t *testing.T) {
 	err := run.execute(ctx, planFixture())
 
 	require.ErrorIs(t, err, context.Canceled)
-	assert.Equal(t, StateSwitched, run.state())
+	assert.Equal(t, StateOffsetSyncRestored, run.state())
 	assert.Contains(t, run.out.String(), "[WARN] "+MirrorsUnconfirmedWarning("cc"))
 	assert.NotContains(t, run.out.String(), "keeping the fence")
 }

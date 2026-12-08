@@ -375,11 +375,11 @@ func TestHandleStepFailure_UnfenceRefusedKeepsFence(t *testing.T) {
 	}{
 		{
 			name: "abort_fence: the check refuses", failAt: EventVerifyFence, unfence: refuseA,
-			wantLog: []string{"list:target", "patch:fence", "unfence:source:a,b"}, wantState: StateFenced, want: refusal,
+			wantLog: []string{"list:target", "patch:fence", "unfence:source:a,b"}, wantState: StateOffsetSyncPaused, want: refusal,
 		},
 		{
 			name: "abort_fence: the check fails to read", failAt: EventVerifyFence, unfence: readError,
-			wantLog: []string{"list:target", "patch:fence", "unfence:source:a,b"}, wantState: StateFenced, want: readFailure,
+			wantLog: []string{"list:target", "patch:fence", "unfence:source:a,b"}, wantState: StateOffsetSyncPaused, want: readFailure,
 		},
 		{
 			name: "an earlier run's fence", failAt: EventFence, res: fencedAtStart, unfence: refuseA,
@@ -432,7 +432,7 @@ func TestHandleStepFailure_PastTheLineKeepsFence(t *testing.T) {
 			edit: func(w *world, _ context.CancelFunc) {
 				w.target.Reverse = refusing("b", "mirror topic is not in a reversible state", -1)
 			},
-			wantSubmitted: true, wantState: StateFenceVerified,
+			wantSubmitted: true, wantState: StateOffsetsCopied,
 		},
 		{
 			name: "submitted: the answer to reverse-and-start is lost",
@@ -444,12 +444,12 @@ func TestHandleStepFailure_PastTheLineKeepsFence(t *testing.T) {
 					return nil, errors.New("connection reset by peer")
 				}
 			},
-			wantSubmitted: true, wantState: StateFenceVerified,
+			wantSubmitted: true, wantState: StateOffsetsCopied,
 		},
 		{
 			name:          "submitted: the reverse_accepted kill point",
 			env:           killpoint.AfterReverseAccepted,
-			wantSubmitted: true, wantState: StateFenceVerified,
+			wantSubmitted: true, wantState: StateOffsetsCopied,
 		},
 		{
 			name: "submitted: a settle read error",
@@ -550,7 +550,7 @@ func TestHandleStepFailure_CancelledBeforeTheLineKeepsFence(t *testing.T) {
 			},
 			wantErr:   context.Canceled,
 			wantLog:   []string{"list:target", "patch:fence", "gather", "validate:target:a,b"},
-			wantState: StateFenced,
+			wantState: StateOffsetSyncPaused,
 			wantWarn:  "[WARN] " + cancelledKeepsFence + "\n",
 		},
 		{
@@ -668,7 +668,7 @@ func TestHandleStepFailure_SwitchFailedKeepsFence(t *testing.T) {
 }
 
 func TestExecute_CancelAfterEachState(t *testing.T) {
-	for _, state := range []string{StateInitialized, StateLagsOK, StateFenced, StateFenceVerified, StateReversed, StateSettled, StateSwitched} {
+	for _, state := range []string{StateInitialized, StateLagsOK, StateFenced, StateOffsetSyncPaused, StateFenceVerified, StateOffsetsCopied, StateReversed, StateSettled, StateSwitched, StateOffsetSyncRestored} {
 		t.Run(state, func(t *testing.T) {
 			t.Setenv(killpoint.EnvVar, state)
 			w := newWorld()
@@ -728,11 +728,15 @@ func TestStoppedAt(t *testing.T) {
 		{StateLagsOK, false, false, "no fence applied"},
 		{StateLagsOK, true, false, "an earlier run's fence applied"},
 		{StateFenced, false, false, "fence applied, not verified"},
+		{StateOffsetSyncPaused, false, false, "fence applied, not verified"},
 		{StateFenceVerified, false, false, "fence applied, nothing reversed"},
 		{StateFenceVerified, false, true, "fence applied, reversal submitted, not finished"},
+		{StateOffsetsCopied, false, false, "fence applied, nothing reversed"},
+		{StateOffsetsCopied, false, true, "fence applied, reversal submitted, not finished"},
 		{StateReversed, false, true, "fence applied, reversal accepted, not settled"},
 		{StateSettled, false, true, "fence applied, topics reversed, route not switched"},
 		{StateSwitched, false, true, "route switched, mirrors back not confirmed"},
+		{StateOffsetSyncRestored, false, true, "route switched, mirrors back not confirmed"},
 		{StateMirrored, false, true, "route switched, mirrors back confirmed"},
 		{"some_future_state", false, false, "run stopped at state some_future_state"},
 	} {

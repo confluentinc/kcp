@@ -229,6 +229,11 @@ func (a *RSActions) Initialize(_ context.Context, config *migrun.MigrationConfig
 	if res.Reversal == nil {
 		return errors.New("reconcile planned a reversible static migration without its reversal")
 	}
+	if res.Reversal.RestoreOnly() {
+		a.reversal = *res.Reversal
+		a.reporter.Success("Reversible static migration initialized: only consumer offset sync is left to restore")
+		return nil
+	}
 	var missing []string
 	for name, v := range map[string]string{
 		"route name": res.Route,

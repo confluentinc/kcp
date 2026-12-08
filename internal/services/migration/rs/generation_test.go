@@ -34,14 +34,14 @@ func TestGeneration_ChangedStopsWithNoWrite(t *testing.T) {
 			edit:        func(w *world, _ *gatewaytest.Fake) { w.plan.GatewayGeneration = 9 },
 			stopped:     "fence applied, not verified",
 			wantPatches: []string{"patch:fence"},
-			wantState:   StateFenced,
+			wantState:   StateOffsetSyncPaused,
 		},
 		{
 			name:        "before the first reverse-and-start",
 			edit:        func(w *world, gw *gatewaytest.Fake) { generationReads(w, gw, 9) },
 			stopped:     "fence applied, nothing reversed",
 			wantPatches: []string{"patch:fence"},
-			wantState:   StateFenceVerified,
+			wantState:   StateOffsetsCopied,
 		},
 		{
 			name:          "between batches",
@@ -51,7 +51,7 @@ func TestGeneration_ChangedStopsWithNoWrite(t *testing.T) {
 			wantPatches:   []string{"patch:fence"},
 			wantReversed:  [][]string{{"a"}},
 			wantSubmitted: true, pastLine: true,
-			wantState: StateFenceVerified,
+			wantState: StateOffsetsCopied,
 		},
 		{
 			name: "before a reverse-and-start is sent again after a lost answer",
@@ -68,7 +68,7 @@ func TestGeneration_ChangedStopsWithNoWrite(t *testing.T) {
 			wantPatches:   []string{"patch:fence"},
 			wantReversed:  [][]string{{"a", "b"}},
 			wantSubmitted: true, pastLine: true,
-			wantState: StateFenceVerified,
+			wantState: StateOffsetsCopied,
 		},
 		{
 			name:          "before the switch",
