@@ -1110,3 +1110,31 @@ func TestGateway_DestinationKafkaCredentialsDefaultTLS(t *testing.T) {
 		})
 	}
 }
+
+const reversibleOffsetSyncBlock = "    writableOn: cc\n    consumerOffsetSync:\n      baseline:\n        source: enabled\n        target: disabled\n"
+
+func TestReversibleStatic_OffsetSyncBaselineValidates(t *testing.T) {
+	g := reversibleWith(t, "    writableOn: cc\n", reversibleOffsetSyncBlock)
+	require.Empty(t, g.Validate())
+	require.NotNil(t, g.Spec.ReversibleStaticMigration.ConsumerOffsetSync)
+	assert.Equal(t, "enabled", g.Spec.ReversibleStaticMigration.ConsumerOffsetSync.Baseline.Source)
+	assert.Equal(t, "disabled", g.Spec.ReversibleStaticMigration.ConsumerOffsetSync.Baseline.Target)
+}
+
+func TestReversibleStatic_OffsetSyncBaselineRequiresBothSides(t *testing.T) {
+	for _, tc := range []struct{ old, new, want string }{
+		{"        target: disabled\n", "", `spec.reversibleStaticMigration.consumerOffsetSync.baseline.target: required; must be "enabled" or "disabled"`},
+		{"        source: enabled\n", "        source: on\n", `spec.reversibleStaticMigration.consumerOffsetSync.baseline.source: must be "enabled" or "disabled" (got "on")`},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			doc := strings.Replace(validReversibleDoc, "    writableOn: cc\n", reversibleOffsetSyncBlock, 1)
+			require.Contains(t, doc, tc.old)
+			requireErrContains(t, parseGateway(t, strings.Replace(doc, tc.old, tc.new, 1)).Validate(), tc.want)
+		})
+	}
+}
+
+func TestReversibleStatic_NoOffsetSyncBlockIsNil(t *testing.T) {
+	g := parseGateway(t, validReversibleDoc)
+	assert.Nil(t, g.Spec.ReversibleStaticMigration.ConsumerOffsetSync)
+}

@@ -533,6 +533,46 @@
               "type": "string",
               "description": "The name of the route.streamingDomains entry whose cluster the selected topics must be writable on, and the route bound to, when the run ends. Set it to the other entry's name to flip back; nothing else changes."
             },
+            "consumerOffsetSync": {
+              "type": [
+                "null",
+                "object"
+              ],
+              "properties": {
+                "baseline": {
+                  "type": "object",
+                  "properties": {
+                    "source": {
+                      "type": "string",
+                      "description": "spec.source's copy of the link: \"enabled\" or \"disabled\".",
+                      "enum": [
+                        "enabled",
+                        "disabled"
+                      ]
+                    },
+                    "target": {
+                      "type": "string",
+                      "description": "spec.target's copy of the link: \"enabled\" or \"disabled\".",
+                      "enum": [
+                        "enabled",
+                        "disabled"
+                      ]
+                    }
+                  },
+                  "description": "Each copy's consumer.offset.sync.enable BEFORE this migration started. kcp restores each copy to it at the end of a run, a rollback included.",
+                  "required": [
+                    "source",
+                    "target"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "description": "Makes kcp copy consumer offsets across the flip itself instead of the link: kcp turns consumer.offset.sync.enable off on both copies of the link right after the fence, copies the in-scope groups' committed offsets to the cluster being entered before reversing, and restores each copy to its declared baseline after the switch. Without it, the link copies offsets and both copies must have consumer offset sync on.",
+              "required": [
+                "baseline"
+              ],
+              "additionalProperties": false
+            },
             "topicGroup": {
               "type": [
                 "null",
@@ -608,7 +648,7 @@
               "additionalProperties": false
             }
           },
-          "description": "Declares a reversible static migration: topics and their clients move across a static route by reversing each mirror on a bidirectional cluster link instead of promoting it, so every topic stays mirrored back and the move can be undone. The live route must be static, and the cluster link must be bidirectional with consumer offset sync on and the single * LOCAL_MIRROR group filter on both copies. A run waits for mirror lag, fences the route, reverses the selected mirror topics so they become writable on the writableOn cluster, then switches the route to that cluster and lifts the fence. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion or reversibleStaticMigration is required.",
+          "description": "Declares a reversible static migration: topics and their clients move across a static route by reversing each mirror on a bidirectional cluster link instead of promoting it, so every topic stays mirrored back and the move can be undone. The live route must be static, and the cluster link must be bidirectional, with consumer offset sync on and the single * LOCAL_MIRROR group filter on both copies unless consumerOffsetSync is set. A run waits for mirror lag, fences the route, reverses the selected mirror topics so they become writable on the writableOn cluster, then switches the route to that cluster and lifts the fence. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion or reversibleStaticMigration is required.",
           "required": [
             "route",
             "writableOn",

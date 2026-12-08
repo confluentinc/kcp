@@ -184,7 +184,14 @@ func TestGenerateGateway_SectionsAreObjectsWithTheirOwnFields(t *testing.T) {
 	for _, f := range []string{"name", "clusterId"} {
 		require.NotEmpty(t, props(t, entry)[f].(map[string]any)["description"], "streamingDomains[].%s must carry a description", f)
 	}
-	require.NotContains(t, props(t, rev), "consumerOffsetSync")
+	revCos := props(t, rev)["consumerOffsetSync"].(map[string]any)
+	require.ElementsMatch(t, []any{"baseline"}, requiredOf(revCos))
+	revBaseline := props(t, revCos)["baseline"].(map[string]any)
+	require.ElementsMatch(t, []any{"source", "target"}, requiredOf(revBaseline))
+	for _, side := range []string{"source", "target"} {
+		require.ElementsMatch(t, []any{"enabled", "disabled"}, props(t, revBaseline)[side].(map[string]any)["enum"], "consumerOffsetSync.baseline.%s", side)
+	}
+	require.NotContains(t, props(t, revCos), "pause", "the reversible block is not static's pause/baseline pair")
 
 	// At least one of topics/topicPatterns (not expressible on the struct).
 	for _, sec := range []map[string]any{static, dynamic, rev} {
