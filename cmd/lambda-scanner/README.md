@@ -243,4 +243,4 @@ after the function is deleted.
 
 The handler exec's the bundled kcp CLI (proven path). A future version may call the kcp packages
 directly. The zip is published with each release by confluentinc/kcp-release as `kcp-lambda-scanner.zip` and listed in
-`kcp_checksums.txt`. It is available from the first release after that pipeline change lands.
+`kcp_checksums.txt`.
