@@ -567,7 +567,7 @@
                   "additionalProperties": false
                 }
               },
-              "description": "Makes kcp copy consumer offsets across the flip itself instead of the link: kcp turns consumer.offset.sync.enable off on both copies of the link right after the fence, copies the in-scope groups' committed offsets to the cluster being entered before reversing, and restores each copy to its declared baseline after the switch. Without it, the link copies offsets and both copies must have consumer offset sync on.",
+              "description": "Makes kcp copy consumer offsets across the flip itself instead of the link: kcp turns consumer.offset.sync.enable off on both copies of the link right after the fence, copies the in-scope groups' committed offsets to the cluster being entered before reversing, and restores each copy to its declared baseline after the switch. Without it, the link copies offsets and both copies must have consumer offset sync on. Don't add or remove consumerOffsetSync while the route is fenced or topics are partly reversed: kcp keeps no record of which mode an earlier run used, and removing it after kcp paused sync leaves the run refused, with the route fenced, until sync is turned back on by hand.",
               "required": [
                 "baseline"
               ],

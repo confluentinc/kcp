@@ -85,6 +85,9 @@ func TestReconcileReversible_KcpManaged_RestoreOnlyPlan(t *testing.T) {
 	if !reflect.DeepEqual(p.Reversal.RestoreOffsetSync, []Side{SideTarget}) || !p.Reversal.RestoreOnly() {
 		t.Errorf("reversal = %+v, RestoreOnly = %v", p.Reversal, p.Reversal.RestoreOnly())
 	}
+	if !p.Report.RestoreOffsetSync {
+		t.Error("the report must carry the owed restore, so --dry-run does not say nothing to do")
+	}
 
 	f.TargetLink.OffsetSyncEnabled = true
 	if p := ReconcileReversibleStatic(in, f); !p.NothingToDo {

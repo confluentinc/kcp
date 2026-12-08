@@ -427,3 +427,9 @@ func TestGenerate_MigrationTargetKafkaOmitsGatewayOnlyCredentials(t *testing.T) 
 	require.NotContains(t, kafka, "credentials")
 	require.NotContains(t, kafka, "restCredentials")
 }
+
+func TestGenerateGateway_ReversibleOffsetSyncSaysModeIsFixedForACutover(t *testing.T) {
+	want, err := os.ReadFile("../gatewaymigration.schema.json")
+	require.NoError(t, err)
+	require.Contains(t, string(want), "Don't add or remove consumerOffsetSync while the route is fenced or topics are partly reversed")
+}

@@ -65,6 +65,7 @@ func reconcileReversible(in ReversibleInput, f ReversibleFacts) *Plan {
 		return refused()
 	}
 	restore := offsetSyncToRestore(in, f)
+	report.RestoreOffsetSync = len(restore) > 0
 	if !sides.Fenced {
 		report.Warnings = append(report.Warnings, offsetSyncMismatchWarnings(in, f, restore)...)
 	}

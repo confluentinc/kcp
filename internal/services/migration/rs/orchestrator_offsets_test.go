@@ -194,3 +194,18 @@ func (f *failSecondAlter) AlterConfigs(ctx context.Context, cfg clusterlink.Conf
 	}
 	return f.Link.AlterConfigs(ctx, cfg, alterations)
 }
+
+func TestHandleStepFailure_UnconfirmedFenceRemovalRestoresSync(t *testing.T) {
+	w := kcpCopying()
+	w.source.Configs, w.target.Configs = syncConfigs(false), syncConfigs(false)
+	gw := w.gateway()
+	failingAccept(gw, 1)
+	run := newRun(t, w, gw)
+
+	require.Error(t, run.execute(context.Background(), planFixture()))
+
+	log := w.log.Entries()
+	unfence := indexOf(t, log, "patch:route")
+	assert.Less(t, unfence, indexOf(t, log, "alter:source:"+syncKey+"=true"))
+	assert.Less(t, unfence, indexOf(t, log, "alter:target:"+syncKey+"=true"))
+}

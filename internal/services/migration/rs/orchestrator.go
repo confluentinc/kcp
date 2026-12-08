@@ -362,6 +362,9 @@ func (o *RSOrchestrator) removeUnconfirmedFence(ctx context.Context, stepFailure
 		return gateway.UnconfirmedFenceNotRestored(stepFailure, err, "removing the fence", "the fenced route")
 	}
 	o.reporter.Success("Fence removed — traffic restored to pre-fence state")
+	if err := o.actions.restoreOffsetSyncAfterRollback(ctx); err != nil {
+		slog.Debug("failed to restore consumer offset sync after removing the fence", "error", err)
+	}
 	return stepFailure
 }
 
