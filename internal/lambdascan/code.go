@@ -64,7 +64,7 @@ func (c *Client) FetchCode(ctx context.Context, opts CodeOptions) ([]byte, error
 	}
 	want, err := checksumFor(sums, ReleaseAssetName)
 	if err != nil {
-		return nil, fmt.Errorf("release %s: %w", tag, err)
+		return nil, fmt.Errorf("release %s: %w; pass --lambda-zip with a zip built by `make build-lambda-scanner`", tag, err)
 	}
 	zip, err := c.download(ctx, tag, ReleaseAssetName)
 	if err != nil {

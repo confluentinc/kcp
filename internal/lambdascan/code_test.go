@@ -57,6 +57,7 @@ func TestFetchCode_AssetNotInChecksums(t *testing.T) {
 	c, _ := releaseClient([]byte("zip"), sha([]byte("x"))+"  something-else.zip\n")
 	_, err := c.FetchCode(context.Background(), CodeOptions{Version: "1.2.3"})
 	require.ErrorContains(t, err, "not listed")
+	require.ErrorContains(t, err, "--lambda-zip")
 }
 
 func TestFetchCode_MissingRelease(t *testing.T) {
