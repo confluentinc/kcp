@@ -26,7 +26,7 @@ kcp scan clusters --source-type msk \
 
 For each cluster, kcp:
 
-1. Downloads the Lambda code (once per run) and checks its checksum.
+1. Downloads the Lambda code (once per run) and checks its checksum. With `--lambda-zip`, kcp reads that local file instead and does no download or checksum check.
 2. Creates the `kcp-lambda-scanner` IAM execution role if it does not exist, and attaches the `AWSLambdaENIManagementAccess` policy to it. The role is kept after the scan.
 3. Creates a function named `kcp-scan-<random>` in the cluster's subnets and security groups, and waits for it to become active (usually 1 to 3 minutes while Lambda sets up its network interfaces).
 4. Invokes the function. It runs the scan and returns the result.
@@ -39,7 +39,7 @@ Clusters are scanned one after the other, with one function each.
 kcp sends the function only:
 
 - Temporary AWS credentials. If yours are already temporary (SSO, an assumed role), kcp sends them with your permissions, refreshed first when your credential provider supports it. Long-lived access keys are exchanged for temporary ones with `sts:GetSessionToken`. When your credentials report an expiry time, kcp refuses them if they expire within 5 minutes and warns if they expire before the function's 15-minute timeout.
-- The state and credentials entries of the cluster being scanned. Other clusters' entries are not sent.
+- The state and credentials entries of the cluster being scanned. For a SASL/SCRAM cluster, this includes the username and password from `msk-credentials.yaml`. Other clusters' entries are not sent.
 
 The function code is the `kcp-lambda-scanner.zip` asset of the kcp release that matches your kcp version. kcp checks it against `kcp_checksums.txt` from the same release before use. Development builds have no matching release, so pass `--lambda-zip` (see [Overrides](#overrides)). If your kcp release has no `kcp-lambda-scanner.zip` asset, build the zip and pass `--lambda-zip`.
 
@@ -122,7 +122,7 @@ The same list is in the `kcp scan clusters --help` output and the [command refer
 
 ## State file
 
-Only the scanned cluster is updated in `kcp-state.json`. Other clusters are left untouched. If a scan fails, the state file is not changed and kcp exits with a non-zero code.
+Only the scanned clusters are updated in `kcp-state.json`. Other clusters are left untouched. If the scan of any cluster fails, the state file is not changed and kcp exits with a non-zero code.
 
 ## Logs
 
@@ -159,7 +159,7 @@ kcp keeps the `kcp-lambda-scanner` role on purpose. Lambda releases a function's
 
 The role has only the `AWSLambdaENIManagementAccess` managed policy. It has no data access, and no CloudWatch log group is created.
 
-To remove it once you have finished scanning, wait at least 20 minutes after the last scan, then run:
+To remove it after you have finished scanning, wait at least 20 minutes after the last scan, then run:
 
 ```shell
 aws iam detach-role-policy --role-name kcp-lambda-scanner \
