@@ -94,6 +94,9 @@ func TrimState(state *types.State, clusterArn string) (*types.State, error) {
 	if err != nil {
 		return nil, err
 	}
+	// FindCluster validated the ARN. The entry is named from it, not from cluster.Region: the
+	// handler looks the cluster up under the ARN's region.
+	region, _ := RegionFromArn(clusterArn)
 	return &types.State{
 		SchemaVersion: migrate.CurrentSchemaVersion,
 		KcpBuildInfo:  state.KcpBuildInfo,
@@ -102,7 +105,7 @@ func TrimState(state *types.State, clusterArn string) (*types.State, error) {
 			// Only what scan clusters reads (brokers, cluster config, networking). The previous
 			// scan's topics/ACLs/groups, metrics and clients stay local: the CLI merges the
 			// result into its own state, and the request and response share 6 MB limits.
-			Regions: []types.DiscoveredRegion{{Name: cluster.Region, Clusters: []types.DiscoveredCluster{{
+			Regions: []types.DiscoveredRegion{{Name: region, Clusters: []types.DiscoveredCluster{{
 				Name:                 cluster.Name,
 				Arn:                  cluster.Arn,
 				Region:               cluster.Region,
@@ -128,9 +131,6 @@ func BuildEvent(state *types.State, creds *types.Credentials, clusterArn string,
 	if err != nil {
 		return Event{}, err
 	}
-	// The entry's region must match the ARN for the handler to find it.
-	trimmed.MSKSources.Regions[0].Name = region
-
 	clusterCreds, err := ClusterCredentials(creds, clusterArn)
 	if err != nil {
 		return Event{}, err

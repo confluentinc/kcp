@@ -104,6 +104,15 @@ func TestBuildEvent(t *testing.T) {
 	assert.Empty(t, sent.DiscoveredClients)
 }
 
+// The region entry is named from the ARN, not from the cluster's own (possibly empty) Region.
+func TestTrimState_RegionFromArn(t *testing.T) {
+	st := testState()
+	st.MSKSources.Regions[0].Clusters[0].Region = ""
+	trimmed, err := TrimState(st, arnA)
+	require.NoError(t, err)
+	assert.Equal(t, "us-east-1", trimmed.MSKSources.Regions[0].Name)
+}
+
 func TestBuildEvent_RequiresTemporaryCredentials(t *testing.T) {
 	_, err := BuildEvent(testState(), testCreds(), arnA, aws.Credentials{AccessKeyID: "AKIA", SecretAccessKey: "long"})
 	require.ErrorContains(t, err, "session token")
