@@ -213,8 +213,13 @@ func (r ReversibleRouteRef) DomainFor(clusterID string) string {
 }
 
 // ReversibleStaticPolicies are the execute-time knobs of a reversible static
-// migration: only the shared ones.
+// migration.
 type ReversibleStaticPolicies struct {
+	// LagThreshold is per topic: the sum of its partitions' mirror lags on the
+	// copy being made writable.
+	LagThreshold int `yaml:"lagThreshold,omitempty" json:"lagThreshold,omitempty"`
+	// RolloutTimeout bounds the gateway rollout. 0 means no deadline.
+	RolloutTimeout time.Duration `yaml:"rolloutTimeout,omitempty" json:"rolloutTimeout,omitempty"`
 	CommonPolicies `yaml:",inline"`
 }
 
@@ -223,10 +228,29 @@ type ReversibleStaticPolicies struct {
 // stays mirrored back and the move can be undone. WritableOn names the domain
 // the topics must be writable on when the run ends.
 type ReversibleStaticMigration struct {
-	Route      ReversibleRouteRef       `yaml:"route" json:"route"`
-	WritableOn string                   `yaml:"writableOn" json:"writableOn"`
-	TopicGroup []TopicGroupEntry        `yaml:"topicGroup" json:"topicGroup"`
-	Policies   ReversibleStaticPolicies `yaml:"policies,omitempty" json:"policies,omitempty"`
+	Route      ReversibleRouteRef `yaml:"route" json:"route"`
+	WritableOn string             `yaml:"writableOn" json:"writableOn"`
+	// ConsumerOffsetSync, when set, makes kcp copy consumer offsets across the
+	// flip itself, with the link's offset sync off on both copies for the
+	// cutover. Nil leaves offsets to the link.
+	ConsumerOffsetSync *ReversibleOffsetSync    `yaml:"consumerOffsetSync,omitempty" json:"consumerOffsetSync,omitempty"`
+	TopicGroup         []TopicGroupEntry        `yaml:"topicGroup" json:"topicGroup"`
+	Policies           ReversibleStaticPolicies `yaml:"policies,omitempty" json:"policies,omitempty"`
+}
+
+// ReversibleOffsetSync declares, per copy of the bidirectional link, the
+// consumer.offset.sync.enable value before the migration started ("enabled" or
+// "disabled"). kcp restores each copy to it at the end of a run: a rerun cannot
+// read it back, because sync off mid-cutover may be kcp's own pause.
+type ReversibleOffsetSync struct {
+	Baseline ReversibleOffsetSyncBaseline `yaml:"baseline" json:"baseline"`
+}
+
+// ReversibleOffsetSyncBaseline is the declared value for spec.source's copy of
+// the link and for spec.target's.
+type ReversibleOffsetSyncBaseline struct {
+	Source string `yaml:"source" json:"source"`
+	Target string `yaml:"target" json:"target"`
 }
 
 // setSections returns the keys of the sections present, in canonical order.
@@ -394,7 +418,10 @@ func (p DynamicToStaticPolicies) LogArgs() []any {
 }
 
 func (p ReversibleStaticPolicies) LogArgs() []any {
-	return p.logArgs()
+	return append([]any{
+		"lag_threshold", p.LagThreshold,
+		"rollout_timeout", p.RolloutTimeout,
+	}, p.logArgs()...)
 }
 
 // --- validation ---
@@ -479,7 +506,10 @@ func (p DynamicToStaticPolicies) Validate(path string) []error {
 
 // Validate checks the reversible static policies.
 func (p ReversibleStaticPolicies) Validate(path string) []error {
-	return p.validate(path)
+	// The batch argument is 0: validateLagAndBatch's batch text names promoteBatchSize.
+	errs := validateLagAndBatch(path, p.LagThreshold, 0)
+	errs = append(errs, validateRollout(path, p.RolloutTimeout)...)
+	return append(errs, p.validate(path)...)
 }
 
 func validateRouteRef(path string, r RouteRef) []error {
@@ -594,6 +624,24 @@ func validateOffsetSyncPause(path string, c *OffsetSyncPause) []error {
 	return nil
 }
 
+func validateReversibleOffsetSync(path string, c *ReversibleOffsetSync) []error {
+	if c == nil {
+		return nil
+	}
+	var errs []error
+	for _, side := range []struct{ name, value string }{{"source", c.Baseline.Source}, {"target", c.Baseline.Target}} {
+		p := path + ".baseline." + side.name
+		switch side.value {
+		case OffsetSyncBaselineEnabled, OffsetSyncBaselineDisabled:
+		case "":
+			errs = append(errs, fmt.Errorf("%s: required; must be %q or %q", p, OffsetSyncBaselineEnabled, OffsetSyncBaselineDisabled))
+		default:
+			errs = append(errs, fmt.Errorf("%s: must be %q or %q (got %q)", p, OffsetSyncBaselineEnabled, OffsetSyncBaselineDisabled, side.value))
+		}
+	}
+	return errs
+}
+
 // validateSection requires exactly one section and applies that section's
 // rules.
 func (s GatewaySpec) validateSection() []error {
@@ -631,6 +679,7 @@ func (s GatewaySpec) validateSection() []error {
 		m := s.ReversibleStaticMigration
 		errs = append(errs, validateReversibleRoute(p+".route", m.Route, s.Source.ClusterID, s.Target.ClusterID)...)
 		errs = append(errs, validateWritableOn(p+".writableOn", m)...)
+		errs = append(errs, validateReversibleOffsetSync(p+".consumerOffsetSync", m.ConsumerOffsetSync)...)
 		errs = append(errs, validateTopicGroup(p+".topicGroup", m.TopicGroup)...)
 		errs = append(errs, m.Policies.Validate(p+".policies")...)
 	}

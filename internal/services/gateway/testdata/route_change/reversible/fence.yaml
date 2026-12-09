@@ -1,0 +1,3 @@
+fence:
+  errorCode: BROKER_NOT_AVAILABLE
+  scope: ALL
