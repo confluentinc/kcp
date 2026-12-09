@@ -386,7 +386,12 @@ func TestRenderReport_ToDynamic(t *testing.T) {
 			if !strings.Contains(out, tc.want) {
 				t.Errorf("missing %q; got:\n%s", tc.want, out)
 			}
-			for _, unwanted := range []string{"route to static", "link topic", "Migration plan", "Topics"} {
+			// The route becomes dynamic on its SOURCE; the header must not suggest
+			// traffic moves to the target domain.
+			if header := `Conversion plan · route "migration-route" → dynamic on its source (adds cc)`; !strings.Contains(out, header) {
+				t.Errorf("missing header %q; got:\n%s", header, out)
+			}
+			for _, unwanted := range []string{"route to static", "link topic", "Migration plan", "Topics", "dynamic on cc"} {
 				if strings.Contains(out, unwanted) {
 					t.Errorf("must not say %q; got:\n%s", unwanted, out)
 				}

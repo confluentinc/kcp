@@ -44,11 +44,13 @@ func RenderReport(w io.Writer, r reconcile.Report, v RenderView) {
 	bold := color.New(color.Bold)
 
 	if v.Route != "" {
-		if v.ToDynamic {
-			_, _ = fmt.Fprintln(w, bold.Sprintf("Conversion plan · route %q → dynamic on %s", v.Route, v.TargetDomain))
-		} else if v.Conversion {
+		switch {
+		case v.ToDynamic:
+			// The route becomes dynamic on its source; the target domain is only added.
+			_, _ = fmt.Fprintln(w, bold.Sprintf("Conversion plan · route %q → dynamic on its source (adds %s)", v.Route, v.TargetDomain))
+		case v.Conversion:
 			_, _ = fmt.Fprintln(w, bold.Sprintf("Conversion plan · route %q → static on %s", v.Route, v.TargetDomain))
-		} else {
+		default:
 			_, _ = fmt.Fprintln(w, bold.Sprintf("Migration plan · route %q → %s", v.Route, v.TargetDomain))
 		}
 		_, _ = fmt.Fprintln(w)

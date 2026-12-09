@@ -17,6 +17,7 @@ import (
 	"github.com/confluentinc/kcp/internal/services/migration/migrun"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 )
 
 // mockGatewayService is the shared gateway.TransitionClient fake.
@@ -141,6 +142,41 @@ func TestRestoreStaticRoute_PutsBackTheStartOfRunRoute(t *testing.T) {
 	require.Len(t, rec.patches, 1)
 	assert.Empty(t, rec.patches[0].Field, "a whole-route replace")
 	assert.Equal(t, fragmentRoute(t, routeChangeGolden(t, "rollback.yaml")), rec.patches[0].Value)
+}
+
+// TestRestoreStaticRoute_SkipsThePodsCapturedAtConvert pins RestoresStart on the restore (AC12). On a rolling
+// gateway the pods that existed before convert still carry the static start route, which is what the restore
+// puts back, so the restore must wait only on the pods convert's roll created, never on the pre-convert ones.
+func TestRestoreStaticRoute_SkipsThePodsCapturedAtConvert(t *testing.T) {
+	captures := []map[k8stypes.UID]struct{}{
+		{"pre-1": {}},
+		{"pre-1": {}, "dynamic-1": {}},
+	}
+	var captured int
+	var waits []map[k8stypes.UID]struct{}
+	gw := &mockGatewayService{
+		GetGatewayPodUIDsFn: func(context.Context, string, string) (map[k8stypes.UID]struct{}, error) {
+			require.Less(t, captured, len(captures), "only convert and restore capture pods")
+			c := captures[captured]
+			captured++
+			return c, nil
+		},
+		PatchGatewayRouteFn: func(context.Context, string, string, gateway.RoutePatch, string) (string, error) { return "", nil },
+		WaitForGatewayPodsFn: func(_ context.Context, _, _ string, initialPodUIDs map[k8stypes.UID]struct{}, _ int64, _, _ time.Duration, _ func(gateway.PodRolloutProgress)) error {
+			waits = append(waits, initialPodUIDs)
+			return nil
+		},
+	}
+	actions := gatewayActions(gw)
+	config := testConfig(t)
+
+	require.NoError(t, actions.Convert(context.Background(), config))
+	require.NoError(t, actions.restoreStaticRoute(context.Background(), config))
+
+	require.Len(t, waits, 2, "convert and restore each wait once")
+	assert.Equal(t, map[k8stypes.UID]struct{}{"pre-1": {}}, waits[0], "convert waits on the pods it replaces")
+	assert.Equal(t, map[k8stypes.UID]struct{}{"dynamic-1": {}}, waits[1],
+		"the restore must not wait on the pre-convert pods, only on those carrying the dynamic route")
 }
 
 // s2d has no fence: the target carries the convert change as both its fence and its switch, so the capability
