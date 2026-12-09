@@ -262,17 +262,15 @@ func TestCleanup_RetriesPendingAndThrottled(t *testing.T) {
 func TestCleanup_PendingRetriesUntilCtxDone(t *testing.T) {
 	l := &fakeLambda{deleteErr: &lambdatypes.ResourceConflictException{Message: aws.String("Pending")}}
 	c, _ := newTestClient(l)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	var sleeps []time.Duration
 	c.Sleep = func(ctx context.Context, d time.Duration) error {
 		sleeps = append(sleeps, d)
-		if len(sleeps) == 8 { // the deadline passes during the 8th wait
-			cancel()
+		if len(sleeps) == 8 { // the cleanup deadline passes during the 8th wait
+			return context.DeadlineExceeded
 		}
-		return ctx.Err()
+		return nil
 	}
-	err := c.Cleanup(ctx, "kcp-scan-abc")
+	err := c.Cleanup(context.Background(), "kcp-scan-abc")
 	require.ErrorContains(t, err, "Pending")
 	require.ErrorContains(t, err, "aws lambda delete-function --function-name kcp-scan-abc")
 	assert.Len(t, l.deleted, 8)
