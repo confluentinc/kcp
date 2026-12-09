@@ -216,7 +216,7 @@ func TestGenerateGateway_PoliciesPerSection(t *testing.T) {
 		"static":  {"lagThreshold", "promoteBatchSize", "rolloutTimeout", "detectUnroutedProducersDuration", "consumerOffsetSyncDrainDuration", "hotReloadTimeout", "gatewayConfigPort"},
 		"dynamic": {"lagThreshold", "promoteBatchSize", "rolloutTimeout", "detectUnroutedProducersDuration", "hotReloadTimeout", "gatewayConfigPort"},
 		"conv":    {"rolloutTimeout", "detectUnroutedCommitsDuration", "offsetSyncConcurrency", "hotReloadTimeout", "gatewayConfigPort"},
-		"rev":     {"lagThreshold", "reverseBatchSize", "rolloutTimeout", "hotReloadTimeout", "gatewayConfigPort"},
+		"rev":     {"lagThreshold", "rolloutTimeout", "hotReloadTimeout", "gatewayConfigPort"},
 	}
 	for name, sec := range map[string]map[string]any{"static": static, "dynamic": dynamic, "conv": conv, "rev": rev} {
 		policy := props(t, props(t, sec)["policies"].(map[string]any))

@@ -20,7 +20,6 @@ func TestGeneration_ChangedStopsWithNoWrite(t *testing.T) {
 	tests := []struct {
 		name          string
 		res           func(*world) *migplan.Result
-		batch         int
 		edit          func(w *world, gw *gatewaytest.Fake)
 		stopped       string
 		wantPatches   []string
@@ -42,16 +41,6 @@ func TestGeneration_ChangedStopsWithNoWrite(t *testing.T) {
 			stopped:     "fence applied, nothing reversed",
 			wantPatches: []string{"patch:fence"},
 			wantState:   StateOffsetsCopied,
-		},
-		{
-			name:          "between batches",
-			batch:         1,
-			edit:          func(w *world, gw *gatewaytest.Fake) { generationReads(w, gw, 8, 9) },
-			stopped:       "fence applied, reversal submitted, not finished",
-			wantPatches:   []string{"patch:fence"},
-			wantReversed:  [][]string{{"a"}},
-			wantSubmitted: true, pastLine: true,
-			wantState: StateOffsetsCopied,
 		},
 		{
 			name: "before a reverse-and-start is sent again after a lost answer",
@@ -98,10 +87,8 @@ func TestGeneration_ChangedStopsWithNoWrite(t *testing.T) {
 			gw := w.gateway()
 			tt.edit(w, gw)
 			run := newRun(t, w, gw)
-			p := testPolicy()
-			p.ReverseBatchSize = tt.batch
 
-			err := run.orch.Execute(context.Background(), res, p)
+			err := run.orch.Execute(context.Background(), res, testPolicy())
 
 			require.ErrorIs(t, err, gateway.ErrGatewayChanged)
 			assert.Equal(t, tt.wantPatches, w.log.Filter("patch"), "no gateway write after the fence")

@@ -173,7 +173,7 @@ func TestExecute_ReversibleStatic_RunsToCompletionOnStubbedServices(t *testing.T
 	assert.Contains(t, out, "Migration completed: cp-to-cc")
 	assert.Equal(t, 1, w.builds)
 	assert.Equal(t, 1, w.closes, "the services are closed once the run ends")
-	assert.Equal(t, [][]string{reversibleTopics}, w.target.Reversed(), "the target copy reverses the topics, in one request by default")
+	assert.Equal(t, [][]string{reversibleTopics}, w.target.Reversed(), "the target copy reverses the topics, in one request")
 	assert.Empty(t, w.source.Reversed())
 }
 
@@ -189,18 +189,6 @@ func TestRunReversibleBranch_AFailedRunClosesTheServicesAndRendersToTheCommand(t
 }
 
 func TestRunReversibleBranch_WiresPolicy(t *testing.T) {
-	t.Run("--reverse-batch-size 2", func(t *testing.T) {
-		cmd := NewMigrationExecuteCmd()
-		require.NoError(t, cmd.Flags().Parse([]string{"--migration-yaml", "x", "--reverse-batch-size", "2"}))
-		g := loadReversible(t)
-		require.NoError(t, applyPolicyOverrides(cmd, g))
-		w := newReversibleWorld()
-
-		_, err := runReversibleBranchFor(t, context.Background(), g, w.deps())
-
-		require.NoError(t, err)
-		assert.Equal(t, [][]string{{"rev.a", "rev.b"}, {"rev.c"}}, w.target.Reversed())
-	})
 	t.Run("lagThreshold from the manifest", func(t *testing.T) {
 		g := loadReversible(t)
 		g.Spec.ReversibleStaticMigration.Policies.LagThreshold = 5

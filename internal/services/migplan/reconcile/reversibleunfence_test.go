@@ -142,8 +142,8 @@ func TestCheckReadyToUnfence_ChecksInOrder(t *testing.T) {
 	}
 }
 
-// halfReversedFacts is a batched reversal onto the target after its first batch: a and b are reversed, c and d
-// are still mirrors on the target's copy.
+// halfReversedFacts is a link reversed onto the target for a and b only, with c and d still mirrors on the target's
+// copy: topics outside a migration's selection, or ones the cluster has not reversed yet.
 func halfReversedFacts() ReversibleFacts {
 	return placedFacts(reversibleGateway("cp", true),
 		map[string]MirrorRow{"a": active, "b": active},
@@ -186,8 +186,8 @@ func TestCheckSettled_IsReadyToUnfenceWithoutCoverage(t *testing.T) {
 		f      ReversibleFacts
 		topics []string
 	}{
-		{"half reversed, first batch", SideTarget, halfReversedFacts(), []string{"a", "b"}},
-		{"half reversed, second batch", SideTarget, halfReversedFacts(), []string{"c", "d"}},
+		{"half reversed, the reversed topics", SideTarget, halfReversedFacts(), []string{"a", "b"}},
+		{"half reversed, the mirrors", SideTarget, halfReversedFacts(), []string{"c", "d"}},
 		{"half reversed, everything", SideTarget, halfReversedFacts(), []string{"a", "b", "c", "d"}},
 		{"onto source", SideSource, halfReversedFacts(), []string{"a", "b"}},
 		{"no topics", SideTarget, halfReversedFacts(), []string{}},

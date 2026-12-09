@@ -4,7 +4,6 @@ package reversiblestatic
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -13,11 +12,6 @@ import (
 	"github.com/confluentinc/kcp/internal/services/migration/rs"
 	"github.com/stretchr/testify/require"
 )
-
-const acceptedLine = "Reverse-and-start accepted for %d topics on "
-
-// reverseBatchOf2 sends the four link topics in two reverse-and-start batches.
-var reverseBatchOf2 = []string{"--reverse-batch-size", "2"}
 
 // TestResume_After stops run 1 toward the destination after each stop point,
 // checks the world it leaves, and re-runs: run 2 reverses only what run 1 did
@@ -61,48 +55,4 @@ func TestResume_After(t *testing.T) {
 			e.requireEndState(t, ctx, seeds)
 		})
 	}
-}
-
-// TestReversible_Batched: with --reverse-batch-size 2 a forward flip and a flip
-// back each reverse the four topics in two batches.
-func TestReversible_Batched(t *testing.T) {
-	e := newEnv(t)
-	ctx := context.Background()
-	e.reset(t, ctx)
-	seeds := e.seedGroups(t, sourceSide, e.defaultSeeds("batched", 0)...)
-	toDest, id := e.writeManifest(t, "batched", e.domains.Dest)
-
-	out, err := e.Execute(t, "kcp-run-1-forward.log", toDest, nil, nil, reverseBatchOf2...)
-	migration.RequireCompleted(t, out, err, id)
-	require.Equal(t, 2, strings.Count(out, fmt.Sprintf(acceptedLine, 2)), "two batches of 2 topics must be accepted")
-	e.requireEndState(t, ctx, seeds)
-
-	toSource, backID := e.writeManifest(t, "batched-back", e.domains.Source)
-	out, err = e.Execute(t, "kcp-run-2-back.log", toSource, nil, nil, reverseBatchOf2...)
-	migration.RequireCompleted(t, out, err, backID)
-	require.Equal(t, 2, strings.Count(out, fmt.Sprintf(acceptedLine, 2)), "two batches of 2 topics must be accepted")
-	e.requireWorld(t, ctx, world{sourceSide, false, sourceSide})
-}
-
-// TestResume_MidBatch: run 1 stops after its first batch of 2 is accepted; run
-// 2 sends one batch, the other 2 topics, and finishes.
-func TestResume_MidBatch(t *testing.T) {
-	e := newEnv(t)
-	ctx := context.Background()
-	e.reset(t, ctx)
-	topics := e.linkTopics()
-	mani, id := e.writeManifest(t, "mid-batch", e.domains.Dest)
-
-	out, err := e.Execute(t, "kcp-run-1-interrupted.log", mani, e2ekit.CancelAfter(killpoint.AfterReverseAccepted), nil, reverseBatchOf2...)
-	e2ekit.RequireInterrupted(t, out, err)
-	require.Equal(t, 1, strings.Count(out, fmt.Sprintf(acceptedLine, 2)), "run 1 must stop after its first batch")
-	e.requireRoute(t, ctx, sourceSide, true)
-	e.requireReversingOntoDest(t, topics[:2]...)
-	e.requireWritableOn(t, sourceSide, topics[2:]...)
-
-	out, err = e.Execute(t, "kcp-run-2-resume.log", mani, nil, nil, reverseBatchOf2...)
-	migration.RequireCompleted(t, out, err, id)
-	require.Equal(t, 1, strings.Count(out, "Reverse-and-start accepted for"), "run 2 must send one request")
-	require.Equal(t, 1, strings.Count(out, fmt.Sprintf(acceptedLine, 2)), "run 2's one request must carry the second batch of 2")
-	e.requireEndState(t, ctx, nil)
 }

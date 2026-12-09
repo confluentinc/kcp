@@ -78,12 +78,10 @@ func TestReverse_VerifiesGatewayBeforeEveryRequest(t *testing.T) {
 	run.at(t, rstest.Plan("a", "b", "c", "d"))
 	w.target.Reverse = refusing("b", "try again", 1)
 	w.target.Lists = []rstest.ListResult{{Mirrors: statusRows(map[string]string{"b": clusterlink.MirrorStatusActive})}}
-	p := testPolicy()
-	p.ReverseBatchSize = 2
 
-	require.NoError(t, run.a.Reverse(context.Background(), run.config, p))
+	require.NoError(t, run.a.Reverse(context.Background(), run.config, testPolicy()))
 
-	assert.Equal(t, [][]string{{"a", "b"}, {"b", "c"}, {"d"}}, w.target.Reversed())
+	assert.Equal(t, [][]string{{"a", "b", "c", "d"}, {"b"}}, w.target.Reversed())
 	log := w.log.Entries()
 	for i, c := range log {
 		if strings.HasPrefix(c, "reverse:") {
@@ -188,7 +186,6 @@ func TestReverse_ErrorsAfterSubmit(t *testing.T) {
 	ioErr := errors.New("503 service unavailable")
 	tests := []struct {
 		name    string
-		batch   int
 		edit    func(w *world)
 		wantErr string
 	}{
@@ -209,16 +206,6 @@ func TestReverse_ErrorsAfterSubmit(t *testing.T) {
 			},
 			wantErr: "reading the mirror status on the target cluster (lkc-tgt) after reverse-and-start refused a topic: 503 service unavailable",
 		},
-		{
-			name:  "the batch settle read fails",
-			batch: 1,
-			edit: func(w *world) {
-				w.settled = func(context.Context, reconcile.Side, []string) (reconcile.Report, []string, error) {
-					return reconcile.Report{}, nil, ioErr
-				}
-			},
-			wantErr: "checking that the reversal settled on the target cluster (lkc-tgt): 503 service unavailable",
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -226,10 +213,8 @@ func TestReverse_ErrorsAfterSubmit(t *testing.T) {
 			run := newRun(t, w, w.gateway())
 			run.at(t, planFixture())
 			tt.edit(w)
-			p := testPolicy()
-			p.ReverseBatchSize = tt.batch
 
-			err := run.a.Reverse(context.Background(), run.config, p)
+			err := run.a.Reverse(context.Background(), run.config, testPolicy())
 
 			require.ErrorIs(t, err, ioErr)
 			assert.EqualError(t, err, tt.wantErr)
@@ -239,39 +224,19 @@ func TestReverse_ErrorsAfterSubmit(t *testing.T) {
 	}
 }
 
-func TestReverse_Batches(t *testing.T) {
-	settledOnSecondRead := func() func(context.Context, reconcile.Side, []string) (reconcile.Report, []string, error) {
-		reads := 0
-		return func(_ context.Context, _ reconcile.Side, topics []string) (reconcile.Report, []string, error) {
-			reads++
-			if reads == 1 {
-				return notSettled(topics...), topics, nil
-			}
-			return reconcile.Report{}, nil, nil
-		}
-	}
+func TestReverse_SendsEveryTopicInOneRequest(t *testing.T) {
 	tests := []struct {
-		name    string
-		res     *migplan.Result
-		batch   int
-		want    []string
-		settled func(context.Context, reconcile.Side, []string) (reconcile.Report, []string, error)
+		name string
+		res  *migplan.Result
+		want []string
 	}{
 		{
-			name:    "each batch settles before the next is sent",
-			res:     rstest.Plan("a", "b", "c", "d"),
-			batch:   2,
-			settled: settledOnSecondRead(),
-			want:    []string{"reverse:target:a,b", "settled:target:a,b", "settled:target:a,b", "reverse:target:c,d", "settled:target:c,d"},
+			name: "every topic left to reverse",
+			res:  rstest.Plan("a", "b", "c", "d"),
+			want: []string{"reverse:target:a,b,c,d"},
 		},
 		{
-			name:  "batched waits for an earlier run's reversal first and never sends it again",
-			res:   inFlight(),
-			batch: 2,
-			want:  []string{"settled:target:a", "reverse:target:b,c", "settled:target:b,c"},
-		},
-		{
-			name: "unbatched sends every topic at once and waits for nothing",
+			name: "an earlier run's reversal is left to the settle step and never sent again",
 			res:  inFlight(),
 			want: []string{"reverse:target:b,c"},
 		},
@@ -279,13 +244,10 @@ func TestReverse_Batches(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			w := newWorld()
-			w.settled = tt.settled
 			run := newRun(t, w, w.gateway())
 			run.at(t, tt.res)
-			p := testPolicy()
-			p.ReverseBatchSize = tt.batch
 
-			require.NoError(t, run.a.Reverse(context.Background(), run.config, p))
+			require.NoError(t, run.a.Reverse(context.Background(), run.config, testPolicy()))
 
 			assert.Equal(t, tt.want, w.log.Filter("reverse:", "settled:", "unfence:"))
 		})
@@ -295,18 +257,16 @@ func TestReverse_Batches(t *testing.T) {
 func TestReverse_KillPointAfterAnAcceptedRequest(t *testing.T) {
 	t.Setenv(killpoint.EnvVar, killpoint.AfterReverseAccepted)
 
-	t.Run("the next batch is not sent", func(t *testing.T) {
+	t.Run("the run stops before waiting for the reversal", func(t *testing.T) {
 		w := newWorld()
 		run := newRun(t, w, w.gateway())
 		run.at(t, rstest.Plan("a", "b", "c", "d"))
-		p := testPolicy()
-		p.ReverseBatchSize = 2
 
-		err := run.a.Reverse(context.Background(), run.config, p)
+		err := run.a.Reverse(context.Background(), run.config, testPolicy())
 
 		require.ErrorContains(t, err, killpoint.AfterReverseAccepted)
 		assert.NotErrorIs(t, err, context.Canceled)
-		assert.Equal(t, [][]string{{"a", "b"}}, w.target.Reversed())
+		assert.Equal(t, [][]string{{"a", "b", "c", "d"}}, w.target.Reversed())
 		assert.Empty(t, w.log.Filter("settled:"))
 	})
 	t.Run("a request that accepted nothing does not fire it", func(t *testing.T) {

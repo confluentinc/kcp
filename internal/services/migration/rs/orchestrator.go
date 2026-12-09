@@ -127,7 +127,6 @@ func (o *RSOrchestrator) Execute(ctx context.Context, res *migplan.Result, p Pol
 		attribute.String("kcp.migration.id", o.config.MigrationId),
 		attribute.String("kcp.strategy", "reversible_static"),
 		attribute.Int("kcp.topics.reverse", reverse),
-		attribute.Int("kcp.reverse_batch_size", p.ReverseBatchSize),
 		attribute.Bool("kcp.backout", backOut),
 	}
 	ctx, runSpan := tracing.Start(ctx, tracerName, "migration.run", runAttrs...)

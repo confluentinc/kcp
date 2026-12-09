@@ -16,18 +16,15 @@ func TestTracing_StepSpansUnderTheRunSpan(t *testing.T) {
 	rec := tracingtest.Install(t)
 	w := newWorld()
 	run := newRun(t, w, w.gateway())
-	p := testPolicy()
-	p.ReverseBatchSize = 5
 
-	require.NoError(t, run.orch.Execute(context.Background(), planFixture(), p))
+	require.NoError(t, run.orch.Execute(context.Background(), planFixture(), testPolicy()))
 
 	spans := tracingtest.Spans(rec)
 	runSpan := tracingtest.Find(t, spans, "migration.run")
 	for key, want := range map[string]any{
-		"kcp.strategy":           "reversible_static",
-		"kcp.topics.reverse":     int64(2),
-		"kcp.reverse_batch_size": int64(5),
-		"kcp.backout":            false,
+		"kcp.strategy":       "reversible_static",
+		"kcp.topics.reverse": int64(2),
+		"kcp.backout":        false,
 	} {
 		v, ok := tracingtest.Attr(runSpan, key)
 		require.True(t, ok, key)

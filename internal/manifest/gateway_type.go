@@ -217,8 +217,7 @@ func (r ReversibleRouteRef) DomainFor(clusterID string) string {
 type ReversibleStaticPolicies struct {
 	// LagThreshold is per topic: the sum of its partitions' mirror lags on the
 	// copy being made writable.
-	LagThreshold     int `yaml:"lagThreshold,omitempty" json:"lagThreshold,omitempty"`
-	ReverseBatchSize int `yaml:"reverseBatchSize,omitempty" json:"reverseBatchSize,omitempty"`
+	LagThreshold int `yaml:"lagThreshold,omitempty" json:"lagThreshold,omitempty"`
 	// RolloutTimeout bounds the gateway rollout. 0 means no deadline.
 	RolloutTimeout time.Duration `yaml:"rolloutTimeout,omitempty" json:"rolloutTimeout,omitempty"`
 	CommonPolicies `yaml:",inline"`
@@ -421,7 +420,6 @@ func (p DynamicToStaticPolicies) LogArgs() []any {
 func (p ReversibleStaticPolicies) LogArgs() []any {
 	return append([]any{
 		"lag_threshold", p.LagThreshold,
-		"reverse_batch_size", p.ReverseBatchSize,
 		"rollout_timeout", p.RolloutTimeout,
 	}, p.logArgs()...)
 }
@@ -510,9 +508,6 @@ func (p DynamicToStaticPolicies) Validate(path string) []error {
 func (p ReversibleStaticPolicies) Validate(path string) []error {
 	// The batch argument is 0: validateLagAndBatch's batch text names promoteBatchSize.
 	errs := validateLagAndBatch(path, p.LagThreshold, 0)
-	if p.ReverseBatchSize < 0 {
-		errs = append(errs, fmt.Errorf("%s.reverseBatchSize: must not be negative (0 reverses all at once)", path))
-	}
 	errs = append(errs, validateRollout(path, p.RolloutTimeout)...)
 	return append(errs, p.validate(path)...)
 }

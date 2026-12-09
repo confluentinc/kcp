@@ -29,8 +29,6 @@ const defaultMirrorWatchTimeout = 10 * time.Minute
 type Policy struct {
 	// LagThreshold is the most a topic's mirror lag, summed over its partitions, may be before the fence.
 	LagThreshold int
-	// ReverseBatchSize caps the topics per reverse-and-start request; 0 sends every topic in one request.
-	ReverseBatchSize int
 	// PollInterval is the lag and settle poll interval; 0 means 2s.
 	PollInterval time.Duration
 	// MirrorWatchTimeout bounds the unfenced wait for the mirrors back; 0 means defaultMirrorWatchTimeout. Not
@@ -84,7 +82,7 @@ type PlanGatherer func(ctx context.Context) (*reconcile.Plan, error)
 type UnfenceChecker func(ctx context.Context, onto reconcile.Side, topics []string) (reconcile.Report, error)
 
 // SettledChecker reads afresh whether topics are settled on onto and returns those that are not. It does not
-// refuse over mirrors outside topics, so it can judge one batch while later batches are still mirrors.
+// refuse over mirrors on the link outside topics.
 type SettledChecker func(ctx context.Context, onto reconcile.Side, topics []string) (reconcile.Report, []string, error)
 
 // Dependencies is everything the state machine reads or writes besides the gateway. The command layer builds it

@@ -169,11 +169,10 @@ func TestPolicies_DecodeFromYAMLPerSection(t *testing.T) {
 		assert.Equal(t, 3, p.EffectiveOffsetSyncConcurrency())
 	})
 	t.Run("reversible", func(t *testing.T) {
-		g := parseGateway(t, validReversibleDoc+"    policies:\n      lagThreshold: 5\n      reverseBatchSize: 2\n      rolloutTimeout: 3m\n")
+		g := parseGateway(t, validReversibleDoc+"    policies:\n      lagThreshold: 5\n      rolloutTimeout: 3m\n")
 		require.Empty(t, g.Validate())
 		p := g.Spec.ReversibleStaticMigration.Policies
 		assert.Equal(t, 5, p.LagThreshold)
-		assert.Equal(t, 2, p.ReverseBatchSize)
 		assert.Equal(t, 3*time.Minute, p.RolloutTimeout)
 	})
 }
@@ -230,7 +229,6 @@ func TestReversibleStaticPolicies_Validate(t *testing.T) {
 	}{
 		{"unset", ReversibleStaticPolicies{}, ""},
 		{"lag negative", ReversibleStaticPolicies{LagThreshold: -1}, "p.lagThreshold: must not be negative"},
-		{"reverse batch negative", ReversibleStaticPolicies{ReverseBatchSize: -1}, "p.reverseBatchSize: must not be negative (0 reverses all at once)"},
 		{"rollout negative", ReversibleStaticPolicies{RolloutTimeout: -time.Second}, "p.rolloutTimeout: must not be negative (0 means no deadline)"},
 		{"hot reload negative", ReversibleStaticPolicies{CommonPolicies: CommonPolicies{HotReloadTimeout: -time.Second}}, "p.hotReloadTimeout: must not be negative (0 uses the built-in default)"},
 	}
@@ -248,13 +246,12 @@ func TestReversibleStaticPolicies_Validate(t *testing.T) {
 }
 
 func TestReversibleStaticPolicies_LogArgs(t *testing.T) {
-	args := ReversibleStaticPolicies{LagThreshold: 4, ReverseBatchSize: 2, RolloutTimeout: time.Minute}.LogArgs()
+	args := ReversibleStaticPolicies{LagThreshold: 4, RolloutTimeout: time.Minute}.LogArgs()
 	got := map[string]any{}
 	for i := 0; i+1 < len(args); i += 2 {
 		got[args[i].(string)] = args[i+1]
 	}
 	assert.Equal(t, 4, got["lag_threshold"])
-	assert.Equal(t, 2, got["reverse_batch_size"])
 	assert.Equal(t, time.Minute, got["rollout_timeout"])
 	assert.Contains(t, got, "hot_reload_timeout")
 	assert.Contains(t, got, "gateway_config_port")

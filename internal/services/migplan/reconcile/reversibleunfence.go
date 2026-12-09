@@ -13,8 +13,7 @@ const (
 // CheckSettled decides whether every topic in topics is writable on side onto
 // and read-only on the other side (PENDING_MIRROR or ACTIVE), and returns the
 // topics that are not. Unlike CheckReadyToUnfence it says nothing about mirrors
-// on the link outside topics, so it can judge one batch of a reversal while
-// later batches are still mirrors.
+// on the link outside topics.
 func CheckSettled(in ReversibleInput, onto Side, f ReversibleFacts, topics []string) (Report, []string) {
 	report, unsettled, _ := checkTopicsOn(in, onto, f, topics, RsUnfenceCheckName, false)
 	return report, unsettled

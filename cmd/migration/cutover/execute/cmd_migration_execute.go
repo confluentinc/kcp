@@ -30,7 +30,6 @@ var (
 	// for every one of these — is distinguishable from an omitted flag.
 	lagThresholdOverride                    int
 	promoteBatchSizeOverride                int
-	reverseBatchSizeOverride                int
 	rolloutTimeoutOverride                  time.Duration
 	detectUnroutedProducersDurationOverride time.Duration
 	consumerOffsetSyncDrainDurationOverride time.Duration
@@ -102,7 +101,6 @@ func newMigrationExecuteCmd(deps executorDependencies) *cobra.Command {
 	// zero value — meaningful for all of these — is not confused with "unset".
 	cmd.Flags().IntVar(&lagThresholdOverride, "lag-threshold", 0, "Override policies.lagThreshold (staticMigration, dynamicMigration, reversibleStaticMigration): per-topic replication lag (the sum of that topic's partition lags) tolerated before fencing. Every selected topic must be at or below it; 0 means fully caught up. For reversibleStaticMigration, the lag is read from the mirror topics on the cluster being made writable.")
 	cmd.Flags().IntVar(&promoteBatchSizeOverride, "promote-batch-size", 0, "Override policies.promoteBatchSize (staticMigration, dynamicMigration): max mirror topics promoted per batch. 0 promotes all at once.")
-	cmd.Flags().IntVar(&reverseBatchSizeOverride, "reverse-batch-size", 0, "Override policies.reverseBatchSize (reversibleStaticMigration): max mirror topics reversed per batch. 0 reverses all at once.")
 	cmd.Flags().DurationVar(&rolloutTimeoutOverride, "rollout-timeout", 0, fmt.Sprintf("Override policies.rolloutTimeout (all migration types): max wait for the operator to report the gateway Ready, and for the replaced gateway pods to be gone, during fence and switchover (e.g. 10m). 0 means no deadline, but a replaced pod stuck more than %ds past its termination deadline still fails the wait.", int(gateway.ReplacedPodOverdueMargin/time.Second)))
 	cmd.Flags().DurationVar(&detectUnroutedProducersDurationOverride, "detect-unrouted-producers-duration", 0, "Override policies.detectUnroutedProducersDuration (staticMigration, dynamicMigration): window to monitor source offsets after fencing for producers bypassing the gateway. 0 skips the check; minimum 10s when set.")
 	cmd.Flags().DurationVar(&consumerOffsetSyncDrainDurationOverride, "consumer-offset-sync-drain-duration", 0, "Override policies.consumerOffsetSyncDrainDuration (staticMigration only): wait after fencing before disabling the link's consumer offset sync. Has no effect unless consumerOffsetSync.pause is set. 0 means no wait.")
@@ -330,7 +328,6 @@ func bindEnvAndMarkDerived(cmd *cobra.Command, _ []string) error {
 var policyFlagTypes = map[string][]manifest.MigrationType{
 	"lag-threshold":                       {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic, manifest.MigrationTypeReversibleStatic},
 	"promote-batch-size":                  {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic},
-	"reverse-batch-size":                  {manifest.MigrationTypeReversibleStatic},
 	"rollout-timeout":                     {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic, manifest.MigrationTypeDynamicToStatic, manifest.MigrationTypeReversibleStatic},
 	"detect-unrouted-producers-duration":  {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic},
 	"consumer-offset-sync-drain-duration": {manifest.MigrationTypeStatic},
@@ -430,9 +427,6 @@ func applyPolicyOverrides(cmd *cobra.Command, g *manifest.GatewayMigration) erro
 		p := &g.Spec.ReversibleStaticMigration.Policies
 		if changed("lag-threshold") {
 			p.LagThreshold = lagThresholdOverride
-		}
-		if changed("reverse-batch-size") {
-			p.ReverseBatchSize = reverseBatchSizeOverride
 		}
 		if changed("rollout-timeout") {
 			p.RolloutTimeout = rolloutTimeoutOverride

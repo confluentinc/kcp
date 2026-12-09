@@ -23,9 +23,10 @@ const noAnswer = "no answer from the cluster"
 // never unfences onto the side the route is bound to.
 func (a *RSActions) ReverseSubmitted() bool { return a.reverseSubmitted }
 
-// Reverse sends reverse-and-start for every topic left to reverse, on the copy that becomes writable. A topic the
-// cluster refuses is sent again, up to maxReverseAttempts in all. With p.ReverseBatchSize set, each batch must
-// settle before the next is sent, and topics an earlier run left reversing count as the first batch.
+// Reverse sends reverse-and-start for every topic left to reverse in one request, on the copy that becomes
+// writable. A topic the cluster refuses is sent again, up to maxReverseAttempts in all. One request is the fastest
+// way through: the link schedules topics, not requests, and works through them at its own pace, so splitting
+// them only made each request wait out the link's whole cycle inside the fence.
 func (a *RSActions) Reverse(ctx context.Context, config *migrun.MigrationConfig, p Policy) error {
 	if len(a.reversal.Reverse) == 0 {
 		tracing.MarkSkipped(ctx, "nothing_to_reverse")
@@ -34,36 +35,25 @@ func (a *RSActions) Reverse(ctx context.Context, config *migrun.MigrationConfig,
 	}
 	link := a.deps.Link(a.reversal.ReverseOn)
 	label := a.deps.Input.ClusterLabel(a.reversal.ReverseOn)
-	batched := p.ReverseBatchSize > 0
 
 	// Every request is past the point of no return, so the CR must still be the one kcp's fence left immediately
-	// before it: every batch, every retry, and every request the client sends again after a lost answer.
+	// before it: every retry, and every request the client sends again after a lost answer.
 	checkUnchanged := func(ctx context.Context) error {
 		return a.gw.VerifyUnchangedSincePlan(ctx, a.target(config), "reverse")
-	}
-
-	if batched && len(a.reversal.AwaitStopped) > 0 {
-		if err := a.awaitSettled(ctx, a.reversal.AwaitStopped, p); err != nil {
-			return err
-		}
 	}
 
 	remaining := slices.Sorted(slices.Values(a.reversal.Reverse))
 	attempts := map[string]int{}
 	for len(remaining) > 0 {
-		batch := remaining
-		if batched && len(batch) > p.ReverseBatchSize {
-			batch = batch[:p.ReverseBatchSize]
-		}
 		if err := checkUnchanged(ctx); err != nil {
 			return err
 		}
 		a.reverseSubmitted = true
-		resp, err := link.Client.ReverseAndStartMirrorTopics(ctx, link.Config, batch, clusterlink.ReverseCheckBeforeResend(checkUnchanged))
+		resp, err := link.Client.ReverseAndStartMirrorTopics(ctx, link.Config, remaining, clusterlink.ReverseCheckBeforeResend(checkUnchanged))
 		if err != nil {
 			return fmt.Errorf("reverse-and-start on %s: %w", label, err)
 		}
-		accepted, refused, err := a.readAnswer(ctx, link, batch, resp)
+		accepted, refused, err := a.readAnswer(ctx, link, remaining, resp)
 		if err != nil {
 			return fmt.Errorf("reading the mirror status on %s after reverse-and-start refused a topic: %w", label, err)
 		}
@@ -88,14 +78,10 @@ func (a *RSActions) Reverse(ctx context.Context, config *migrun.MigrationConfig,
 			return fmt.Errorf("test kill-point %q reached (reverse-and-start accepted, reversal not yet confirmed settled)", killpoint.AfterReverseAccepted)
 		}
 
-		switch {
-		case batched && len(accepted) > 0:
-			err = a.awaitSettled(ctx, accepted, p)
-		case len(refused) > 0:
-			err = tracing.Wait(ctx, "reverse_poll", p.interval())
-		}
-		if err != nil {
-			return err
+		if len(refused) > 0 {
+			if err := tracing.Wait(ctx, "reverse_poll", p.interval()); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

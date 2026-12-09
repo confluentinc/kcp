@@ -184,7 +184,7 @@ func TestExecute_VisibleFlagSurface(t *testing.T) {
 	})
 	assert.ElementsMatch(t, []string{
 		"migration-yaml",
-		"lag-threshold", "promote-batch-size", "reverse-batch-size", "rollout-timeout",
+		"lag-threshold", "promote-batch-size", "rollout-timeout",
 		"detect-unrouted-producers-duration", "consumer-offset-sync-drain-duration",
 		"hot-reload-timeout", "gateway-config-port", "dry-run",
 		"detect-unrouted-commits-duration", "offset-sync-concurrency",
@@ -875,8 +875,6 @@ func TestApplyPolicyOverrides_RejectsInapplicableFlag(t *testing.T) {
 		{"consumer-offset-sync-drain-duration", "5s", manifest.MigrationTypeDynamic},
 		{"detect-unrouted-commits-duration", "30s", manifest.MigrationTypeStatic},
 		{"offset-sync-concurrency", "4", manifest.MigrationTypeDynamic},
-		{"reverse-batch-size", "2", manifest.MigrationTypeDynamic},
-		{"reverse-batch-size", "2", manifest.MigrationTypeDynamicToStatic},
 	}
 	for _, c := range cases {
 		t.Run(c.flag+"/"+string(c.mt), func(t *testing.T) {
@@ -1129,31 +1127,24 @@ func TestReportDryRun_OK(t *testing.T) {
 func TestApplyPolicyOverrides_ReversibleStatic(t *testing.T) {
 	cmd := newExecuteCmd(t)
 	require.NoError(t, cmd.Flags().Set("lag-threshold", "5"))
-	require.NoError(t, cmd.Flags().Set("reverse-batch-size", "2"))
 	require.NoError(t, cmd.Flags().Set("rollout-timeout", "3m"))
 	require.NoError(t, cmd.Flags().Set("hot-reload-timeout", "20s"))
 	require.NoError(t, cmd.Flags().Set("gateway-config-port", "9181"))
 	g := gatewayOf(t, manifest.MigrationTypeReversibleStatic)
 	require.NoError(t, applyPolicyOverrides(cmd, g))
 	assert.Equal(t, manifest.ReversibleStaticPolicies{
-		LagThreshold:     5,
-		ReverseBatchSize: 2,
-		RolloutTimeout:   3 * time.Minute,
-		CommonPolicies:   manifest.CommonPolicies{HotReloadTimeout: 20 * time.Second, GatewayConfigPort: 9181},
+		LagThreshold:   5,
+		RolloutTimeout: 3 * time.Minute,
+		CommonPolicies: manifest.CommonPolicies{HotReloadTimeout: 20 * time.Second, GatewayConfigPort: 9181},
 	}, g.Spec.ReversibleStaticMigration.Policies)
 
 	cmd = newExecuteCmd(t)
-	require.NoError(t, cmd.Flags().Set("reverse-batch-size", "0"))
+	require.NoError(t, cmd.Flags().Set("lag-threshold", "0"))
 	g = gatewayOf(t, manifest.MigrationTypeReversibleStatic)
-	g.Spec.ReversibleStaticMigration.Policies = manifest.ReversibleStaticPolicies{LagThreshold: 4, ReverseBatchSize: 9}
+	g.Spec.ReversibleStaticMigration.Policies = manifest.ReversibleStaticPolicies{LagThreshold: 4, RolloutTimeout: time.Minute}
 	require.NoError(t, applyPolicyOverrides(cmd, g))
-	assert.Equal(t, 0, g.Spec.ReversibleStaticMigration.Policies.ReverseBatchSize)
-	assert.Equal(t, 4, g.Spec.ReversibleStaticMigration.Policies.LagThreshold)
-
-	cmd = newExecuteCmd(t)
-	require.NoError(t, cmd.Flags().Set("reverse-batch-size", "2"))
-	err := applyPolicyOverrides(cmd, gatewayOf(t, manifest.MigrationTypeStatic))
-	require.ErrorContains(t, err, "--reverse-batch-size does not apply to a staticMigration (it applies to: reversibleStaticMigration)")
+	assert.Equal(t, 0, g.Spec.ReversibleStaticMigration.Policies.LagThreshold, "an explicit 0 overrides the manifest")
+	assert.Equal(t, time.Minute, g.Spec.ReversibleStaticMigration.Policies.RolloutTimeout)
 
 	for flag, val := range map[string]string{
 		"promote-batch-size":                  "2",

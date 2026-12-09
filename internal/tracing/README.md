@@ -163,7 +163,7 @@ kcp migration cutover execute                       root span, one per command
 └─ migration.run                            kcp.strategy = aao | tbm | d2s | reversible_static, kcp.migration.id, the
    │                                        run's settings (lag threshold, batch size, detection window, workers),
    │                                        plan counts; reversible static: kcp.topics.reverse,
-   │                                        kcp.reverse_batch_size, kcp.backout
+   │                                        kcp.backout
    ├─ migration.started                     ends as it starts, with migration.run's opening attributes: reaches the
    │                                        backend at once, so a run can be listed while migration.run is still open
    ├─ step.<event> …                        kcp.step.from / kcp.step.to; kcp.step.skipped + kcp.step.skip_reason on pass-throughs
@@ -202,7 +202,7 @@ kcp migration cutover execute                       root span, one per command
 | `step.promote` | `kcp.polls`, `kcp.batches`, `kcp.promote_errors`; one `clusterlink.promote_mirror_topics` per batch; `wait.promote_poll` between polls |
 | `wait.offset_sync_drain` | Static pause_offset_sync drain |
 | `wait.retry_backoff` | Between two attempts of a call that failed on a connection error (see Retries) |
-| `step.reverse` | Reversible static: one `clusterlink.reverse_and_start_mirror_topics` per request, and one `clusterlink.list_mirror_topics` re-read of that copy after any per-topic refusal; with `reverseBatchSize` set, one `migplan.check_settled` per poll of each batch and `wait.settle_poll` between them; `wait.reverse_poll` before refused topics are sent again; `kcp.step.skip_reason = nothing_to_reverse` when nothing is left to reverse |
+| `step.reverse` | Reversible static: one `clusterlink.reverse_and_start_mirror_topics` per request, and one `clusterlink.list_mirror_topics` re-read of that copy after any per-topic refusal; `wait.reverse_poll` before refused topics are sent again; `kcp.step.skip_reason = nothing_to_reverse` when nothing is left to reverse |
 | `step.await_settled` | Reversible static: one `migplan.check_settled` per poll, `wait.settle_poll` between them; `kcp.step.skip_reason = nothing_reversing` when nothing is reversing |
 | `rs.gather_plan` | Reversible static verify_fence: re-gathering every fact behind the fence (`migplan.gather_facts`) and re-planning |
 | `rs.validate_reverse` | Reversible static verify_fence: a validate-only `clusterlink.reverse_and_start_mirror_topics` for the topics to reverse; absent when there are none |
