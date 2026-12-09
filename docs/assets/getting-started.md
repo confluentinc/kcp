@@ -136,6 +136,8 @@ Where a command needs a password, this page writes it as an environment variable
 
     A cluster that could not be scanned is reported with a warning and skipped; the rest are still scanned.
 
+    If the brokers are private and your machine cannot reach them, you do not need a bastion host: `--via-lambda` runs the scan from a temporary Lambda function in the cluster's VPC. It requires `--cluster-arn`, and if any cluster fails, nothing is saved, unlike the skip-and-continue behavior above. See [Scan Private MSK Clusters Through a Lambda](scanning-private-msk-clusters.md).
+
 === "Apache Kafka"
 
     Topics, ACLs and consumer groups only:
