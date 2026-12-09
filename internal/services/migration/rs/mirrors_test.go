@@ -113,6 +113,81 @@ func TestAwaitMirrors_Failures(t *testing.T) {
 	}
 }
 
+// mirrorsStuck answers the mirror check with a refusing a, stuck with problem, for every poll in polls (1-based);
+// any other poll has a merely pending, and once past the last stuck poll every mirror is ACTIVE.
+func mirrorsStuck(problem string, polls ...int) (func(context.Context, reconcile.Side, []string) (reconcile.Report, []string, error), *int) {
+	calls := 0
+	return func(context.Context, reconcile.Side, []string) (reconcile.Report, []string, error) {
+		calls++
+		if calls > polls[len(polls)-1] {
+			return reconcile.Report{}, nil, nil
+		}
+		report := refusal(reconcile.RsMirrorsActiveCheckName, problem)
+		for _, p := range polls {
+			if p == calls {
+				report.Stuck = []reconcile.StuckTopic{{Topic: "a", Problem: problem}}
+			}
+		}
+		return report, []string{"a"}, nil
+	}, &calls
+}
+
+func TestAwaitMirrors_ConfirmedStuckTopicFailsAtOnce(t *testing.T) {
+	const problem = "a is not confirmed as mirrored back from the target cluster (lkc-tgt) (target copy ACTIVE, source copy ACTIVE): it is writable on both clusters; someone promoted or failed it over, so the link no longer gives a way back"
+	w := newWorld()
+	mirrors, calls := mirrorsStuck(problem, 1, 2, 3)
+	w.mirrors = mirrors
+	run := newRun(t, w, w.gateway())
+
+	err := run.orch.Execute(context.Background(), planFixture(), Policy{PollInterval: time.Millisecond, MirrorWatchTimeout: time.Hour})
+
+	require.ErrorIs(t, err, ErrMirrorsNotConfirmed)
+	assert.Equal(t, 2, *calls, "fails once two polls agree, without waiting for the deadline")
+	for _, want := range []string{
+		"the mirrors back could not be confirmed ACTIVE on the source cluster (src-id)",
+		"The migration itself is complete: every topic is writable on the target cluster (lkc-tgt) and the gateway routes clients to cc",
+		"the link is not making 1 topic(s) ACTIVE mirrors on the source cluster (src-id), and waiting will not change that:\n" + problem,
+		`so moving back (writableOn "cp") would be refused`,
+		"then re-run the same command to finish the check",
+	} {
+		assert.Contains(t, err.Error(), want)
+	}
+	assert.NotContains(t, err.Error(), "within")
+	assert.Equal(t, StateOffsetSyncRestored, run.state())
+	assert.Contains(t, run.out.String(), "[WARN] "+mirrorsUnconfirmedWarning("cc"))
+}
+
+// One poll can pair rows from two moments, so a topic stuck on a single poll is not a reason to stop.
+func TestAwaitMirrors_StuckOnOnePollKeepsWaiting(t *testing.T) {
+	w := newWorld()
+	mirrors, calls := mirrorsStuck("a is not confirmed as mirrored back: it is writable on both clusters", 1, 3)
+	w.mirrors = mirrors
+	run := newRun(t, w, w.gateway())
+
+	require.NoError(t, run.execute(context.Background(), planFixture()))
+	assert.Equal(t, StateMirrored, run.state())
+	assert.Equal(t, 4, *calls)
+}
+
+// A read failing after a pending poll must not report that poll's topics as the state at the deadline.
+func TestAwaitMirrors_DeadlineAfterReadErrorsNamesTheReadError(t *testing.T) {
+	w := newWorld()
+	calls := 0
+	w.mirrors = func(context.Context, reconcile.Side, []string) (reconcile.Report, []string, error) {
+		if calls++; calls == 1 {
+			return refusal(reconcile.RsMirrorsActiveCheckName, "not yet"), []string{"a"}, nil
+		}
+		return reconcile.Report{}, nil, errors.New("connection reset")
+	}
+	run := newRun(t, w, w.gateway())
+
+	err := run.orch.Execute(context.Background(), planFixture(), Policy{PollInterval: time.Millisecond, MirrorWatchTimeout: 20 * time.Millisecond})
+
+	require.ErrorIs(t, err, ErrMirrorsNotConfirmed)
+	assert.Contains(t, err.Error(), "But kcp could not read the mirrors on the source cluster (src-id): connection reset")
+	assert.NotContains(t, err.Error(), "not ACTIVE mirrors on the source cluster (src-id) yet")
+}
+
 func TestAwaitMirrors_ReadErrorsAreRetried(t *testing.T) {
 	w := newWorld()
 	calls := 0
