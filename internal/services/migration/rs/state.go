@@ -32,8 +32,8 @@ const (
 	EventReverse      = "reverse"
 	EventAwaitSettled = "await_settled"
 	EventSwitch       = "switch"
-	// EventPauseOffsetSync, EventCopyOffsets and EventRestoreOffsetSync pass through unless kcp copies consumer
-	// offsets itself (spec.reversibleStaticMigration.consumerOffsetSync). EventRestoreOffsetSync runs unfenced,
+	// EventPauseOffsetSync and EventRestoreOffsetSync pass through unless the manifest declares the link copies'
+	// offset-sync baseline (spec.reversibleStaticMigration.consumerOffsetSync). EventRestoreOffsetSync runs unfenced,
 	// after the switch or straight after initialize on a rerun with only the restore or the mirrors back left.
 	EventPauseOffsetSync   = "pause_offset_sync"
 	EventCopyOffsets       = "copy_offsets"

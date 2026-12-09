@@ -136,8 +136,8 @@ func reconcileReversible(in ReversibleInput, f ReversibleFacts) *Plan {
 }
 
 // offsetSyncToRestore is every copy whose live consumer.offset.sync.enable
-// differs from its declared baseline, source first; nil when the link copies
-// offsets.
+// differs from its declared baseline, source first; nil when no baseline is
+// declared.
 func offsetSyncToRestore(in ReversibleInput, f ReversibleFacts) []Side {
 	if in.OffsetSync == nil {
 		return nil

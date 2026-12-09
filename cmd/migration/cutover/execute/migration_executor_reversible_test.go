@@ -11,6 +11,7 @@ import (
 	"github.com/confluentinc/kcp/internal/manifest"
 	"github.com/confluentinc/kcp/internal/services/clusterlink"
 	"github.com/confluentinc/kcp/internal/services/gateway"
+	"github.com/confluentinc/kcp/internal/services/groupoffsets"
 	"github.com/confluentinc/kcp/internal/services/migplan"
 	"github.com/confluentinc/kcp/internal/services/migplan/reconcile"
 	"github.com/confluentinc/kcp/internal/services/migration/migrun"
@@ -71,14 +72,34 @@ func (w *reversibleWorld) services(g *manifest.GatewayMigration, _ *gateway.K8sS
 			MirrorsActive: func(context.Context, reconcile.Side, []string) (reconcile.Report, []string, error) {
 				return reconcile.Report{}, nil, nil
 			},
-			SourceLink: link(w.source, in.SourceClusterID),
-			TargetLink: link(w.target, in.TargetClusterID),
+			SourceLink:   link(w.source, in.SourceClusterID),
+			TargetLink:   link(w.target, in.TargetClusterID),
+			SourceGroups: noGroupSide(),
+			TargetGroups: noGroupSide(),
 		},
 		close: func() error {
 			w.closes++
 			return nil
 		},
 	}, nil
+}
+
+var errNoGroupInScope = errors.New("no consumer group is in scope")
+
+// noGroupSide is a cluster's consumer groups that copy_offsets never reaches: the fresh plan names no in-scope group.
+func noGroupSide() rs.GroupSide {
+	return rs.GroupSide{
+		Fetchers:       func() (groupoffsets.GroupOffsetFetcher, func(), error) { return nil, nil, errNoGroupInScope },
+		Committers:     func() (groupoffsets.GroupCommitter, func(), error) { return nil, nil, errNoGroupInScope },
+		Topics:         func(context.Context) ([]string, error) { return nil, errNoGroupInScope },
+		HighWaterMarks: noMarks{},
+	}
+}
+
+type noMarks struct{}
+
+func (noMarks) GetMany(context.Context, []string) (map[string]map[int32]int64, error) {
+	return nil, errNoGroupInScope
 }
 
 func (w *reversibleWorld) deps() executorDependencies {

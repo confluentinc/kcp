@@ -155,18 +155,18 @@ func (e *env) kafka(side string) e2ekit.Cluster {
 // writableOn set, and returns its path and migration id ("rs-<name>").
 func (e *env) writeManifest(t *testing.T, name, writableOn string) (path, id string) {
 	t.Helper()
-	return e.writeManifestWith(t, name, writableOn, nil)
+	return e.writeManifestWith(t, name, writableOn, bothEnabled)
 }
 
 // offsetSyncBaseline is spec.reversibleStaticMigration.consumerOffsetSync's
-// baseline: "enabled" or "disabled" per copy. Declaring it makes kcp copy the
-// consumer offsets itself.
+// baseline: "enabled" or "disabled" per copy. Declaring it makes kcp pause the
+// link's offset sync for the cutover; kcp copies the offsets either way.
 type offsetSyncBaseline struct{ source, target string }
 
 var bothEnabled = &offsetSyncBaseline{"enabled", "enabled"}
 
-// writeManifestWith is writeManifest with kcp copying the offsets when
-// baseline is set.
+// writeManifestWith is writeManifest with baseline declared, or none when it
+// is nil.
 func (e *env) writeManifestWith(t *testing.T, name, writableOn string, baseline *offsetSyncBaseline) (path, id string) {
 	t.Helper()
 	id = "rs-" + name

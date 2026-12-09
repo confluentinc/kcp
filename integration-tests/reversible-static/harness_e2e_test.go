@@ -399,8 +399,9 @@ func (e *env) requireSeedOffsets(t *testing.T, side string, seeds []seed) {
 }
 
 // requireOffsetsCarried asserts each seed's committed offsets on the side
-// entered equal its offsets on the side left. The link's offset sync carries
-// them, so the check waits up to a few sync intervals for them to match.
+// entered equal its offsets on the side left. kcp copies them before the
+// reversal; the check still waits up to a few sync intervals, because a
+// restored sync can briefly move them.
 func (e *env) requireOffsetsCarried(t *testing.T, entered, left string, seeds []seed) {
 	t.Helper()
 	for _, s := range seeds {

@@ -47,8 +47,9 @@ func (p Policy) workers() int {
 	return p.Workers
 }
 
-// kcpCopiesOffsets reports whether the manifest declared the offset-sync baseline, which makes kcp copy offsets.
-func (a *RSActions) kcpCopiesOffsets() bool { return a.deps.Input.OffsetSync != nil }
+// pausesOffsetSync reports whether the manifest declared the offset-sync baseline, which makes kcp pause the link
+// copies' sync for the cutover and restore it after. Without it, the plan refused unless sync is off on both.
+func (a *RSActions) pausesOffsetSync() bool { return a.deps.Input.OffsetSync != nil }
 
 func (a *RSActions) linkConfigs(ctx context.Context, s reconcile.Side) (map[string]string, error) {
 	link := a.deps.Link(s)
@@ -86,11 +87,11 @@ func (a *RSActions) setOffsetSync(ctx context.Context, s reconcile.Side, on bool
 // baseline: a copy left syncing during the cutover would bring back the link's own group-offset copy on the side
 // entered, or pull stale offsets onto the side left once its topics are mirrors. It then reads both copies back
 // until both report it off, so the reversal does not race a config change still propagating. It passes through
-// when the link copies offsets.
+// when no baseline is declared.
 func (a *RSActions) PauseOffsetSync(ctx context.Context, p Policy) error {
-	if !a.kcpCopiesOffsets() {
-		tracing.MarkSkipped(ctx, "link_copies_offsets")
-		a.reporter.Detail("The cluster link copies consumer offsets — nothing to pause")
+	if !a.pausesOffsetSync() {
+		tracing.MarkSkipped(ctx, "pause_not_requested")
+		a.reporter.Detail("Offset-sync pause not requested — nothing to pause")
 		return nil
 	}
 	for _, s := range bothSides {
@@ -135,11 +136,11 @@ func (a *RSActions) PauseOffsetSync(ctx context.Context, p Policy) error {
 // RestoreOffsetSync sets every copy of the link whose consumer offset sync differs from its declared baseline back
 // to it, tries every copy and returns every failure, then reads both copies back until each holds its baseline.
 // Last it warns about a group filter on any copy declared enabled that the plan's rule rejects: kcp never writes the
-// filter, so that is not a failure. It passes through when the link copies offsets.
+// filter, so that is not a failure. It passes through when no baseline is declared.
 func (a *RSActions) RestoreOffsetSync(ctx context.Context, p Policy) error {
-	if !a.kcpCopiesOffsets() {
-		tracing.MarkSkipped(ctx, "link_copies_offsets")
-		a.reporter.Detail("The cluster link copies consumer offsets — nothing to restore")
+	if !a.pausesOffsetSync() {
+		tracing.MarkSkipped(ctx, "pause_not_requested")
+		a.reporter.Detail("Offset-sync pause not requested — nothing to restore")
 		return nil
 	}
 	var errs []error
@@ -225,7 +226,7 @@ func (a *RSActions) warnOnGroupFilters(cfgs map[reconcile.Side]map[string]string
 // landed and the run is already failing, so a failure prints what to set by hand and is returned only for the
 // rollback's span. It ignores cancellation, so a signal after the unfence cannot cut it short.
 func (a *RSActions) restoreOffsetSyncAfterRollback(ctx context.Context, p Policy) error {
-	if !a.kcpCopiesOffsets() {
+	if !a.pausesOffsetSync() {
 		return nil
 	}
 	ctx = context.WithoutCancel(ctx)

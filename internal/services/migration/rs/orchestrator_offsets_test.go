@@ -48,12 +48,20 @@ func indexOfPrefix(t *testing.T, entries []string, prefix string) int {
 	return -1
 }
 
-func TestExecute_LinkManaged_NoConfigCalls(t *testing.T) {
-	w := newWorld()
+func TestExecute_NoBaseline_CopiesWithoutTouchingTheLinkConfig(t *testing.T) {
+	res := planFixture()
+	w := kcpCopying()
+	w.offsetSync = nil
+	w.source.Configs, w.target.Configs = syncConfigs(false), syncConfigs(false)
+	w.plan = rstest.Fresh(res)
+	w.plan.Reversal.InScopeGroups = []string{"g1", "g2"}
 	run := newRun(t, w, w.gateway())
-	require.NoError(t, run.execute(context.Background(), planFixture()))
+	require.NoError(t, run.execute(context.Background(), res))
 	assert.Equal(t, StateMirrored, run.state())
-	assert.Empty(t, w.log.Filter("configs:", "alter:", "fetch:", "hwm:", "commit:"))
+	assert.Empty(t, w.log.Filter("configs:", "alter:"))
+	assert.ElementsMatch(t, []string{"commit:target:g1:a:0=10,b:0=20", "commit:target:g2:a:0=11,b:0=21"}, w.log.Filter("commit:"))
+	assert.Contains(t, run.out.String(), "Offset-sync pause not requested — nothing to pause")
+	assert.Contains(t, run.out.String(), "Offset-sync pause not requested — nothing to restore")
 }
 
 func TestExecute_KcpManaged_HappyPath(t *testing.T) {

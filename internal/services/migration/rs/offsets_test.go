@@ -20,7 +20,7 @@ func copyPolicy() Policy {
 	return Policy{PollInterval: time.Millisecond, OffsetCatchUpTimeout: time.Second, Workers: 2}
 }
 
-// kcpCopying is a world where kcp copies offsets, g1 and g2 committed on the source (the bound side) on a and b,
+// kcpCopying is a world with the offset-sync baseline declared, g1 and g2 committed on the source (the bound side) on a and b,
 // and g1 also on x, which the run does not move.
 func kcpCopying() *world {
 	w := newWorld()
@@ -110,7 +110,6 @@ func TestCopyOffsets_NothingToCopy(t *testing.T) {
 		edit      func(w *world, r *testRun)
 		wantFetch bool
 	}{
-		{name: "link copies offsets", edit: func(w *world, r *testRun) { r.a.deps.Input.OffsetSync = nil }},
 		{name: "back-out", edit: func(w *world, r *testRun) { r.a.reversal.Sides.Writable = r.a.reversal.Sides.Bound }},
 		{name: "no in-scope groups", edit: func(w *world, r *testRun) { r.a.copyGroups = nil }},
 		{name: "commits only off the run's topics", wantFetch: true, edit: func(w *world, r *testRun) {

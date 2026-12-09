@@ -141,14 +141,12 @@ func (d Dependencies) missing() []string {
 			missing = append(missing, l.name+".Config")
 		}
 	}
-	if d.Input.OffsetSync != nil {
-		for _, g := range []struct {
-			name string
-			side GroupSide
-		}{{"SourceGroups", d.SourceGroups}, {"TargetGroups", d.TargetGroups}} {
-			if g.side.Fetchers == nil || g.side.Committers == nil || g.side.Topics == nil || g.side.HighWaterMarks == nil {
-				missing = append(missing, g.name)
-			}
+	for _, g := range []struct {
+		name string
+		side GroupSide
+	}{{"SourceGroups", d.SourceGroups}, {"TargetGroups", d.TargetGroups}} {
+		if g.side.Fetchers == nil || g.side.Committers == nil || g.side.Topics == nil || g.side.HighWaterMarks == nil {
+			missing = append(missing, g.name)
 		}
 	}
 	return missing

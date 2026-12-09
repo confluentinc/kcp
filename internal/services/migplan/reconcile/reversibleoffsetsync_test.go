@@ -7,26 +7,24 @@ import (
 	"testing"
 )
 
-func kcpManaged(in ReversibleInput, source, target bool) ReversibleInput {
+func withBaseline(in ReversibleInput, source, target bool) ReversibleInput {
 	in.OffsetSync = &OffsetSyncBaseline{Source: source, Target: target}
 	return in
 }
 
-func TestReversibleLinkChecks_KcpManaged_SyncOffAccepted(t *testing.T) {
+func TestReversibleLinkChecks_Baseline_SyncOffAccepted(t *testing.T) {
 	f := neverReversedFacts()
-	f.SourceLink.OffsetSyncEnabled = false
-	f.TargetLink.OffsetSyncEnabled = false
-	res := checkReversibleLink(kcpManaged(reversibleInput("cc"), true, true), f)
+	res := checkReversibleLink(withBaseline(reversibleInput("cc"), true, true), f)
 	if r, ok := findCheck(res, rsOffsetSyncCheckName); ok {
-		t.Errorf("kcp copies offsets, so the offset-sync check must not run, got %+v", r)
+		t.Errorf("with a baseline declared kcp pauses sync, so the offset-sync check must not run, got %+v", r)
 	}
 	if r, ok := findCheck(res, rsGroupFilterCheckName); !ok || !r.OK {
 		t.Errorf("want the filter check to pass, got %+v (found %v)", r, ok)
 	}
 }
 
-func TestReversibleLinkChecks_KcpManaged_FilterJudgedOnlyWhereEnabled(t *testing.T) {
-	in := kcpManaged(reversibleInput("cc"), true, false)
+func TestReversibleLinkChecks_Baseline_FilterJudgedOnlyWhereEnabled(t *testing.T) {
+	in := withBaseline(reversibleInput("cc"), true, false)
 
 	f := neverReversedFacts()
 	f.TargetLink.GroupFilters = ""
@@ -42,19 +40,28 @@ func TestReversibleLinkChecks_KcpManaged_FilterJudgedOnlyWhereEnabled(t *testing
 	}
 }
 
-func TestReversibleLinkChecks_LinkManagedUnchanged(t *testing.T) {
+func TestReversibleLinkChecks_NoBaseline(t *testing.T) {
 	f := neverReversedFacts()
-	f.TargetLink.OffsetSyncEnabled = false
+	f.TargetLink.GroupFilters = ""
+	res := checkReversibleLink(reversibleInput("cc"), f)
+	if r, ok := findCheck(res, rsOffsetSyncCheckName); !ok || !r.OK {
+		t.Errorf("sync off on both copies needs no baseline, got %+v (found %v)", r, ok)
+	}
+	if r, ok := findCheck(res, rsGroupFilterCheckName); ok {
+		t.Errorf("with sync off on both copies no filter is judged, got %+v", r)
+	}
+
+	f.TargetLink.OffsetSyncEnabled = true
 	r, ok := findCheck(checkReversibleLink(reversibleInput("cc"), f), rsOffsetSyncCheckName)
-	if !ok || r.OK {
-		t.Errorf("with the link copying offsets, sync off must still refuse, got %+v (found %v)", r, ok)
+	if !ok || r.OK || !strings.Contains(r.Detail, copyLabel(SideTarget)) {
+		t.Errorf("sync on with no baseline declared must refuse, got %+v (found %v)", r, ok)
 	}
 }
 
 const targetMismatchWarning = `the target copy of the link has consumer.offset.sync.enable=false, but spec.reversibleStaticMigration.consumerOffsetSync.baseline.target is "enabled"; kcp sets it to "enabled" at the end of the run`
 
-func TestReconcileReversible_KcpManaged_WarnsOnMismatchAtFreshStart(t *testing.T) {
-	in := kcpManaged(reversibleInput("cc"), true, true)
+func TestReconcileReversible_Baseline_WarnsOnMismatchAtFreshStart(t *testing.T) {
+	in := withBaseline(reversibleInput("cc"), true, true)
 	f := withGroups(neverReversedFacts(), nil)
 	f.TargetLink.OffsetSyncEnabled = false
 	p := ReconcileReversibleStatic(in, f)
@@ -71,13 +78,13 @@ func TestReconcileReversible_KcpManaged_WarnsOnMismatchAtFreshStart(t *testing.T
 	}
 }
 
-func TestReconcileReversible_KcpManaged_RestoreOnlyPlan(t *testing.T) {
-	in := kcpManaged(reversibleInput("cc"), true, true)
+func TestReconcileReversible_Baseline_RestoreOnlyPlan(t *testing.T) {
+	in := withBaseline(reversibleInput("cc"), true, true)
 	f := placedFacts(reversibleGateway("cc", false),
 		map[string]MirrorRow{"a": active, "b": active},
 		map[string]MirrorRow{"a": stopped, "b": stopped},
 		"a", "b")
-	f.TargetLink.OffsetSyncEnabled = false
+	f.SourceLink.OffsetSyncEnabled = true
 	p := ReconcileReversibleStatic(in, f)
 	if p.Report.Refused() || p.NothingToDo || p.Artifacts != nil || p.Reversal == nil {
 		t.Fatalf("want a restore-only plan, got refused=%v nothing=%v artifacts=%v reversal=%+v", p.Report.Refused(), p.NothingToDo, p.Artifacts, p.Reversal)
@@ -95,8 +102,8 @@ func TestReconcileReversible_KcpManaged_RestoreOnlyPlan(t *testing.T) {
 	}
 }
 
-func TestReconcileReversible_KcpManaged_FilterProblemWarnsBehindTheFence(t *testing.T) {
-	in := kcpManaged(reversibleInput("cc"), true, true)
+func TestReconcileReversible_Baseline_FilterProblemWarnsBehindTheFence(t *testing.T) {
+	in := withBaseline(reversibleInput("cc"), true, true)
 	f := withGroups(neverReversedFacts(), nil)
 	f.Gateway = reversibleGateway("cp", true)
 	f.SourceLink.GroupFilters = ""
@@ -113,27 +120,13 @@ func TestReconcileReversible_KcpManaged_FilterProblemWarnsBehindTheFence(t *test
 	}
 }
 
-func TestReconcileReversible_FilterProblemRefusesUnlessFencedAndKcpManaged(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		in     ReversibleInput
-		fenced bool
-	}{
-		{"kcp copies offsets, not fenced", kcpManaged(reversibleInput("cc"), true, true), false},
-		{"link copies offsets, fenced", reversibleInput("cc"), true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := withGroups(neverReversedFacts(), nil)
-			if tc.fenced {
-				f.Gateway = reversibleGateway("cp", true)
-			}
-			f.SourceLink.GroupFilters = ""
-			p := ReconcileReversibleStatic(tc.in, f)
-			r, ok := findCheck(p.Report.Preconditions, rsGroupFilterCheckName)
-			if !p.Report.Refused() || !ok || r.OK {
-				t.Errorf("want a refusal on the filter check, got refused=%v check=%+v (found %v)", p.Report.Refused(), r, ok)
-			}
-		})
+func TestReconcileReversible_FilterProblemRefusesUnlessFenced(t *testing.T) {
+	f := withGroups(neverReversedFacts(), nil)
+	f.SourceLink.GroupFilters = ""
+	p := ReconcileReversibleStatic(withBaseline(reversibleInput("cc"), true, true), f)
+	r, ok := findCheck(p.Report.Preconditions, rsGroupFilterCheckName)
+	if !p.Report.Refused() || !ok || r.OK {
+		t.Errorf("want a refusal on the filter check, got refused=%v check=%+v (found %v)", p.Report.Refused(), r, ok)
 	}
 }
 

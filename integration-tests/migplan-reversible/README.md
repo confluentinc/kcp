@@ -21,7 +21,8 @@ can't affect the one-way link of `integration-tests/migplan`.
 - `rev.a` and `rev.b` (3 partitions) on the source.
 - `rev-link`, created on both clusters with `link.mode=BIDIRECTIONAL`,
   `consumer.offset.sync.enable=true`, `consumer.offset.sync.ms=5000` and the
-  single `*` `LOCAL_MIRROR` group filter. Dest's copy reaches the source at
+  single `*` `LOCAL_MIRROR` group filter (the manifest declares both copies'
+  baseline `enabled`). Dest's copy reaches the source at
   `source:29092`, the source's copy reaches dest at `dest:39092`.
 - `rev.a` and `rev.b` mirrored on dest, ACTIVE; the source copy has no rows.
 - 100 records on `rev.a`, and group `g-rev` committed part way on the source.
@@ -56,18 +57,18 @@ of the link.
 | `TestReversibleRefusesWrongSourceClusterLive` | `spec.source.bootstrapServers` reaches dest, not the pinned source cluster |
 | `TestReversibleRefusesHalfCreatedLinkLive` | `rev-half` was never created on the source cluster |
 | `TestReversibleRefusesBrokenLinkLive` | the target copy's `bootstrap.servers` can't resolve, so it reports a `link_error` |
-| `TestReversibleRefusesOffsetSyncOffLive` | offset sync off on the source copy |
+| `TestReversibleRefusesOffsetSyncOnWithoutBaselineLive` | offset sync on with no `consumerOffsetSync` baseline declared |
 | `TestReversibleRefusesNonStarFilterLive` | a prefixed group filter on the source copy |
 | `TestReversibleRefusesActiveGroupOnEnteredSideLive` | `g-rev` has members directly on dest |
 | `TestReversibleRefusesOffLinkCommitsLive` | `g-offlink` commits on a source topic off the link |
-| `TestKcpManagedPauseAndRestoreLeaveTheLinkAsItWasLive` | kcp's own pause and restore on both copies: only `consumer.offset.sync.enable` changes, the stored filter survives byte for byte, and every link config ends as it started |
-| `TestKcpManagedSyncStopsWhilePausedAndResumesAfterRestoreLive` | while kcp has sync paused, a source commit never reaches dest; after the restore the link carries it |
-| `TestKcpManagedAdminCommitOnAPausedMirrorLive` | with sync paused, an admin commit on dest's mirror of `rev.a` is accepted, as copy_offsets needs |
-| `TestKcpManagedAcceptsSyncOffLive` | with `consumerOffsetSync` declared, a copy with sync off plans with a warning and an owed restore |
-| `TestKcpManagedRestoreOnlyLive` | both topics on `cc`, the source copy left paused: the plan is the restore alone |
-| `TestKcpManagedBadFilterWarnsOnlyBehindTheFenceLive` | a prefixed filter refuses a fresh run, but behind kcp's fence it is a warning |
+| `TestPauseAndRestoreLeaveTheLinkAsItWasLive` | kcp's own pause and restore on both copies: only `consumer.offset.sync.enable` changes, the stored filter survives byte for byte, and every link config ends as it started |
+| `TestSyncStopsWhilePausedAndResumesAfterRestoreLive` | while kcp has sync paused, a source commit never reaches dest; after the restore the link carries it |
+| `TestAdminCommitOnAPausedMirrorLive` | with sync paused, an admin commit on dest's mirror of `rev.a` is accepted, as copy_offsets needs |
+| `TestReversibleAcceptsSyncOffWithBaselineLive` | with `consumerOffsetSync` declared, a copy with sync off plans with a warning and an owed restore |
+| `TestReversibleRestoreOnlyLive` | both topics on `cc`, the source copy left paused: the plan is the restore alone |
+| `TestReversibleBadFilterWarnsOnlyBehindTheFenceLive` | a prefixed filter refuses a fresh run, but behind kcp's fence it is a warning |
 
-The `TestKcpManaged…` tests that watch offsets arrive turn off `rev-half`'s offset sync for their duration. Before
+The pause tests that watch offsets arrive turn off `rev-half`'s offset sync for their duration. Before
 CP 8.3 a link's offset sync writes to every mirror topic on its cluster, whichever link owns it, so on cp-server
 8.1.2 `rev-half` would keep syncing `rev.a`'s groups while kcp has `rev-link` paused.
 

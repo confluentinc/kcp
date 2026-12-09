@@ -24,14 +24,6 @@ import (
 // offsetSyncInterval is the link's consumer.offset.sync.ms (setup.sh).
 const offsetSyncInterval = 5 * time.Second
 
-func kcpCopiesOffsets(source, target string) func(*manifest.GatewayMigration) {
-	return func(g *manifest.GatewayMigration) {
-		g.Spec.ReversibleStaticMigration.ConsumerOffsetSync = &manifest.ReversibleOffsetSync{
-			Baseline: manifest.ReversibleOffsetSyncBaseline{Source: source, Target: target},
-		}
-	}
-}
-
 func linkCopy(rest, clusterID string) rs.LinkCopy {
 	return rs.LinkCopy{
 		Client: clusterlink.NewConfluentCloudService(http.DefaultClient),
@@ -102,7 +94,7 @@ func without(cfg map[string]string, key string) map[string]string {
 // kcp's pause and restore write only consumer.offset.sync.enable, one key per call. cp-server keeps the stored
 // group filter while sync is off and every other link config stays as it was, so the restore leaves both copies
 // exactly as they started: what kcp relies on to never snapshot or rewrite the filter.
-func TestKcpManagedPauseAndRestoreLeaveTheLinkAsItWasLive(t *testing.T) {
+func TestPauseAndRestoreLeaveTheLinkAsItWasLive(t *testing.T) {
 	before := map[string]map[string]string{
 		"source": linkConfigs(t, sourceREST, sourceClusterID),
 		"dest":   linkConfigs(t, destREST, destClusterID),
@@ -178,7 +170,7 @@ func deleteGroup(t *testing.T, group string) {
 // While kcp has sync paused, a commit on the source doesn't reach dest's mirror of rev.a; once kcp restores it, the
 // link carries it within a few sync intervals. The pause is what stops the link's own copy, and the restore is what
 // brings back the * filter's sync.
-func TestKcpManagedSyncStopsWhilePausedAndResumesAfterRestoreLive(t *testing.T) {
+func TestSyncStopsWhilePausedAndResumesAfterRestoreLive(t *testing.T) {
 	const group = "g-kcp-resume"
 	t.Cleanup(func() { deleteGroup(t, group) })
 	withoutRevHalfSync(t)
@@ -196,7 +188,7 @@ func TestKcpManagedSyncStopsWhilePausedAndResumesAfterRestoreLive(t *testing.T) 
 
 // With dest's copy paused, an admin commit for an empty group on dest's mirror of rev.a is accepted and reads back:
 // how copy_offsets writes the groups to the side entered before the reversal.
-func TestKcpManagedAdminCommitOnAPausedMirrorLive(t *testing.T) {
+func TestAdminCommitOnAPausedMirrorLive(t *testing.T) {
 	const group = "g-kcp-copy"
 	t.Cleanup(func() { deleteGroup(t, group) })
 	require.Equal(t, "ACTIVE", mirrorStatus(t, destREST, destClusterID, "rev.a"))
@@ -209,10 +201,10 @@ func TestKcpManagedAdminCommitOnAPausedMirrorLive(t *testing.T) {
 	require.NoError(t, a.RestoreOffsetSync(t.Context(), offsetSyncPolicy()))
 }
 
-// With kcp copying offsets, a copy with sync off is not a refusal: the plan warns and owes the restore.
-func TestKcpManagedAcceptsSyncOffLive(t *testing.T) {
+// With the baseline declared, a copy with sync off is not a refusal: the plan warns and owes the restore.
+func TestReversibleAcceptsSyncOffWithBaselineLive(t *testing.T) {
 	alterLinkConfig(t, sourceREST, sourceClusterID, manifest.LinkConfigOffsetSyncEnable, "false")
-	res, _ := reconcileWith(t, loadManifest(t, kcpCopiesOffsets("enabled", "enabled")), "testdata/gateway-bound-cp.yaml")
+	res, _ := reconcileWith(t, loadManifest(t, nil), "testdata/gateway-bound-cp.yaml")
 	requirePlan(t, res)
 	assert.Contains(t, strings.Join(res.Report.Warnings, "\n"), "the source copy of the link has consumer.offset.sync.enable=false")
 	assert.True(t, res.RestoreOffsetSync)
@@ -220,22 +212,22 @@ func TestKcpManagedAcceptsSyncOffLive(t *testing.T) {
 
 // Both topics already writable on cc with the route there and unfenced, but the source copy left paused: the plan
 // is the restore alone.
-func TestKcpManagedRestoreOnlyLive(t *testing.T) {
+func TestReversibleRestoreOnlyLive(t *testing.T) {
 	reverseAndSettle(t, false, "rev.a", "rev.b")
 	alterLinkConfig(t, sourceREST, sourceClusterID, manifest.LinkConfigOffsetSyncEnable, "false")
-	res, _ := reconcileWith(t, loadManifest(t, kcpCopiesOffsets("enabled", "enabled")), "testdata/gateway-bound-cc.yaml")
+	res, _ := reconcileWith(t, loadManifest(t, nil), "testdata/gateway-bound-cc.yaml")
 	rev := requirePlan(t, res)
 	assert.True(t, rev.RestoreOnly(), "reversal %+v", rev)
 	assert.Equal(t, []reconcile.Side{reconcile.SideSource}, rev.RestoreOffsetSync)
 	assert.True(t, res.RestoreOffsetSync)
 }
 
-// A filter the plan rejects refuses a fresh run even when kcp copies offsets, but behind kcp's fence it is a warning,
+// A filter the plan rejects on a copy declared enabled refuses a fresh run, but behind kcp's fence it is a warning,
 // so a rerun can still finish and unfence.
-func TestKcpManagedBadFilterWarnsOnlyBehindTheFenceLive(t *testing.T) {
+func TestReversibleBadFilterWarnsOnlyBehindTheFenceLive(t *testing.T) {
 	alterLinkConfig(t, sourceREST, sourceClusterID, manifest.LinkConfigOffsetGroupFilters,
 		`{"groupFilters":[{"name":"g-","patternType":"PREFIXED","filterType":"INCLUDE","topicTypes":["LOCAL_MIRROR"]}]}`)
-	g := loadManifest(t, kcpCopiesOffsets("enabled", "enabled"))
+	g := loadManifest(t, nil)
 
 	res, _ := reconcileWith(t, g, "testdata/gateway-bound-cp.yaml")
 	requireRefusedWith(t, res, "only the * filter")

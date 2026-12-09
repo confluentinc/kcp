@@ -46,13 +46,13 @@ func (e *env) commitWhilePaused(t *testing.T, before linkSnapshot, side, prefix 
 	return seeds
 }
 
-// TestKcpManaged_Baseline is TestReversible_Baseline with kcp copying the
-// offsets. Each flip is held after offset_sync_paused to commit new offsets on
+// TestSyncPaused_Baseline is TestReversible_Baseline with each flip's offsets
+// checked exactly. Each flip is held after offset_sync_paused to commit new offsets on
 // the side left, which only kcp can carry: they must land on the side entered
 // exactly. Between the flips, offsets committed on the destination must reach
 // the source, so the restore brought the * filter's sync back. Both copies'
 // link configs end as they started.
-func TestKcpManaged_Baseline(t *testing.T) {
+func TestSyncPaused_Baseline(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	e.reset(t, ctx)
@@ -84,12 +84,12 @@ func TestKcpManaged_Baseline(t *testing.T) {
 	e.requireLinkAsBefore(t, before, "after the flip back")
 }
 
-// TestKcpManaged_FailAt fails one step of a run toward the destination with kcp
-// copying the offsets. A rollback (before the line) also restores offset sync;
+// TestSyncPaused_FailAt fails one step of a run toward the destination with
+// offset sync paused. A rollback (before the line) also restores offset sync;
 // a kept fence (past the line, or a failed switch) keeps it paused for the
 // re-run; a failed restore leaves the route switched and says so. A plain
 // re-run then finishes, with the offsets carried and the link as it started.
-func TestKcpManaged_FailAt(t *testing.T) {
+func TestSyncPaused_FailAt(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		step   string
@@ -134,10 +134,10 @@ func TestKcpManaged_FailAt(t *testing.T) {
 	}
 }
 
-// TestKcpManaged_DeclaredDisabledStaysOff: the source copy starts with offset
+// TestSyncPaused_DeclaredDisabledStaysOff: the source copy starts with offset
 // sync off and is declared disabled. kcp copies the offsets on the flip and
 // never turns that copy's sync on; the destination copy is paused and restored.
-func TestKcpManaged_DeclaredDisabledStaysOff(t *testing.T) {
+func TestSyncPaused_DeclaredDisabledStaysOff(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	e.reset(t, ctx)

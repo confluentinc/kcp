@@ -90,7 +90,7 @@ func (w *flipWatcher) stop() routeconversion.Windows {
 // runFlip runs a migration that makes every topic writable on to with the
 // clients running, checks the world it leaves and that the group is Stable on
 // to, lets the clients run on, and returns the watcher's windows. With baseline
-// set, kcp copies the offsets.
+// set, kcp pauses the link's offset sync for each flip.
 func (e *env) runFlip(t *testing.T, ctx context.Context, name, to string, baseline *offsetSyncBaseline) routeconversion.Windows {
 	t.Helper()
 	domain := e.domainOf(to)
@@ -174,19 +174,25 @@ func (e *env) checkRoundTrip(t *testing.T, producers map[string]*e2ekit.Client, 
 
 // TestContinuousClients_RoundTrip: a producer per link topic and a group of 2
 // consumers on rs-topic-001 run through the gateway across a flip to the
-// destination and a flip back.
-func TestContinuousClients_RoundTrip(t *testing.T) { roundTrip(t, "", nil) }
+// destination and a flip back, with kcp pausing the link's offset sync for
+// each. The group must miss nothing across either flip and the link must end as
+// it started.
+func TestContinuousClients_RoundTrip(t *testing.T) { roundTrip(t, "", bothEnabled) }
 
-// TestKcpManaged_ContinuousClients_RoundTrip is the same round trip with kcp
-// copying the consumer offsets: the group must miss nothing across either flip
-// and the link must end as it started.
-func TestKcpManaged_ContinuousClients_RoundTrip(t *testing.T) { roundTrip(t, "kcp-", bothEnabled) }
+// TestSyncOff_ContinuousClients_RoundTrip is the same round trip with offset
+// sync off on both copies from the start and no baseline declared: kcp copies
+// the offsets without touching the link's config.
+func TestSyncOff_ContinuousClients_RoundTrip(t *testing.T) { roundTrip(t, "syncoff-", nil) }
 
 func roundTrip(t *testing.T, prefix string, baseline *offsetSyncBaseline) {
 	t.Helper()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.reset(t, ctx)
+	if baseline == nil {
+		e.setOffsetSync(t, ctx, sourceSide, false)
+		e.setOffsetSync(t, ctx, destSide, false)
+	}
 	before := e.snapshotLink(t)
 	dir := e.WorkDir(t)
 	topic := e.topic(1)

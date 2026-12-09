@@ -230,9 +230,10 @@ type ReversibleStaticPolicies struct {
 type ReversibleStaticMigration struct {
 	Route      ReversibleRouteRef `yaml:"route" json:"route"`
 	WritableOn string             `yaml:"writableOn" json:"writableOn"`
-	// ConsumerOffsetSync, when set, makes kcp copy consumer offsets across the
-	// flip itself, with the link's offset sync off on both copies for the
-	// cutover. Nil leaves offsets to the link.
+	// ConsumerOffsetSync, when set, makes kcp pause the link's offset sync on
+	// both copies for the cutover and restore each to its declared baseline.
+	// Nil requires sync off on both copies. kcp copies consumer offsets across
+	// the flip itself either way.
 	ConsumerOffsetSync *ReversibleOffsetSync    `yaml:"consumerOffsetSync,omitempty" json:"consumerOffsetSync,omitempty"`
 	TopicGroup         []TopicGroupEntry        `yaml:"topicGroup" json:"topicGroup"`
 	Policies           ReversibleStaticPolicies `yaml:"policies,omitempty" json:"policies,omitempty"`

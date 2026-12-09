@@ -19,7 +19,7 @@ const (
 	rsHealthyCheckName       = "cluster link is healthy on both copies"
 	rsBidirectionalCheckName = "cluster link is bidirectional on both copies"
 	rsNoPrefixCheckName      = "cluster link has no prefix on either copy"
-	rsOffsetSyncCheckName    = "consumer offset sync is on for both copies"
+	rsOffsetSyncCheckName    = "consumer offset sync is off on both copies unless its baseline is declared"
 	rsGroupFilterCheckName   = "consumer offset group filter is the single * LOCAL_MIRROR entry on both copies"
 	rsGroupFilterFix         = GroupFilterFix
 	rsSectionKey             = "reversibleStaticMigration"
@@ -107,9 +107,10 @@ func checkReversibleRoute(in ReversibleInput, f ReversibleFacts) []PreconditionR
 // checkReversibleLink runs the identity and link checks, in order: both copies
 // exist; each cluster is the one the manifest pins; each copy points at the
 // other cluster and both are one link; then each copy is healthy,
-// bidirectional, unprefixed, syncs offsets and carries the * group filter. A
-// missing copy stops it after the cluster checks. Every ID check fails closed
-// on an empty value.
+// bidirectional and unprefixed. kcp copies consumer offsets itself, so without
+// a declared baseline each copy must have offset sync off; with one, each copy
+// declared enabled must carry the * group filter. A missing copy stops it after
+// the cluster checks. Every ID check fails closed on an empty value.
 func checkReversibleLink(in ReversibleInput, f ReversibleFacts) []PreconditionResult {
 	var missing []string
 	for _, s := range bothSides {
@@ -183,11 +184,12 @@ func checkReversibleLink(in ReversibleInput, f ReversibleFacts) []PreconditionRe
 		}),
 	)
 	if in.OffsetSync == nil {
-		res = append(res, perCopy(rsOffsetSyncCheckName, func(c LinkCopy) string {
-			if c.OffsetSyncEnabled {
+		return append(res, perCopy(rsOffsetSyncCheckName, func(c LinkCopy) string {
+			if !c.OffsetSyncEnabled {
 				return ""
 			}
-			return "does not have consumer.offset.sync.enable=true, so consumer offsets would not follow a reversal"
+			return "has consumer.offset.sync.enable=true; kcp copies consumer offsets itself, so turn it off, or declare " +
+				rsSectionKey + ".consumerOffsetSync.baseline so kcp pauses it for the cutover and restores it afterwards"
 		}))
 	}
 
@@ -202,13 +204,12 @@ func checkReversibleLink(in ReversibleInput, f ReversibleFacts) []PreconditionRe
 }
 
 // groupFilterProblems names every copy whose filter breaks GroupFilterProblem's
-// rule. With kcp copying offsets, a filter matters only on a copy that syncs
-// between flips, which its declared baseline says, not its live value: kcp
-// turns sync off mid-cutover.
+// rule. A filter matters only on a copy that syncs between flips, which its
+// declared baseline says, not its live value: kcp turns sync off mid-cutover.
 func groupFilterProblems(in ReversibleInput, f ReversibleFacts) []string {
 	var problems []string
 	for _, s := range bothSides {
-		if in.OffsetSync != nil && !in.OffsetSync.Enabled(s) {
+		if in.OffsetSync == nil || !in.OffsetSync.Enabled(s) {
 			continue
 		}
 		if p := GroupFilterProblem(f.Link(s).GroupFilters); p != "" {
@@ -218,9 +219,9 @@ func groupFilterProblems(in ReversibleInput, f ReversibleFacts) []string {
 	return problems
 }
 
-// filterIsWarningOnly is true when kcp copies offsets and the route carries
-// kcp's fence: the filter plays no part in finishing this cutover, and refusing
-// would keep the clients fenced over a setting kcp never writes.
+// filterIsWarningOnly is true when the route carries kcp's fence: the filter
+// plays no part in finishing this cutover, and refusing would keep the clients
+// fenced over a setting kcp never writes.
 func filterIsWarningOnly(in ReversibleInput, f ReversibleFacts) bool {
 	return in.OffsetSync != nil && f.Gateway != nil && f.Gateway.Route != nil && hasKcpStaticFence(f.Gateway.Route.Raw)
 }

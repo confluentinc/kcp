@@ -691,7 +691,7 @@ func TestExecute_MissingDependenciesFailBeforeAnyStep(t *testing.T) {
 		err := o.Execute(context.Background(), planFixture(), testPolicy())
 
 		require.EqualError(t, err, "the reversible static migration is missing dependencies: "+
-			"Input.Route, Gather, ReadyToUnfence, Settled, MirrorsActive, SourceLink.Client, SourceLink.Config, TargetLink.Client, TargetLink.Config, GatewayService")
+			"Input.Route, Gather, ReadyToUnfence, Settled, MirrorsActive, SourceLink.Client, SourceLink.Config, TargetLink.Client, TargetLink.Config, SourceGroups, TargetGroups, GatewayService")
 		assert.Equal(t, StateUninitialized, o.fsm.Current())
 	})
 	t.Run("a link config without its link name", func(t *testing.T) {

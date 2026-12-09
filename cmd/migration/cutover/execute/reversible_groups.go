@@ -14,7 +14,7 @@ import (
 	"github.com/confluentinc/kcp/internal/types"
 )
 
-// newReversibleGroupSide builds one cluster's consumer-group legs for a reversible run whose offsets kcp copies:
+// newReversibleGroupSide builds one cluster's consumer-group legs for a reversible run's offset copy:
 // one consumer-group client per pool worker over conn, topics' listing, and a high-water-mark sweep over a client
 // that never auto-creates a topic. Nothing is dialled until a step uses it, so a run that copies nothing (a
 // back-out, no groups) opens no extra connection. The returned func closes the sweep client if one was opened.

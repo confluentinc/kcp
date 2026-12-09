@@ -76,17 +76,13 @@ func liveMembersAware(newCommitter groupoffsets.CommitterFactory, cluster string
 
 // CopyOffsets copies the in-scope groups' committed offsets on the run's topics from the side the route is bound
 // to onto the side being entered, before any reverse-and-start, so that a failure can still roll back. With the
-// link's offset sync paused and the clients fenced, the bound side's offsets are final. It waits, bounded, until
-// the side entered holds every offset it would write, which means its mirrors caught up behind the fence; a topic
-// or partition missing there fails at once. Offsets written here do nothing until the switch, because group
-// coordination follows the route. It passes through when the link copies offsets, on a back-out (the clients stay
-// on the cluster holding their groups), and when no group has committed on the run's topics.
+// link's offset sync off (paused, or off from the start) and the clients fenced, the bound side's offsets are
+// final. It waits, bounded, until the side entered holds every offset it would write, which means its mirrors
+// caught up behind the fence; a topic or partition missing there fails at once. Offsets written here do nothing
+// until the switch, because group coordination follows the route. It passes through on a back-out (the clients
+// stay on the cluster holding their groups) and when no group has committed on the run's topics.
 func (a *RSActions) CopyOffsets(ctx context.Context, config *migrun.MigrationConfig, p Policy) error {
 	switch {
-	case !a.kcpCopiesOffsets():
-		tracing.MarkSkipped(ctx, "link_copies_offsets")
-		a.reporter.Detail("The cluster link copies consumer offsets — nothing to copy")
-		return nil
 	case a.reversal.Sides.Bound == a.reversal.Sides.Writable:
 		tracing.MarkSkipped(ctx, "back_out")
 		a.reporter.Detail("A back-out keeps the clients on the cluster that holds their groups — nothing to copy")

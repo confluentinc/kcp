@@ -351,24 +351,19 @@ func buildReversibleServices(g *manifest.GatewayMigration, gw *gateway.K8sServic
 		_ = fullCloser.Close()
 		return reversibleServices{}, err
 	}
-	var sourceGroups, targetGroups rs.GroupSide
-	closeGroups := func() error { return nil }
-	if g.Spec.ReversibleStaticMigration.ConsumerOffsetSync != nil {
-		srcConn, err := sourceConn(g)
-		if err != nil {
-			_ = errors.Join(unfenceCloser.Close(), fullCloser.Close())
-			return reversibleServices{}, err
-		}
-		dstConn, err := destinationConn(g)
-		if err != nil {
-			_ = errors.Join(unfenceCloser.Close(), fullCloser.Close())
-			return reversibleServices{}, err
-		}
-		var closeSource, closeTarget func() error
-		sourceGroups, closeSource = newReversibleGroupSide(srcConn, full.Source, "source")
-		targetGroups, closeTarget = newReversibleGroupSide(dstConn, full.Target, "destination")
-		closeGroups = func() error { return errors.Join(closeSource(), closeTarget()) }
+	srcConn, err := sourceConn(g)
+	if err != nil {
+		_ = errors.Join(unfenceCloser.Close(), fullCloser.Close())
+		return reversibleServices{}, err
 	}
+	dstConn, err := destinationConn(g)
+	if err != nil {
+		_ = errors.Join(unfenceCloser.Close(), fullCloser.Close())
+		return reversibleServices{}, err
+	}
+	sourceGroups, closeSource := newReversibleGroupSide(srcConn, full.Source, "source")
+	targetGroups, closeTarget := newReversibleGroupSide(dstConn, full.Target, "destination")
+	closeGroups := func() error { return errors.Join(closeSource(), closeTarget()) }
 
 	return reversibleServices{
 		deps: rs.Dependencies{

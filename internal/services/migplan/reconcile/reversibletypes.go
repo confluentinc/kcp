@@ -65,9 +65,10 @@ type ReversibleInput struct {
 	SourceDomain, TargetDomain       string
 	WritableOn                       string
 	SourceClusterID, TargetClusterID string
-	// OffsetSync, when set, means kcp copies consumer offsets itself and each
-	// copy of the link is restored to its declared consumer.offset.sync.enable
-	// at the end of a run. Nil leaves offsets to the link.
+	// OffsetSync, when set, is each link copy's declared
+	// consumer.offset.sync.enable: kcp pauses sync for the cutover and restores
+	// each copy to it at the end of a run. Nil means sync must be off on both
+	// copies. kcp copies consumer offsets itself either way.
 	OffsetSync *OffsetSyncBaseline
 }
 
@@ -171,7 +172,7 @@ type Reversal struct {
 	InScopeGroups  []string
 	// RestoreOffsetSync is every copy of the link whose live
 	// consumer.offset.sync.enable differs from its declared baseline, source
-	// first; only kcp-copied offsets set it.
+	// first; only a declared baseline sets it.
 	RestoreOffsetSync []Side
 }
 

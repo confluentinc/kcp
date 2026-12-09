@@ -207,7 +207,7 @@ func TestRunReversible_AttachesGatewayYAMLAndGeneration(t *testing.T) {
 func TestRunReversible_BackOutWithTopicGapRefuses(t *testing.T) {
 	healthy := func(remote string, rows map[string]reconcile.MirrorRow) reconcile.LinkCopy {
 		return reconcile.LinkCopy{Found: true, LinkID: "link-1", RemoteClusterID: remote, LinkError: "NO_ERROR",
-			Mode: "BIDIRECTIONAL", OffsetSyncEnabled: true, GroupFilters: starGroupFilter, Rows: rows}
+			Mode: "BIDIRECTIONAL", GroupFilters: starGroupFilter, Rows: rows}
 	}
 	fk := newRevFakes(revGatewayConfig("cp", true))
 	fk.providers.SourceLink = &fakeLinkCopy{c: healthy("tgt-id", map[string]reconcile.MirrorRow{"a": {Status: reconcile.RowActive, Raw: "ACTIVE"}})}
