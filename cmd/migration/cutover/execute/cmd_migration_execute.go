@@ -233,6 +233,11 @@ func executePlan(
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Route conversion completed: %s — nothing to do: the route is already static on its target domain\n", config.MigrationId)
 			return nil
 		}
+		if t == manifest.MigrationTypeStaticToDynamic {
+			slog.Info("nothing to do: the route is already dynamic on its source domain", "migration_id", config.MigrationId)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Route conversion completed: %s — nothing to do: the route is already dynamic on its source domain\n", config.MigrationId)
+			return nil
+		}
 		slog.Info("nothing to do: no topic in the migration still needs migrating", "migration_id", config.MigrationId)
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Migration completed: %s — nothing to do: no topic in it still needs migrating\n", config.MigrationId)
 		return nil
@@ -243,6 +248,8 @@ func executePlan(
 		return runDynamicBranch(cmd, g, config, reconcileResult, deps)
 	case manifest.MigrationTypeDynamicToStatic:
 		return runConvertBranch(cmd, g, config, reconcileResult, deps)
+	case manifest.MigrationTypeStaticToDynamic:
+		return runToDynamicBranch(cmd, g, config, reconcileResult, deps)
 	default: // manifest.MigrationTypeStatic
 		return runStaticBranch(cmd, g, config, reconcileResult, deps)
 	}
@@ -257,6 +264,8 @@ func planModeFor(t manifest.MigrationType) reconcile.PlanMode {
 		return reconcile.ModeDynamic
 	case manifest.MigrationTypeDynamicToStatic:
 		return reconcile.ModeConvertToStatic
+	case manifest.MigrationTypeStaticToDynamic:
+		return reconcile.ModeConvertToDynamic
 	default:
 		return ""
 	}
