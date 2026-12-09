@@ -456,10 +456,13 @@ func (h *handler) handle(ctx context.Context, ev event) result {
 			skipped := false
 			if name == stepScanClusters {
 				// Matched on the raw text: a masked value must not hide the skip line.
-				if l := warningLine(raw, sources.SkippedClusterMsg); l != "" {
+				if i := warningLineIndex(raw, sources.SkippedClusterMsg); i >= 0 {
 					skipped = true
+					// Mask from the skip line to the end of the step log as one text, so a
+					// secret starting on that line is masked whole, then keep its first line.
+					l, _, _ := strings.Cut(scrub.apply(string(raw[i:])), "\n")
 					// Keep the cause visible even when 40 later lines pushed it out.
-					if l = warnLine(scrub.apply(l)); !slices.Contains(sr.Warnings, l) {
+					if l = warnLine(l); !slices.Contains(sr.Warnings, l) {
 						sr.Warnings = append(sr.Warnings, l)
 						if len(sr.Warnings) > maxWarnings {
 							sr.Warnings = sr.Warnings[1:]
@@ -948,15 +951,27 @@ func stepLog(dir string, off int64, before map[string]bool) []byte {
 // warningLine returns the first WARN line in b with message msg and a cluster= attribute, or "".
 // kcp.log lines are "<date> <time> WARN <message> <k=v>...".
 func warningLine(b []byte, msg string) string {
+	i := warningLineIndex(b, msg)
+	if i < 0 {
+		return ""
+	}
+	l, _, _ := strings.Cut(string(b[i:]), "\n")
+	return l
+}
+
+// warningLineIndex returns the byte offset of the line warningLine matches, or -1.
+func warningLineIndex(b []byte, msg string) int {
+	off := 0
 	for _, l := range strings.Split(string(b), "\n") {
 		// The trailing space only excludes a longer last word (e.g. "skipping clusters"); a longer
 		// message such as "skipping cluster link ..." still matches it, and is excluded by the
 		// cluster= attribute check (it carries link= instead). Attribute order does not matter.
 		if strings.Contains(l, " WARN "+msg+" ") && strings.Contains(l, " "+sources.SkippedClusterAttr+"=") {
-			return l
+			return off
 		}
+		off += len(l) + 1
 	}
-	return ""
+	return -1
 }
 
 // gunzip decompresses a gzipped lumberjack backup (at most its MaxSize, 25 MB, uncompressed).

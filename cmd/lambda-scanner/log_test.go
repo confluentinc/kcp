@@ -276,6 +276,29 @@ echo "2026-01-01T00:00:00Z WARN ` + sources.SkippedClusterMsg + ` cluster=demo e
 	assert.Equal(t, 1, res.Steps[0].ExitCode)
 }
 
+// A multiline secret on the skip line is masked whole, and the line is not added twice.
+func TestHandleScanClustersSkipLineMultilineSecret(t *testing.T) {
+	h, _ := newTestHandler(t, "")
+	script := `#!/bin/sh
+printf '2026-01-01T00:00:00Z WARN ` + sources.SkippedClusterMsg + ` cluster=demo error=MULTI\nLINESECRET tail\n' >> kcp.log
+`
+	require.NoError(t, os.WriteFile(h.kcpPath, []byte(script), 0o755))
+	res := h.handle(context.Background(), event{
+		ClusterArn: testArn, AccessKeyID: "AKIA", SecretAccessKey: "MULTI\nLINESECRET", Region: "us-east-1", Steps: []string{"scan-clusters"},
+		State: json.RawMessage(`{}`), CredentialsYAML: sampleCredentials,
+	})
+	require.Len(t, res.Steps, 1)
+	assert.Equal(t, 1, res.Steps[0].ExitCode)
+	skips := 0
+	for _, w := range res.Steps[0].Warnings {
+		assert.NotContains(t, w, "MULTI")
+		if strings.Contains(w, sources.SkippedClusterMsg) {
+			skips++
+		}
+	}
+	assert.Equal(t, 1, skips)
+}
+
 func TestScrubberMasksEscapedForms(t *testing.T) {
 	var sc scrubber
 	sc.add(`p@ss"w/rd\x`)
