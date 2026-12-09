@@ -17,7 +17,7 @@ func TestTracing_StepSpansUnderTheRunSpan(t *testing.T) {
 	w := newWorld()
 	run := newRun(t, w, w.gateway())
 
-	require.NoError(t, run.orch.Execute(context.Background(), planFixture(), testPolicy()))
+	require.NoError(t, run.execute(context.Background(), planFixture()))
 
 	spans := tracingtest.Spans(rec)
 	runSpan := tracingtest.Find(t, spans, "migration.run")

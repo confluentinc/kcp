@@ -1130,12 +1130,14 @@ func TestApplyPolicyOverrides_ReversibleStatic(t *testing.T) {
 	require.NoError(t, cmd.Flags().Set("rollout-timeout", "3m"))
 	require.NoError(t, cmd.Flags().Set("hot-reload-timeout", "20s"))
 	require.NoError(t, cmd.Flags().Set("gateway-config-port", "9181"))
+	require.NoError(t, cmd.Flags().Set("offset-sync-concurrency", "4"))
 	g := gatewayOf(t, manifest.MigrationTypeReversibleStatic)
 	require.NoError(t, applyPolicyOverrides(cmd, g))
 	assert.Equal(t, manifest.ReversibleStaticPolicies{
-		LagThreshold:   5,
-		RolloutTimeout: 3 * time.Minute,
-		CommonPolicies: manifest.CommonPolicies{HotReloadTimeout: 20 * time.Second, GatewayConfigPort: 9181},
+		LagThreshold:          5,
+		RolloutTimeout:        3 * time.Minute,
+		OffsetSyncConcurrency: 4,
+		CommonPolicies:        manifest.CommonPolicies{HotReloadTimeout: 20 * time.Second, GatewayConfigPort: 9181},
 	}, g.Spec.ReversibleStaticMigration.Policies)
 
 	cmd = newExecuteCmd(t)
@@ -1151,7 +1153,6 @@ func TestApplyPolicyOverrides_ReversibleStatic(t *testing.T) {
 		"detect-unrouted-producers-duration":  "30s",
 		"consumer-offset-sync-drain-duration": "5s",
 		"detect-unrouted-commits-duration":    "30s",
-		"offset-sync-concurrency":             "4",
 	} {
 		t.Run(flag, func(t *testing.T) {
 			cmd := newExecuteCmd(t)

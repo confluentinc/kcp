@@ -3,10 +3,11 @@ package rs
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/IBM/sarama"
-	"github.com/confluentinc/kcp/internal/services/clusterlink"
 	"github.com/confluentinc/kcp/internal/services/migplan"
 	"github.com/confluentinc/kcp/internal/services/migplan/reconcile"
 	"github.com/confluentinc/kcp/internal/services/migration/killpoint"
@@ -28,24 +29,16 @@ func kcpManagedRun(t *testing.T, res *migplan.Result) (*world, *testRun) {
 
 func indexOf(t *testing.T, entries []string, want string) int {
 	t.Helper()
-	for i, e := range entries {
-		if e == want {
-			return i
-		}
-	}
-	t.Fatalf("%q not in %q", want, entries)
-	return -1
+	i := slices.Index(entries, want)
+	require.GreaterOrEqualf(t, i, 0, "%q not in %q", want, entries)
+	return i
 }
 
 func indexOfPrefix(t *testing.T, entries []string, prefix string) int {
 	t.Helper()
-	for i, e := range entries {
-		if len(e) >= len(prefix) && e[:len(prefix)] == prefix {
-			return i
-		}
-	}
-	t.Fatalf("no entry starting %q in %q", prefix, entries)
-	return -1
+	i := slices.IndexFunc(entries, func(e string) bool { return strings.HasPrefix(e, prefix) })
+	require.GreaterOrEqualf(t, i, 0, "no entry starting %q in %q", prefix, entries)
+	return i
 }
 
 func TestExecute_NoBaseline_CopiesWithoutTouchingTheLinkConfig(t *testing.T) {
@@ -151,7 +144,7 @@ func TestExecute_KcpManaged_SettlingOnlyRestoresFirst(t *testing.T) {
 	w.source.Configs, w.target.Configs = syncConfigs(false), syncConfigs(false)
 	run := newRun(t, w, w.gateway())
 
-	require.NoError(t, run.execute(context.Background(), settlingOnly(w)))
+	require.NoError(t, run.execute(context.Background(), settlingOnly()))
 
 	assert.Equal(t, StateMirrored, run.state())
 	log := w.log.Entries()
@@ -162,7 +155,7 @@ func TestExecute_KcpManaged_SettlingOnlyRestoresFirst(t *testing.T) {
 func TestHandleStepFailure_RestoreFailedSaysRouteIsSwitched(t *testing.T) {
 	res := planFixture()
 	w, run := kcpManagedRun(t, res)
-	run.a.deps.SourceLink.Client = &failSecondAlter{Link: w.source}
+	w.source.AlterErrs, w.source.AlterErr = []error{nil}, errors.New("rest unavailable")
 
 	err := run.execute(context.Background(), res)
 
@@ -186,21 +179,6 @@ func TestHandleStepFailure_EarlierRunsFenceRestoresSync(t *testing.T) {
 	unfence := indexOf(t, log, "patch:route")
 	assert.Less(t, unfence, indexOf(t, log, "alter:source:"+syncKey+"=true"))
 	assert.Less(t, unfence, indexOf(t, log, "alter:target:"+syncKey+"=true"))
-}
-
-// failSecondAlter fails every AlterConfigs after the first, so the pause lands and the restore fails.
-type failSecondAlter struct {
-	*rstest.Link
-	calls int
-}
-
-func (f *failSecondAlter) AlterConfigs(ctx context.Context, cfg clusterlink.Config, alterations []clusterlink.ConfigAlteration) error {
-	f.calls++
-	if f.calls > 1 {
-		f.Log.Record("alter:source:" + alterations[0].Name + "=" + alterations[0].Value)
-		return errors.New("rest unavailable")
-	}
-	return f.Link.AlterConfigs(ctx, cfg, alterations)
 }
 
 func TestHandleStepFailure_UnconfirmedFenceRemovalRestoresSync(t *testing.T) {

@@ -60,8 +60,8 @@ type ListResult struct {
 	Err     error
 }
 
-// ReverseCall is one ReverseAndStartMirrorTopics call.
-type ReverseCall struct {
+// reverseCall is one ReverseAndStartMirrorTopics call.
+type reverseCall struct {
 	Config clusterlink.Config
 	Topics []string
 	Opts   clusterlink.ReverseOptions
@@ -83,12 +83,15 @@ type Link struct {
 	Configs map[string]string
 	// StaleReads makes the next StaleReads ListConfigs after each AlterConfigs answer the configs from before it.
 	StaleReads int
-	// AlterErr fails every AlterConfigs, changing nothing.
-	AlterErr error
+	// AlterErrs[i], when non-nil, fails the i-th AlterConfigs, changing nothing. Past its end, AlterErr fails every
+	// AlterConfigs.
+	AlterErrs []error
+	AlterErr  error
 
 	mu       sync.Mutex
+	alters   int
 	lists    []clusterlink.Config
-	reverses []ReverseCall
+	reverses []reverseCall
 	before   map[string]string
 	stale    int
 }
@@ -112,8 +115,13 @@ func (l *Link) AlterConfigs(_ context.Context, _ clusterlink.Config, alterations
 	for _, a := range alterations {
 		l.Log.Record("alter:" + string(l.Side) + ":" + a.Name + "=" + a.Value)
 	}
-	if l.AlterErr != nil {
-		return l.AlterErr
+	err := l.AlterErr
+	if l.alters < len(l.AlterErrs) {
+		err = l.AlterErrs[l.alters]
+	}
+	l.alters++
+	if err != nil {
+		return err
 	}
 	l.before = maps.Clone(l.Configs)
 	if l.Configs == nil {
@@ -143,12 +151,9 @@ func (l *Link) ListMirrorTopics(ctx context.Context, cfg clusterlink.Config) ([]
 }
 
 func (l *Link) ReverseAndStartMirrorTopics(ctx context.Context, cfg clusterlink.Config, topics []string, opts ...clusterlink.ReverseOption) (*clusterlink.ReverseMirrorTopicsResponse, error) {
-	var o clusterlink.ReverseOptions
-	for _, opt := range opts {
-		opt(&o)
-	}
+	o := clusterlink.ApplyReverseOptions(opts...)
 	l.mu.Lock()
-	l.reverses = append(l.reverses, ReverseCall{Config: cfg, Topics: slices.Clone(topics), Opts: o})
+	l.reverses = append(l.reverses, reverseCall{Config: cfg, Topics: slices.Clone(topics), Opts: o})
 	l.mu.Unlock()
 	kind := "reverse:"
 	if o.ValidateOnly {
@@ -245,7 +250,7 @@ func Gateway(log *CallLog, generation int64) *gatewaytest.Fake {
 }
 
 const (
-	GatewayYAML = `apiVersion: platform.confluent.io/v1beta1
+	gatewayYAML = `apiVersion: platform.confluent.io/v1beta1
 kind: Gateway
 metadata:
   name: gateway-initial
@@ -257,22 +262,22 @@ spec:
         name: cp
         bootstrapServerId: SASL_PLAIN
 `
-	FenceYAML = "fence:\n  scope: ALL\n  errorCode: BROKER_NOT_AVAILABLE\n"
-	// RouteOnCC and RouteOnCP are migration-route, unfenced, on each streaming domain.
-	RouteOnCC = "route:\n  name: migration-route\n  endpoint: gateway:9595\n  streamingDomain:\n    name: cc\n    bootstrapServerId: SASL_PLAIN\n"
+	fenceYAML = "fence:\n  scope: ALL\n  errorCode: BROKER_NOT_AVAILABLE\n"
+	// routeOnCC and RouteOnCP are migration-route, unfenced, on each streaming domain.
+	routeOnCC = "route:\n  name: migration-route\n  endpoint: gateway:9595\n  streamingDomain:\n    name: cc\n    bootstrapServerId: SASL_PLAIN\n"
 	RouteOnCP = "route:\n  name: migration-route\n  endpoint: gateway:9595\n  streamingDomain:\n    name: cp\n    bootstrapServerId: SASL_PLAIN\n"
 )
 
 // Plan is a feasible reversible static plan at gateway generation 7: migration-route is bound to cp (the source),
-// unfenced, and every topic is reversed on the target's copy, making cc writable. Nothing is reversed yet.
+// unfenced, and every topic is to be reversed on the target's copy, making cc writable. Nothing is reversed yet.
 func Plan(topics ...string) *migplan.Result {
 	return &migplan.Result{
 		Route:             "migration-route",
 		Mode:              reconcile.ModeReversibleStatic,
-		GatewayYAML:       GatewayYAML,
+		GatewayYAML:       gatewayYAML,
 		PlanBaseline:      7,
-		FenceYAML:         FenceYAML,
-		SwitchoverYAML:    RouteOnCC,
+		FenceYAML:         fenceYAML,
+		SwitchoverYAML:    routeOnCC,
 		RollbackFenceYAML: RouteOnCP,
 		RollbackAllowed:   true,
 		MigrateTopics:     slices.Clone(topics),

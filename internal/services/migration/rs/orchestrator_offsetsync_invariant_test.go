@@ -8,23 +8,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/confluentinc/kcp/internal/services/clusterlink"
 	"github.com/confluentinc/kcp/internal/services/migplan/reconcile"
 	"github.com/confluentinc/kcp/internal/services/migration/killpoint"
-	"github.com/confluentinc/kcp/internal/services/migration/rs/rstest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-var kcpManagedSteps = []string{
-	EventInitialize, EventWaitForLags, EventFence, EventPauseOffsetSync, EventVerifyFence, EventCopyOffsets,
-	EventReverse, EventAwaitSettled, EventSwitch, EventRestoreOffsetSync, EventAwaitMirrors,
-}
-
-var kcpManagedStates = []string{
-	StateInitialized, StateLagsOK, StateFenced, StateOffsetSyncPaused, StateFenceVerified, StateOffsetsCopied,
-	StateReversed, StateSettled, StateSwitched, StateOffsetSyncRestored,
-}
 
 var baselines = map[string]reconcile.OffsetSyncBaseline{
 	"both enabled":                    {Source: true, Target: true},
@@ -65,14 +53,13 @@ func kcpManagedRunWith(t *testing.T, baseline reconcile.OffsetSyncBaseline) (*wo
 	t.Helper()
 	res := planFixture()
 	w, run := kcpManagedRun(t, res)
-	w.offsetSync = &baseline
 	run.a.deps.Input.OffsetSync = &baseline
 	return w, run
 }
 
 func TestExecute_KcpManaged_EveryFailureLeavesSyncAtBaselineOrSaysSo(t *testing.T) {
 	for name, baseline := range baselines {
-		for _, step := range kcpManagedSteps {
+		for _, step := range everyStep {
 			t.Run(name+"/fail at "+step, func(t *testing.T) {
 				t.Setenv(killpoint.FailEnvVar, step)
 				w, run := kcpManagedRunWith(t, baseline)
@@ -80,7 +67,7 @@ func TestExecute_KcpManaged_EveryFailureLeavesSyncAtBaselineOrSaysSo(t *testing.
 				requireOffsetSyncInvariant(t, w, run, baseline, false)
 			})
 		}
-		for _, state := range kcpManagedStates {
+		for _, state := range everyStateBeforeTheLast {
 			t.Run(name+"/cancel after "+state, func(t *testing.T) {
 				t.Setenv(killpoint.EnvVar, state)
 				w, run := kcpManagedRunWith(t, baseline)
@@ -100,7 +87,7 @@ func TestExecute_KcpManaged_EveryFailureLeavesSyncAtBaselineOrSaysSo(t *testing.
 
 func TestExecute_KcpManaged_DeclaredDisabledIsNeverTurnedOn(t *testing.T) {
 	baseline := reconcile.OffsetSyncBaseline{Source: false, Target: true}
-	for _, step := range append([]string{""}, kcpManagedSteps...) {
+	for _, step := range append([]string{""}, everyStep...) {
 		t.Run("fail at "+step, func(t *testing.T) {
 			if step != "" {
 				t.Setenv(killpoint.FailEnvVar, step)
@@ -112,25 +99,10 @@ func TestExecute_KcpManaged_DeclaredDisabledIsNeverTurnedOn(t *testing.T) {
 	}
 }
 
-// failFirstAlter fails the first AlterConfigs on its copy, so the pause fails there and the rollback's restore lands.
-type failFirstAlter struct {
-	*rstest.Link
-	failed bool
-}
-
-func (f *failFirstAlter) AlterConfigs(ctx context.Context, cfg clusterlink.Config, alterations []clusterlink.ConfigAlteration) error {
-	if !f.failed {
-		f.failed = true
-		f.Log.Record("alter:" + string(f.Side) + ":" + alterations[0].Name + "=" + alterations[0].Value)
-		return errors.New("rest unavailable")
-	}
-	return f.Link.AlterConfigs(ctx, cfg, alterations)
-}
-
 func TestExecute_KcpManaged_PauseFailureRollsBackAndRestores(t *testing.T) {
 	res := planFixture()
 	w, run := kcpManagedRun(t, res)
-	run.a.deps.TargetLink.Client = &failFirstAlter{Link: w.target}
+	w.target.AlterErrs = []error{errors.New("rest unavailable")}
 
 	err := run.execute(context.Background(), res)
 

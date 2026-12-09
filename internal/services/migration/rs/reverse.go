@@ -24,16 +24,15 @@ const noAnswer = "no answer from the cluster"
 func (a *RSActions) ReverseSubmitted() bool { return a.reverseSubmitted }
 
 // Reverse sends reverse-and-start for every topic left to reverse in one request, on the copy that becomes
-// writable. A topic the cluster refuses is sent again, up to maxReverseAttempts in all. One request is the fastest
-// way through: the link schedules topics, not requests, and works through them at its own pace, so splitting
-// them only made each request wait out the link's whole cycle inside the fence.
+// writable. A topic the cluster refuses is sent again, up to maxReverseAttempts in all. Splitting the request
+// gains nothing: the link paces the reversal by topic, not by request.
 func (a *RSActions) Reverse(ctx context.Context, config *migrun.MigrationConfig, p Policy) error {
 	if len(a.reversal.Reverse) == 0 {
 		tracing.MarkSkipped(ctx, "nothing_to_reverse")
 		a.reporter.Detail("Nothing left to reverse")
 		return nil
 	}
-	link := a.deps.Link(a.reversal.ReverseOn)
+	link := a.deps.link(a.reversal.ReverseOn)
 	label := a.deps.Input.ClusterLabel(a.reversal.ReverseOn)
 
 	// Every request is past the point of no return, so the CR must still be the one kcp's fence left immediately
@@ -68,7 +67,7 @@ func (a *RSActions) Reverse(ctx context.Context, config *migrun.MigrationConfig,
 		}
 		if len(accepted) > 0 {
 			a.reporter.Success("Reverse-and-start accepted for %d topics on %s", len(accepted), label)
-			remaining = slices.DeleteFunc(slices.Clone(remaining), func(t string) bool { return slices.Contains(accepted, t) })
+			remaining = slices.DeleteFunc(remaining, func(t string) bool { return slices.Contains(accepted, t) })
 		}
 		if exhausted != "" {
 			return fmt.Errorf("topic %s failed reverse-and-start after %d attempts: %s", exhausted, maxReverseAttempts, refused[exhausted])
@@ -87,11 +86,11 @@ func (a *RSActions) Reverse(ctx context.Context, config *migrun.MigrationConfig,
 	return nil
 }
 
-// readAnswer splits batch into the topics resp accepts and those it refuses, with why. A refused topic that
+// readAnswer splits the topics sent into those resp accepts and those it refuses, with why. A refused topic that
 // link's copy already shows reversing was reversed by an earlier request whose answer was lost, so it counts as
 // accepted.
-func (a *RSActions) readAnswer(ctx context.Context, link LinkCopy, batch []string, resp *clusterlink.ReverseMirrorTopicsResponse) ([]string, map[string]string, error) {
-	accepted, refused := splitAnswer(batch, resp)
+func (a *RSActions) readAnswer(ctx context.Context, link LinkCopy, sent []string, resp *clusterlink.ReverseMirrorTopicsResponse) ([]string, map[string]string, error) {
+	accepted, refused := splitAnswer(sent, resp)
 	if len(refused) == 0 {
 		return accepted, refused, nil
 	}
@@ -113,13 +112,12 @@ func (a *RSActions) readAnswer(ctx context.Context, link LinkCopy, batch []strin
 			accepted = append(accepted, m.MirrorTopicName)
 		}
 	}
-	slices.Sort(accepted)
 	return accepted, refused, nil
 }
 
-// splitAnswer sorts batch into the topics resp accepts and those it refuses. A topic with no entry in the answer
-// is refused: silence is not acceptance.
-func splitAnswer(batch []string, resp *clusterlink.ReverseMirrorTopicsResponse) (accepted []string, refused map[string]string) {
+// splitAnswer sorts the topics sent into those resp accepts and those it refuses. A topic with no entry in the
+// answer is refused: silence is not acceptance.
+func splitAnswer(sent []string, resp *clusterlink.ReverseMirrorTopicsResponse) (accepted []string, refused map[string]string) {
 	refused = map[string]string{}
 	answered := map[string]bool{}
 	failed := map[string]string{}
@@ -129,7 +127,7 @@ func splitAnswer(batch []string, resp *clusterlink.ReverseMirrorTopicsResponse) 
 		}
 		failed = resp.Failed()
 	}
-	for _, t := range batch {
+	for _, t := range sent {
 		switch msg, bad := failed[t]; {
 		case bad:
 			refused[t] = msg

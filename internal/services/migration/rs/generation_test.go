@@ -88,7 +88,7 @@ func TestGeneration_ChangedStopsWithNoWrite(t *testing.T) {
 			tt.edit(w, gw)
 			run := newRun(t, w, gw)
 
-			err := run.orch.Execute(context.Background(), res, testPolicy())
+			err := run.execute(context.Background(), res)
 
 			require.ErrorIs(t, err, gateway.ErrGatewayChanged)
 			assert.Equal(t, tt.wantPatches, w.log.Filter("patch"), "no gateway write after the fence")

@@ -72,25 +72,6 @@ func TestReverse_MarksSubmittedAndPassesTheResendCheck(t *testing.T) {
 	assert.Equal(t, []string{"verify-unchanged", "reverse:target:a,b", "verify-unchanged"}, w.log.Entries())
 }
 
-func TestReverse_VerifiesGatewayBeforeEveryRequest(t *testing.T) {
-	w := newWorld()
-	run := newRun(t, w, w.gateway())
-	run.at(t, rstest.Plan("a", "b", "c", "d"))
-	w.target.Reverse = refusing("b", "try again", 1)
-	w.target.Lists = []rstest.ListResult{{Mirrors: statusRows(map[string]string{"b": clusterlink.MirrorStatusActive})}}
-
-	require.NoError(t, run.a.Reverse(context.Background(), run.config, testPolicy()))
-
-	assert.Equal(t, [][]string{{"a", "b", "c", "d"}, {"b"}}, w.target.Reversed())
-	log := w.log.Entries()
-	for i, c := range log {
-		if strings.HasPrefix(c, "reverse:") {
-			require.Positive(t, i)
-			assert.Equal(t, "verify-unchanged", log[i-1], "%s is not preceded by a gateway check", c)
-		}
-	}
-}
-
 func TestReverse_Refusals(t *testing.T) {
 	refusedEveryTime := refusing("b", "mirror topic is not in a reversible state", -1)
 	answersOnlyA := func(context.Context, []string, clusterlink.ReverseOptions) (*clusterlink.ReverseMirrorTopicsResponse, error) {
@@ -178,6 +159,13 @@ func TestReverse_Refusals(t *testing.T) {
 			for _, line := range tt.wantOnce {
 				assert.Equal(t, 1, strings.Count(run.out.String(), line), line)
 			}
+			log := w.log.Entries()
+			for i, c := range log {
+				if strings.HasPrefix(c, "reverse:") {
+					require.Positive(t, i)
+					assert.Equal(t, "verify-unchanged", log[i-1], "%s is not preceded by a gateway check", c)
+				}
+			}
 		})
 	}
 }
@@ -224,34 +212,14 @@ func TestReverse_ErrorsAfterSubmit(t *testing.T) {
 	}
 }
 
-func TestReverse_SendsEveryTopicInOneRequest(t *testing.T) {
-	tests := []struct {
-		name string
-		res  *migplan.Result
-		want []string
-	}{
-		{
-			name: "every topic left to reverse",
-			res:  rstest.Plan("a", "b", "c", "d"),
-			want: []string{"reverse:target:a,b,c,d"},
-		},
-		{
-			name: "an earlier run's reversal is left to the settle step and never sent again",
-			res:  inFlight(),
-			want: []string{"reverse:target:b,c"},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			w := newWorld()
-			run := newRun(t, w, w.gateway())
-			run.at(t, tt.res)
+func TestReverse_LeavesAnEarlierRunsReversalToTheSettleStep(t *testing.T) {
+	w := newWorld()
+	run := newRun(t, w, w.gateway())
+	run.at(t, inFlight())
 
-			require.NoError(t, run.a.Reverse(context.Background(), run.config, testPolicy()))
+	require.NoError(t, run.a.Reverse(context.Background(), run.config, testPolicy()))
 
-			assert.Equal(t, tt.want, w.log.Filter("reverse:", "settled:", "unfence:"))
-		})
-	}
+	assert.Equal(t, []string{"reverse:target:b,c"}, w.log.Filter("reverse:", "settled:", "unfence:"), "only the topics not yet reversing are sent, in one request")
 }
 
 func TestReverse_KillPointAfterAnAcceptedRequest(t *testing.T) {
@@ -260,13 +228,13 @@ func TestReverse_KillPointAfterAnAcceptedRequest(t *testing.T) {
 	t.Run("the run stops before waiting for the reversal", func(t *testing.T) {
 		w := newWorld()
 		run := newRun(t, w, w.gateway())
-		run.at(t, rstest.Plan("a", "b", "c", "d"))
+		run.at(t, planFixture())
 
 		err := run.a.Reverse(context.Background(), run.config, testPolicy())
 
 		require.ErrorContains(t, err, killpoint.AfterReverseAccepted)
 		assert.NotErrorIs(t, err, context.Canceled)
-		assert.Equal(t, [][]string{{"a", "b", "c", "d"}}, w.target.Reversed())
+		assert.Equal(t, [][]string{{"a", "b"}}, w.target.Reversed())
 		assert.Empty(t, w.log.Filter("settled:"))
 	})
 	t.Run("a request that accepted nothing does not fire it", func(t *testing.T) {

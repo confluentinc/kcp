@@ -25,23 +25,25 @@ const defaultPollInterval = 2 * time.Second
 // about a minute), and bounded so that a link that cannot mirror back does not leave kcp waiting forever.
 const defaultMirrorWatchTimeout = 10 * time.Minute
 
-// Policy is the reversible migration's execute-time policies.
+// Policy is the reversible migration's execute-time policies. LagThreshold and Workers come from the manifest,
+// Workers already resolved to its default. The rest are timings no manifest policy sets, which tests and the
+// live suites shorten; 0 means the built-in default.
 type Policy struct {
 	// LagThreshold is the most a topic's mirror lag, summed over its partitions, may be before the fence.
 	LagThreshold int
-	// PollInterval is the lag and settle poll interval; 0 means 2s.
+	// Workers is the number of offset-fetch and offset-commit workers, each with its own client.
+	Workers int
+
+	// PollInterval is the interval between every poll the run makes; 0 means defaultPollInterval.
 	PollInterval time.Duration
-	// MirrorWatchTimeout bounds the unfenced wait for the mirrors back; 0 means defaultMirrorWatchTimeout. Not
-	// a manifest policy: tests shorten it.
+	// MirrorWatchTimeout bounds the unfenced wait for the mirrors back; 0 means defaultMirrorWatchTimeout.
 	MirrorWatchTimeout time.Duration
-	// OffsetSyncConfirmTimeout bounds the read-back after pausing consumer offset sync; 0 means
-	// defaultOffsetSyncConfirmTimeout.
+	// OffsetSyncConfirmTimeout bounds each read-back of consumer offset sync, after the pause and after the
+	// restore; 0 means defaultOffsetSyncConfirmTimeout.
 	OffsetSyncConfirmTimeout time.Duration
 	// OffsetCatchUpTimeout bounds the wait for the side entered to hold every committed offset kcp copies; 0 means
 	// defaultOffsetCatchUpTimeout.
 	OffsetCatchUpTimeout time.Duration
-	// Workers is the number of offset-fetch and offset-commit workers; 0 means manifest.DefaultOffsetSyncConcurrency.
-	Workers int
 }
 
 func (p Policy) interval() time.Duration {
@@ -105,8 +107,7 @@ type Dependencies struct {
 	Out io.Writer
 }
 
-// Link returns side s's copy of the link.
-func (d Dependencies) Link(s reconcile.Side) LinkCopy {
+func (d Dependencies) link(s reconcile.Side) LinkCopy {
 	if s == reconcile.SideSource {
 		return d.SourceLink
 	}

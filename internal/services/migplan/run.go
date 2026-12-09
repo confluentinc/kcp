@@ -497,7 +497,7 @@ func buildReversibleProviders(g *manifest.GatewayMigration, gw GatewayConfigSour
 	if err != nil {
 		return fail(err)
 	}
-	if p.SourceGroups, base, err = buildGroupLister(srcConn, manifest.DefaultOffsetSyncConcurrency); err != nil {
+	if p.SourceGroups, base, err = buildGroupLister(srcConn, offsetSyncWorkers(g)); err != nil {
 		return fail(err)
 	}
 	opened = append(opened, base)
@@ -505,7 +505,7 @@ func buildReversibleProviders(g *manifest.GatewayMigration, gw GatewayConfigSour
 	if err != nil {
 		return fail(err)
 	}
-	if p.TargetGroups, base, err = buildGroupLister(tgtConn, manifest.DefaultOffsetSyncConcurrency); err != nil {
+	if p.TargetGroups, base, err = buildGroupLister(tgtConn, offsetSyncWorkers(g)); err != nil {
 		return fail(err)
 	}
 	opened = append(opened, base)
@@ -520,16 +520,7 @@ func buildReversibleLinkCopies(g *manifest.GatewayMigration) (source, target Lin
 	if err != nil {
 		return nil, nil, err
 	}
-	return buildLinkCopy(src), buildLinkCopy(tgt), nil
-}
-
-// buildLinkCopy is buildLinkStatusProvider for one copy of a bidirectional
-// link, over that copy's own REST leg. Topics is empty: the copy reports every
-// mirror on the link.
-func buildLinkCopy(w ReversibleLinkWriter) LinkCopyProvider {
-	cfg := w.Config
-	cfg.Topics = []string{}
-	return NewClusterLinkCopy(w.Service, cfg)
+	return NewClusterLinkCopy(src.Service, src.Config), NewClusterLinkCopy(tgt.Service, tgt.Config), nil
 }
 
 // ReversibleLinkWriter is one copy of a bidirectional link's REST leg: the
@@ -708,12 +699,15 @@ func buildGroupLister(conn types.KafkaSourceConn, workers int) (GroupLister, io.
 	return NewKafkaGroupLister(cg, fetchers, workers), cg, nil
 }
 
-// offsetSyncWorkers is the conversion's offset sync worker count: reconcile reads
-// the source groups' committed topics with as many workers as the conversion's
-// snapshots read their offsets.
+// offsetSyncWorkers is the migration's offset sync worker count: reconcile reads
+// the groups' committed topics with as many workers as the run reads and writes
+// their offsets.
 func offsetSyncWorkers(g *manifest.GatewayMigration) int {
 	if c := g.Spec.DynamicToStaticConversion; c != nil {
 		return c.Policies.EffectiveOffsetSyncConcurrency()
+	}
+	if r := g.Spec.ReversibleStaticMigration; r != nil {
+		return r.Policies.EffectiveOffsetSyncConcurrency()
 	}
 	return manifest.DefaultOffsetSyncConcurrency
 }
@@ -732,7 +726,7 @@ func BuildReversibleInput(g *manifest.GatewayMigration) (reconcile.ReversibleInp
 	return buildReversibleInput(g)
 }
 
-// BuildUnfenceProviders builds only the reads CheckReadyToUnfence needs: both
+// BuildUnfenceProviders builds only the reads GatherUnfenceFacts needs: both
 // copies of the link and a topic lister on each cluster. Gateway, Secrets and
 // the group listers are nil. The returned io.Closer closes every client it
 // opened; on an error nothing is left open and the closer is nil.

@@ -184,9 +184,9 @@ func RunReversible(ctx context.Context, in reconcile.ReversibleInput, p Reversib
 	return plan, nil
 }
 
-// GatherUnfenceFacts reads only what reconcile.CheckReadyToUnfence and
-// reconcile.CheckSettled decide on: both clusters' topics and both copies of
-// the link. It runs on every poll before an unfence, so it skips the gateway
+// GatherUnfenceFacts reads only what CheckReadyToUnfence, CheckSettled and
+// CheckMirrorsActive decide on: both clusters' topics and both copies of the
+// link. It runs on every poll before an unfence, so it skips the gateway
 // CR, groups, secrets and cluster IDs; identity is checked at plan time and
 // the gateway by VerifyUnchangedSincePlan.
 func GatherUnfenceFacts(ctx context.Context, p ReversibleProviders) (reconcile.ReversibleFacts, error) {

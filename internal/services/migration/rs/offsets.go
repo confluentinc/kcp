@@ -26,8 +26,7 @@ type GroupSide struct {
 	HighWaterMarks offset.Provider
 }
 
-// Groups returns side s's consumer groups.
-func (d Dependencies) Groups(s reconcile.Side) GroupSide {
+func (d Dependencies) groups(s reconcile.Side) GroupSide {
 	if s == reconcile.SideSource {
 		return d.SourceGroups
 	}
@@ -95,10 +94,10 @@ func (a *RSActions) CopyOffsets(ctx context.Context, config *migrun.MigrationCon
 	if err := a.gw.VerifyUnchangedSincePlan(ctx, a.target(config), "copy_offsets"); err != nil {
 		return err
 	}
-	bound, entered := a.deps.Groups(a.reversal.Sides.Bound), a.deps.Groups(a.reversal.Sides.Writable)
+	bound, entered := a.deps.groups(a.reversal.Sides.Bound), a.deps.groups(a.reversal.Sides.Writable)
 	label := a.deps.Input.ClusterLabel(a.reversal.Sides.Writable)
 
-	snap, err := groupoffsets.TakeSnapshot(ctx, bound.Fetchers, a.copyGroups, p.workers())
+	snap, err := groupoffsets.TakeSnapshot(ctx, bound.Fetchers, a.copyGroups, p.Workers)
 	if err != nil {
 		return fmt.Errorf("on %s: %w", a.deps.Input.ClusterLabel(a.reversal.Sides.Bound), err)
 	}
@@ -115,7 +114,7 @@ func (a *RSActions) CopyOffsets(ctx context.Context, config *migrun.MigrationCon
 	}
 	tracing.SetAttributes(ctx, attribute.Int("kcp.offsets.groups", len(plan.Commits)), attribute.Int("kcp.offsets.partitions", plan.Partitions()))
 	a.reporter.Detail("Writing %d committed offset(s) for %d consumer group(s) to %s...", plan.Partitions(), len(plan.Commits), label)
-	if err := groupoffsets.Apply(ctx, liveMembersAware(entered.Committers, label), plan, p.workers()); err != nil {
+	if err := groupoffsets.Apply(ctx, liveMembersAware(entered.Committers, label), plan, p.Workers); err != nil {
 		return err
 	}
 	a.reporter.Success("Copied %d committed offset(s) for %d consumer group(s) to %s", plan.Partitions(), len(plan.Commits), label)

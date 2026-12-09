@@ -668,7 +668,7 @@ func TestHandleStepFailure_SwitchFailedKeepsFence(t *testing.T) {
 }
 
 func TestExecute_CancelAfterEachState(t *testing.T) {
-	for _, state := range []string{StateInitialized, StateLagsOK, StateFenced, StateOffsetSyncPaused, StateFenceVerified, StateOffsetsCopied, StateReversed, StateSettled, StateSwitched, StateOffsetSyncRestored} {
+	for _, state := range everyStateBeforeTheLast {
 		t.Run(state, func(t *testing.T) {
 			t.Setenv(killpoint.EnvVar, state)
 			w := newWorld()

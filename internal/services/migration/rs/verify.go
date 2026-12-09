@@ -58,7 +58,7 @@ func (a *RSActions) VerifyFence(ctx context.Context, config *migrun.MigrationCon
 	if len(a.reversal.Reverse) > 0 {
 		if err := inSpan(ctx, "rs.validate_reverse", func(ctx context.Context) error {
 			side := a.reversal.ReverseOn
-			link := a.deps.Link(side)
+			link := a.deps.link(side)
 			resp, err := link.Client.ReverseAndStartMirrorTopics(ctx, link.Config, a.reversal.Reverse, clusterlink.ReverseValidateOnly())
 			if err != nil {
 				return fmt.Errorf("validating reverse-and-start on %s: %w", a.deps.Input.ClusterLabel(side), err)

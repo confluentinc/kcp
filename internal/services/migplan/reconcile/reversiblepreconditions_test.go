@@ -254,7 +254,7 @@ func TestReversibleLinkChecks_FilterDetailNamesCopyAndFix(t *testing.T) {
 	f := neverReversedFacts()
 	f.TargetLink.GroupFilters = ""
 	r := requireFailed(t, checkReversibleLink(withBaseline(reversibleInput("cc"), true, true), f),
-		"consumer offset group filter is the single * LOCAL_MIRROR entry on both copies", "target copy", "is empty")
+		"consumer offset group filter is the single * LOCAL_MIRROR entry on every copy declared enabled", "target copy", "is empty")
 	const fix = `set consumer.offset.group.filters to {"groupFilters":[{"name":"*","patternType":"LITERAL","filterType":"INCLUDE","topicTypes":["LOCAL_MIRROR"]}]} on both copies (configs:alter; takes effect without a link restart)`
 	if !strings.HasSuffix(r.Detail, fix) {
 		t.Errorf("detail = %q, want it to end with the fix", r.Detail)

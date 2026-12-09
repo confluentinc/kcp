@@ -40,19 +40,12 @@ func (p Policy) offsetCatchUpTimeout() time.Duration {
 	return p.OffsetCatchUpTimeout
 }
 
-func (p Policy) workers() int {
-	if p.Workers <= 0 {
-		return manifest.DefaultOffsetSyncConcurrency
-	}
-	return p.Workers
-}
-
 // pausesOffsetSync reports whether the manifest declared the offset-sync baseline, which makes kcp pause the link
 // copies' sync for the cutover and restore it after. Without it, the plan refused unless sync is off on both.
 func (a *RSActions) pausesOffsetSync() bool { return a.deps.Input.OffsetSync != nil }
 
 func (a *RSActions) linkConfigs(ctx context.Context, s reconcile.Side) (map[string]string, error) {
-	link := a.deps.Link(s)
+	link := a.deps.link(s)
 	callCtx, cancel := context.WithTimeout(ctx, linkConfigCallTimeout)
 	defer cancel()
 	cfg, err := link.Client.ListConfigs(callCtx, link.Config)
@@ -71,7 +64,7 @@ func (a *RSActions) liveOffsetSync(ctx context.Context, s reconcile.Side) (bool,
 }
 
 func (a *RSActions) setOffsetSync(ctx context.Context, s reconcile.Side, on bool) error {
-	link := a.deps.Link(s)
+	link := a.deps.link(s)
 	value := fmt.Sprint(on)
 	callCtx, cancel := context.WithTimeout(ctx, linkConfigCallTimeout)
 	defer cancel()
@@ -108,29 +101,11 @@ func (a *RSActions) PauseOffsetSync(ctx context.Context, p Policy) error {
 		a.reporter.Success("%s set to false on %s", manifest.LinkConfigOffsetSyncEnable, a.deps.Input.ClusterLabel(s))
 	}
 
-	deadline := time.Now().Add(p.offsetSyncConfirmTimeout())
-	for {
-		var stillOn []string
-		for _, s := range bothSides {
-			on, err := a.liveOffsetSync(ctx, s)
-			if err != nil {
-				return err
-			}
-			if on {
-				stillOn = append(stillOn, a.deps.Input.ClusterLabel(s))
-			}
-		}
-		if len(stillOn) == 0 {
-			a.reporter.Success("Consumer offset sync confirmed off on both copies of the link")
-			return nil
-		}
-		if !time.Now().Before(deadline) {
-			return fmt.Errorf("%w: still on for %v after %s", ErrOffsetSyncNotPaused, stillOn, p.offsetSyncConfirmTimeout())
-		}
-		if err := tracing.Wait(ctx, "offset_sync_confirm", p.interval()); err != nil {
-			return err
-		}
+	if _, err := a.awaitOffsetSync(ctx, p, func(reconcile.Side) bool { return false }, ErrOffsetSyncNotPaused); err != nil {
+		return err
 	}
+	a.reporter.Success("Consumer offset sync confirmed off on both copies of the link")
+	return nil
 }
 
 // RestoreOffsetSync sets every copy of the link whose consumer offset sync differs from its declared baseline back
@@ -181,9 +156,9 @@ func (a *RSActions) RestoreOffsetSync(ctx context.Context, p Policy) error {
 // after the restore.
 var ErrOffsetSyncNotRestored = errors.New("consumer offset sync does not read back as declared on every copy of the link")
 
-// awaitOffsetSyncBaseline reads both copies until each reports its declared consumer offset sync, bounded by the
-// confirm wait, and returns the configs it read last.
-func (a *RSActions) awaitOffsetSyncBaseline(ctx context.Context, p Policy) (map[reconcile.Side]map[string]string, error) {
+// awaitOffsetSync reads both copies until each reports the consumer offset sync want gives it, bounded by the
+// confirm wait, and returns the configs it read last. notConfirmed is the error it wraps when the wait runs out.
+func (a *RSActions) awaitOffsetSync(ctx context.Context, p Policy, want func(reconcile.Side) bool, notConfirmed error) (map[reconcile.Side]map[string]string, error) {
 	deadline := time.Now().Add(p.offsetSyncConfirmTimeout())
 	for {
 		cfgs := map[reconcile.Side]map[string]string{}
@@ -194,20 +169,25 @@ func (a *RSActions) awaitOffsetSyncBaseline(ctx context.Context, p Policy) (map[
 				return nil, err
 			}
 			cfgs[s] = cfg
-			if want := a.deps.Input.OffsetSync.Enabled(s); (cfg[manifest.LinkConfigOffsetSyncEnable] == "true") != want {
-				off = append(off, fmt.Sprintf("%s (declared %t)", a.deps.Input.ClusterLabel(s), want))
+			if w := want(s); (cfg[manifest.LinkConfigOffsetSyncEnable] == "true") != w {
+				off = append(off, fmt.Sprintf("%s (want %t)", a.deps.Input.ClusterLabel(s), w))
 			}
 		}
 		if len(off) == 0 {
 			return cfgs, nil
 		}
 		if !time.Now().Before(deadline) {
-			return nil, fmt.Errorf("%w: %v after %s", ErrOffsetSyncNotRestored, off, p.offsetSyncConfirmTimeout())
+			return nil, fmt.Errorf("%w: %v after %s", notConfirmed, off, p.offsetSyncConfirmTimeout())
 		}
 		if err := tracing.Wait(ctx, "offset_sync_confirm", p.interval()); err != nil {
 			return nil, err
 		}
 	}
+}
+
+// awaitOffsetSyncBaseline is awaitOffsetSync for the declared baseline, after a restore.
+func (a *RSActions) awaitOffsetSyncBaseline(ctx context.Context, p Policy) (map[reconcile.Side]map[string]string, error) {
+	return a.awaitOffsetSync(ctx, p, a.deps.Input.OffsetSync.Enabled, ErrOffsetSyncNotRestored)
 }
 
 func (a *RSActions) warnOnGroupFilters(cfgs map[reconcile.Side]map[string]string) {

@@ -331,14 +331,23 @@ func buildConvertServices(g *manifest.GatewayMigration, gw *gateway.K8sService) 
 
 // buildReversibleServices builds a reversible static migration's services from
 // the manifest: the full re-gather behind the fence, the unfence and settle
-// checks over the lighter unfence providers, and each copy of the link's REST
-// leg for the reversal. gw, when non-nil, is the run's shared gateway service.
+// checks over the lighter unfence providers, each copy of the link's REST leg
+// for the reversal, and each cluster's consumer-group leg for the offset copy.
+// gw, when non-nil, is the run's shared gateway service.
 func buildReversibleServices(g *manifest.GatewayMigration, gw *gateway.K8sService) (reversibleServices, error) {
 	in, err := migplan.BuildReversibleInput(g)
 	if err != nil {
 		return reversibleServices{}, err
 	}
 	sourceLink, targetLink, err := migplan.BuildReversibleLinkWriters(g)
+	if err != nil {
+		return reversibleServices{}, err
+	}
+	srcConn, err := sourceConn(g)
+	if err != nil {
+		return reversibleServices{}, err
+	}
+	dstConn, err := destinationConn(g)
 	if err != nil {
 		return reversibleServices{}, err
 	}
@@ -349,16 +358,6 @@ func buildReversibleServices(g *manifest.GatewayMigration, gw *gateway.K8sServic
 	unfence, unfenceCloser, err := migplan.BuildUnfenceProviders(g)
 	if err != nil {
 		_ = fullCloser.Close()
-		return reversibleServices{}, err
-	}
-	srcConn, err := sourceConn(g)
-	if err != nil {
-		_ = errors.Join(unfenceCloser.Close(), fullCloser.Close())
-		return reversibleServices{}, err
-	}
-	dstConn, err := destinationConn(g)
-	if err != nil {
-		_ = errors.Join(unfenceCloser.Close(), fullCloser.Close())
 		return reversibleServices{}, err
 	}
 	sourceGroups, closeSource := newReversibleGroupSide(srcConn, full.Source, "source")

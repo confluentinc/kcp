@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/confluentinc/kcp/internal/manifest"
@@ -38,6 +39,8 @@ type reversibleWorld struct {
 	lag            int
 	fresh          *reconcile.Plan
 	builds, closes int
+	// sourceGroups replaces noGroupSide on the source when set.
+	sourceGroups *rs.GroupSide
 }
 
 func newReversibleWorld() *reversibleWorld {
@@ -59,6 +62,10 @@ func (w *reversibleWorld) services(g *manifest.GatewayMigration, _ *gateway.K8sS
 	link := func(l *rstest.Link, clusterID string) rs.LinkCopy {
 		return rs.LinkCopy{Client: l, Config: clusterlink.Config{RestEndpoint: "http://" + clusterID, ClusterID: clusterID, LinkName: in.LinkName}}
 	}
+	sourceGroups := noGroupSide()
+	if w.sourceGroups != nil {
+		sourceGroups = *w.sourceGroups
+	}
 	return reversibleServices{
 		deps: rs.Dependencies{
 			Input:  in,
@@ -74,7 +81,7 @@ func (w *reversibleWorld) services(g *manifest.GatewayMigration, _ *gateway.K8sS
 			},
 			SourceLink:   link(w.source, in.SourceClusterID),
 			TargetLink:   link(w.target, in.TargetClusterID),
-			SourceGroups: noGroupSide(),
+			SourceGroups: sourceGroups,
 			TargetGroups: noGroupSide(),
 		},
 		close: func() error {
@@ -209,28 +216,63 @@ func TestRunReversibleBranch_AFailedRunClosesTheServicesAndRendersToTheCommand(t
 	assert.Equal(t, 1, w.closes)
 }
 
-func TestRunReversibleBranch_WiresPolicy(t *testing.T) {
-	t.Run("lagThreshold from the manifest", func(t *testing.T) {
-		g := loadReversible(t)
-		g.Spec.ReversibleStaticMigration.Policies.LagThreshold = 5
-		w := newReversibleWorld()
-		w.lag = 5
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		// A threshold that did not reach the lag wait would keep it polling; a second listing ends the run.
-		listings := 0
-		atLag := w.target.List
-		w.target.List = func(ctx context.Context, cfg clusterlink.Config) ([]clusterlink.MirrorTopic, error) {
-			if listings++; listings > 1 {
-				cancel()
-			}
-			return atLag(ctx, cfg)
+func TestRunReversibleBranch_WiresLagThreshold(t *testing.T) {
+	g := loadReversible(t)
+	g.Spec.ReversibleStaticMigration.Policies.LagThreshold = 5
+	w := newReversibleWorld()
+	w.lag = 5
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// A threshold that did not reach the lag wait would keep it polling; a second listing ends the run.
+	listings := 0
+	atLag := w.target.List
+	w.target.List = func(ctx context.Context, cfg clusterlink.Config) ([]clusterlink.MirrorTopic, error) {
+		if listings++; listings > 1 {
+			cancel()
 		}
+		return atLag(ctx, cfg)
+	}
 
-		_, err := runReversibleBranchFor(t, ctx, g, w.deps())
+	_, err := runReversibleBranchFor(t, ctx, g, w.deps())
 
-		require.NoError(t, err, "lag 5 is within a lagThreshold of 5, so the first poll passes")
-	})
+	require.NoError(t, err, "lag 5 is within a lagThreshold of 5, so the first poll passes")
+}
+
+type noOffsets struct{}
+
+func (noOffsets) CommittedOffsets(context.Context, string) (groupoffsets.Offsets, error) {
+	return nil, nil
+}
+
+func TestRunReversibleBranch_WiresOffsetSyncConcurrency(t *testing.T) {
+	groups := []string{"g1", "g2", "g3", "g4", "g5", "g6", "g7", "g8", "g9", "g10"}
+	for _, tc := range []struct {
+		name        string
+		concurrency int
+		want        int
+	}{
+		{"offsetSyncConcurrency from the manifest", 3, 3},
+		{"the built-in default when unset", 0, manifest.DefaultOffsetSyncConcurrency},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := loadReversible(t)
+			g.Spec.ReversibleStaticMigration.Policies.OffsetSyncConcurrency = tc.concurrency
+			w := newReversibleWorld()
+			w.fresh.Reversal.InScopeGroups = groups
+			var builds atomic.Int32
+			side := noGroupSide()
+			side.Fetchers = func() (groupoffsets.GroupOffsetFetcher, func(), error) {
+				builds.Add(1)
+				return noOffsets{}, nil, nil
+			}
+			w.sourceGroups = &side
+
+			_, err := runReversibleBranchFor(t, context.Background(), g, w.deps())
+
+			require.NoError(t, err)
+			assert.Equal(t, int32(tc.want), builds.Load(), "one fetcher per worker reading the bound side's %d groups", len(groups))
+		})
+	}
 }
 
 func TestRunReversibleBranch_BuildErrorNamesTheReversibleServices(t *testing.T) {

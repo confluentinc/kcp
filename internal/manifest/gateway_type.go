@@ -152,10 +152,14 @@ type DynamicToStaticPolicies struct {
 
 // EffectiveOffsetSyncConcurrency resolves 0 to the built-in default.
 func (p DynamicToStaticPolicies) EffectiveOffsetSyncConcurrency() int {
-	if p.OffsetSyncConcurrency == 0 {
+	return effectiveOffsetSyncConcurrency(p.OffsetSyncConcurrency)
+}
+
+func effectiveOffsetSyncConcurrency(n int) int {
+	if n == 0 {
 		return DefaultOffsetSyncConcurrency
 	}
-	return p.OffsetSyncConcurrency
+	return n
 }
 
 // StaticMigration migrates topics across a static route (AAO): every selected
@@ -220,7 +224,17 @@ type ReversibleStaticPolicies struct {
 	LagThreshold int `yaml:"lagThreshold,omitempty" json:"lagThreshold,omitempty"`
 	// RolloutTimeout bounds the gateway rollout. 0 means no deadline.
 	RolloutTimeout time.Duration `yaml:"rolloutTimeout,omitempty" json:"rolloutTimeout,omitempty"`
-	CommonPolicies `yaml:",inline"`
+	// OffsetSyncConcurrency is how many workers, each with its own broker
+	// connection, copy consumer-group offsets to the cluster entered, and read
+	// every group's committed topics on each cluster when reconciling. 0 uses
+	// the built-in 8.
+	OffsetSyncConcurrency int `yaml:"offsetSyncConcurrency,omitempty" json:"offsetSyncConcurrency,omitempty"`
+	CommonPolicies        `yaml:",inline"`
+}
+
+// EffectiveOffsetSyncConcurrency resolves 0 to the built-in default.
+func (p ReversibleStaticPolicies) EffectiveOffsetSyncConcurrency() int {
+	return effectiveOffsetSyncConcurrency(p.OffsetSyncConcurrency)
 }
 
 // ReversibleStaticMigration moves topics and their clients across a static
@@ -422,6 +436,7 @@ func (p ReversibleStaticPolicies) LogArgs() []any {
 	return append([]any{
 		"lag_threshold", p.LagThreshold,
 		"rollout_timeout", p.RolloutTimeout,
+		"offset_sync_concurrency", p.EffectiveOffsetSyncConcurrency(),
 	}, p.logArgs()...)
 }
 
@@ -438,11 +453,15 @@ func (p CommonPolicies) validate(path string) []error {
 	return errs
 }
 
-func validateLagAndBatch(path string, lag, batch int) []error {
-	var errs []error
+func validateLag(path string, lag int) []error {
 	if lag < 0 {
-		errs = append(errs, fmt.Errorf("%s.lagThreshold: must not be negative", path))
+		return []error{fmt.Errorf("%s.lagThreshold: must not be negative", path)}
 	}
+	return nil
+}
+
+func validateLagAndBatch(path string, lag, batch int) []error {
+	errs := validateLag(path, lag)
 	if batch < 0 {
 		errs = append(errs, fmt.Errorf("%s.promoteBatchSize: must not be negative (0 promotes all at once)", path))
 	}
@@ -499,18 +518,23 @@ func (p DynamicToStaticPolicies) Validate(path string) []error {
 			"%s.detectUnroutedCommitsDuration: must be at least %s when set (0 skips the check) — a shorter window can miss a consumer on default auto-commit settings",
 			path, minDetectionWindow))
 	}
-	if p.OffsetSyncConcurrency < 0 {
-		errs = append(errs, fmt.Errorf("%s.offsetSyncConcurrency: must not be negative (0 uses the built-in %d)", path, DefaultOffsetSyncConcurrency))
-	}
+	errs = append(errs, validateOffsetSyncConcurrency(path, p.OffsetSyncConcurrency)...)
 	return append(errs, p.validate(path)...)
 }
 
 // Validate checks the reversible static policies.
 func (p ReversibleStaticPolicies) Validate(path string) []error {
-	// The batch argument is 0: validateLagAndBatch's batch text names promoteBatchSize.
-	errs := validateLagAndBatch(path, p.LagThreshold, 0)
+	errs := validateLag(path, p.LagThreshold)
 	errs = append(errs, validateRollout(path, p.RolloutTimeout)...)
+	errs = append(errs, validateOffsetSyncConcurrency(path, p.OffsetSyncConcurrency)...)
 	return append(errs, p.validate(path)...)
+}
+
+func validateOffsetSyncConcurrency(path string, n int) []error {
+	if n < 0 {
+		return []error{fmt.Errorf("%s.offsetSyncConcurrency: must not be negative (0 uses the built-in %d)", path, DefaultOffsetSyncConcurrency)}
+	}
+	return nil
 }
 
 func validateRouteRef(path string, r RouteRef) []error {

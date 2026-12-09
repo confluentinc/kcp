@@ -25,7 +25,7 @@ func (a *RSActions) WaitForLags(ctx context.Context, p Policy) error {
 	}
 
 	side := a.reversal.ReverseOn
-	link := a.deps.Link(side)
+	link := a.deps.link(side)
 	cfg := link.Config
 	cfg.Topics = topics
 

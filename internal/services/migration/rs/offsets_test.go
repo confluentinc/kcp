@@ -2,7 +2,6 @@ package rs
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math/rand/v2"
 	"testing"
@@ -135,7 +134,7 @@ func TestCopyOffsets_GatewayChangedStopsBeforeAnyRead(t *testing.T) {
 	r.a.copyGroups = []string{"g1", "g2"}
 	generationReads(w, gw, 9)
 	err := r.a.CopyOffsets(context.Background(), r.config, copyPolicy())
-	require.True(t, errors.Is(err, gateway.ErrGatewayChanged), "err = %v", err)
+	require.ErrorIs(t, err, gateway.ErrGatewayChanged)
 	assert.Empty(t, w.log.Filter("fetch:", "commit:"))
 }
 

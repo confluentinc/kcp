@@ -75,8 +75,6 @@ type RSOrchestrator struct {
 	fsm      *fsm.FSM
 	actions  *RSActions
 	reporter *reporter
-	// policy is the running Execute's, for the failure paths that restore offset sync outside a step.
-	policy Policy
 }
 
 // NewRSOrchestrator creates the orchestrator. The FSM always starts at uninitialized: there is nothing to
@@ -140,7 +138,6 @@ func (o *RSOrchestrator) Execute(ctx context.Context, res *migplan.Result, p Pol
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	o.policy = p
 	params := executionParams{res: res, policy: p}
 	steps := canonicalWorkflow
 	for i := 0; i < len(steps); i++ {
@@ -156,7 +153,7 @@ func (o *RSOrchestrator) Execute(ctx context.Context, res *migplan.Result, p Pol
 		}
 		tracing.End(stepSpan, stepErr)
 		if stepErr != nil {
-			return o.handleStepFailure(ctx, step, stepErr)
+			return o.handleStepFailure(ctx, step, stepErr, p)
 		}
 		if step.Event == EventInitialize {
 			runSpan.SetAttributes(migrun.RunAttributes(o.config)...)
@@ -199,16 +196,19 @@ func (o *RSOrchestrator) Execute(ctx context.Context, res *migplan.Result, p Pol
 // Every stop that keeps a fence says why. Every unfence runs the unfence check on fresh facts first. A failed or
 // refused compensation is folded into the returned error, which main logs, and keeps the fence. It is fired outside
 // the FSM callbacks: the FSM's event lock is not reentrant, and abort_fence is an event.
-func (o *RSOrchestrator) handleStepFailure(ctx context.Context, step WorkflowStep, stepErr error) error {
+func (o *RSOrchestrator) handleStepFailure(ctx context.Context, step WorkflowStep, stepErr error, p Policy) error {
 	stepFailure := fmt.Errorf("failed during %s: %w", step.Description, stepErr)
 
 	// The route is already unfenced on the writable side, or was never fenced, so there is no fence to keep or remove.
-	if step.Event == EventRestoreOffsetSync {
-		o.reporter.warn("%s", OffsetSyncRestoreWarning(o.actions.reversal.Sides.WritableDomain))
-		return fmt.Errorf("failed during %s: %w", step.Description, fsmCause(stepErr))
+	var unfencedWarning string
+	switch writable := o.actions.reversal.Sides.WritableDomain; step.Event {
+	case EventRestoreOffsetSync:
+		unfencedWarning = OffsetSyncRestoreWarning(writable)
+	case EventAwaitMirrors:
+		unfencedWarning = mirrorsUnconfirmedWarning(writable)
 	}
-	if step.Event == EventAwaitMirrors {
-		o.reporter.warn("%s", MirrorsUnconfirmedWarning(o.actions.reversal.Sides.WritableDomain))
+	if unfencedWarning != "" {
+		o.reporter.warn("%s", unfencedWarning)
 		return fmt.Errorf("failed during %s: %w", step.Description, fsmCause(stepErr))
 	}
 
@@ -225,7 +225,7 @@ func (o *RSOrchestrator) handleStepFailure(ctx context.Context, step WorkflowSte
 			o.reporter.warn("%s", gateway.FenceKeptWarning(RollbackForbiddenReason))
 			return stepFailure
 		}
-		return o.removeUnconfirmedFence(ctx, stepFailure)
+		return o.removeUnconfirmedFence(ctx, stepFailure, p)
 	}
 
 	if step.Event == EventSwitch {
@@ -286,7 +286,7 @@ func (o *RSOrchestrator) handleStepFailure(ctx context.Context, step WorkflowSte
 		return fmt.Errorf("%w; additionally, removing the fence failed: %w; the route may still block every topic, so inspect the gateway before re-running", stepFailure, fsmCause(rollbackErr))
 	}
 	o.reporter.warn("%s — the fence was removed", reason)
-	if err := o.actions.restoreOffsetSyncAfterRollback(ctx, o.policy); err != nil {
+	if err := o.actions.restoreOffsetSyncAfterRollback(ctx, p); err != nil {
 		slog.Debug("failed to restore consumer offset sync after the rollback", "error", err)
 	}
 	return stepFailure
@@ -306,9 +306,9 @@ func (o *RSOrchestrator) pastTheLine() bool {
 	return o.actions.ReverseSubmitted() || (!beforeFenceStep(o.fsm.Current()) && !o.fsm.Can(EventAbortFence))
 }
 
-// MirrorsUnconfirmedWarning is what a run whose unfenced watch for the mirrors back failed or was cancelled says:
+// mirrorsUnconfirmedWarning is what a run whose unfenced watch for the mirrors back failed or was cancelled says:
 // clients are fine, only the way back is unconfirmed.
-func MirrorsUnconfirmedWarning(writableDomain string) string {
+func mirrorsUnconfirmedWarning(writableDomain string) string {
 	return fmt.Sprintf("Clients are not affected: the route is unfenced on %s and every topic is writable there. Only the mirrors back are unconfirmed; re-run the same command to finish the check", writableDomain)
 }
 
@@ -345,7 +345,7 @@ func (o *RSOrchestrator) keepFencePastLine(stepFailure error) error {
 
 // removeUnconfirmedFence puts the start-of-run route back after a fence that reached the cluster but could not be
 // confirmed. A failed or refused removal is folded into the fence's own failure.
-func (o *RSOrchestrator) removeUnconfirmedFence(ctx context.Context, stepFailure error) error {
+func (o *RSOrchestrator) removeUnconfirmedFence(ctx context.Context, stepFailure error, p Policy) error {
 	ctx, rollback := tracing.Start(ctx, tracerName, "migration.rollback",
 		attribute.String("kcp.rollback.path", migrun.RollbackPathUnconfirmedFence))
 	var rollbackErr error
@@ -364,7 +364,7 @@ func (o *RSOrchestrator) removeUnconfirmedFence(ctx context.Context, stepFailure
 		return gateway.UnconfirmedFenceNotRestored(stepFailure, err, "removing the fence", "the fenced route")
 	}
 	o.reporter.Success("Fence removed — traffic restored to pre-fence state")
-	if err := o.actions.restoreOffsetSyncAfterRollback(ctx, o.policy); err != nil {
+	if err := o.actions.restoreOffsetSyncAfterRollback(ctx, p); err != nil {
 		slog.Debug("failed to restore consumer offset sync after removing the fence", "error", err)
 	}
 	return stepFailure

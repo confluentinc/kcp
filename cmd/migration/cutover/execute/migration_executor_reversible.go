@@ -24,7 +24,7 @@ type reversibleServices struct {
 type reversibleServicesFunc func(g *manifest.GatewayMigration, gw *gateway.K8sService) (reversibleServices, error)
 
 // runReversibleBranch skips buildExecutorServices: the reversible machine reads and writes both copies of the
-// link itself and uses no offset providers.
+// link itself, and its offset copy builds its own consumer-group legs (buildReversibleServices).
 func runReversibleBranch(
 	cmd *cobra.Command,
 	g *manifest.GatewayMigration,
@@ -55,7 +55,10 @@ func runReversibleBranch(
 	actions := rs.NewRSActions(newGatewayTransitioner(gatewayService, policy.RolloutTimeout, policy.HotReloadTimeout, policy.GatewayConfigPort), svc.deps)
 
 	orchestrator := rs.NewRSOrchestrator(config, actions)
-	if err := orchestrator.Execute(ctx, reconcileResult, rs.Policy{LagThreshold: policy.LagThreshold}); err != nil {
+	if err := orchestrator.Execute(ctx, reconcileResult, rs.Policy{
+		LagThreshold: policy.LagThreshold,
+		Workers:      policy.EffectiveOffsetSyncConcurrency(),
+	}); err != nil {
 		return fmt.Errorf("failed to execute migration: %w", err)
 	}
 

@@ -216,7 +216,7 @@ func TestGenerateGateway_PoliciesPerSection(t *testing.T) {
 		"static":  {"lagThreshold", "promoteBatchSize", "rolloutTimeout", "detectUnroutedProducersDuration", "consumerOffsetSyncDrainDuration", "hotReloadTimeout", "gatewayConfigPort"},
 		"dynamic": {"lagThreshold", "promoteBatchSize", "rolloutTimeout", "detectUnroutedProducersDuration", "hotReloadTimeout", "gatewayConfigPort"},
 		"conv":    {"rolloutTimeout", "detectUnroutedCommitsDuration", "offsetSyncConcurrency", "hotReloadTimeout", "gatewayConfigPort"},
-		"rev":     {"lagThreshold", "rolloutTimeout", "hotReloadTimeout", "gatewayConfigPort"},
+		"rev":     {"lagThreshold", "rolloutTimeout", "offsetSyncConcurrency", "hotReloadTimeout", "gatewayConfigPort"},
 	}
 	for name, sec := range map[string]map[string]any{"static": static, "dynamic": dynamic, "conv": conv, "rev": rev} {
 		policy := props(t, props(t, sec)["policies"].(map[string]any))
@@ -231,7 +231,7 @@ func TestGenerateGateway_PoliciesPerSection(t *testing.T) {
 	}
 	require.ElementsMatch(t, []any{"lagThreshold"}, requiredOf(props(t, static)["policies"].(map[string]any)))
 	require.ElementsMatch(t, []any{"lagThreshold"}, requiredOf(props(t, dynamic)["policies"].(map[string]any)))
-	require.Empty(t, requiredOf(props(t, rev)["policies"].(map[string]any)))
+	require.ElementsMatch(t, []any{"lagThreshold"}, requiredOf(props(t, rev)["policies"].(map[string]any)))
 }
 
 // jsonschema-go reflects time.Duration as an integer, but goccy parses "10m";
@@ -428,14 +428,13 @@ func TestGenerate_MigrationTargetKafkaOmitsGatewayOnlyCredentials(t *testing.T) 
 	require.NotContains(t, kafka, "restCredentials")
 }
 
-func TestGenerateGateway_ReversibleOffsetSyncSaysModeIsFixedForACutover(t *testing.T) {
-	want, err := os.ReadFile("../gatewaymigration.schema.json")
-	require.NoError(t, err)
-	require.Contains(t, string(want), "Don't add or remove consumerOffsetSync while the route is fenced or topics are partly reversed")
-}
-
-func TestGenerateGateway_ReversibleOffsetSyncNamesOtherLinksBeforeCP83(t *testing.T) {
-	want, err := os.ReadFile("../gatewaymigration.schema.json")
-	require.NoError(t, err)
-	require.Contains(t, string(want), "Before Confluent Platform 8.3, another cluster link on the same cluster with consumer offset sync on also writes offsets to this migration's mirror topics")
+func TestGenerateGateway_ReversibleOffsetSyncWarnings(t *testing.T) {
+	_, _, _, _, rev := sections(t)
+	got := props(t, rev)["consumerOffsetSync"].(map[string]any)["description"]
+	for _, warning := range []string{
+		"Don't add or remove consumerOffsetSync while the route is fenced or topics are partly reversed",
+		"Before Confluent Platform 8.3, another cluster link on the same cluster with consumer offset sync on also writes offsets to this migration's mirror topics",
+	} {
+		require.Contains(t, got, warning)
+	}
 }

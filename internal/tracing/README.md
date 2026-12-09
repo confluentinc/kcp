@@ -197,7 +197,7 @@ kcp migration cutover execute                       root span, one per command
 | `gateway.wait_old_pods_gone` | Child of `gateway.wait_pods`, and the cost of waiting for the replaced pods rather than only for the rollout: opens when the Deployment reports its rollout complete while captured pods remain, closes when they are gone; `kcp.gateway.pods.old_at_start`. Absent when they were already gone |
 | `gateway.wait_terminating_pods` | Child of `gateway.wait_config_applied` on a hot-reload gateway: opens when every other condition holds and a pod is still terminating, closes when none is; `kcp.gateway.pods.terminating_at_start`. Absent when nothing was draining |
 | every `gateway.*` verifier span | `kcp.gateway.step` = `fence`, `switchover`, `unfence` or `hot-reload check` |
-| `clusterlink.*` | `promote_mirror_topics` (`kcp.batch.size`), `reverse_and_start_mirror_topics` (`kcp.batch.size`, `kcp.validate_only`), `list_mirror_topics` (`kcp.mirrors`) |
+| `clusterlink.*` | `promote_mirror_topics` (`kcp.batch.size`), `reverse_and_start_mirror_topics` (`kcp.topics`, `kcp.validate_only`), `list_mirror_topics` (`kcp.mirrors`) |
 | `step.wait_for_lags` | `kcp.polls`, `kcp.topics_behind`; reversible static: `kcp.polls`, one `clusterlink.list_mirror_topics` on the copy being made writable per poll, `wait.lag_poll` between them; `kcp.step.skip_reason = nothing_to_reverse` when nothing is left to reverse |
 | `step.promote` | `kcp.polls`, `kcp.batches`, `kcp.promote_errors`; one `clusterlink.promote_mirror_topics` per batch; `wait.promote_poll` between polls |
 | `wait.offset_sync_drain` | Static pause_offset_sync drain |

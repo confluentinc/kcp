@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const groupFilterCheck = "consumer offset group filter is the single * LOCAL_MIRROR entry on both copies"
+const groupFilterCheck = "consumer offset group filter is the single * LOCAL_MIRROR entry on every copy declared enabled"
 
 func requirePlan(t *testing.T, res *migplan.Result) *reconcile.Reversal {
 	t.Helper()

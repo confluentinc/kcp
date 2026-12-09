@@ -20,8 +20,7 @@ const (
 	rsBidirectionalCheckName = "cluster link is bidirectional on both copies"
 	rsNoPrefixCheckName      = "cluster link has no prefix on either copy"
 	rsOffsetSyncCheckName    = "consumer offset sync is off on both copies unless its baseline is declared"
-	rsGroupFilterCheckName   = "consumer offset group filter is the single * LOCAL_MIRROR entry on both copies"
-	rsGroupFilterFix         = GroupFilterFix
+	rsGroupFilterCheckName   = "consumer offset group filter is the single * LOCAL_MIRROR entry on every copy declared enabled"
 	rsSectionKey             = "reversibleStaticMigration"
 	rsBidirectionalLinkMode  = "BIDIRECTIONAL"
 )
@@ -198,7 +197,7 @@ func checkReversibleLink(in ReversibleInput, f ReversibleFacts) []PreconditionRe
 	}
 	filter := failOrPass(rsGroupFilterCheckName, groupFilterProblems(in, f))
 	if !filter.OK {
-		filter.Detail += "; " + rsGroupFilterFix
+		filter.Detail += "; " + GroupFilterFix
 	}
 	return append(res, filter)
 }
@@ -232,7 +231,7 @@ func groupFilterWarnings(in ReversibleInput, f ReversibleFacts) []string {
 	}
 	var out []string
 	for _, p := range groupFilterProblems(in, f) {
-		out = append(out, p+"; kcp copies this cutover's offsets itself, so the fenced run continues, but the link will not sync offsets as declared afterwards: "+rsGroupFilterFix)
+		out = append(out, p+"; kcp copies this cutover's offsets itself, so the fenced run continues, but the link will not sync offsets as declared afterwards: "+GroupFilterFix)
 	}
 	return out
 }

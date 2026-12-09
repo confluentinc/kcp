@@ -575,27 +575,21 @@ func TestBuildReconcileInput_ReversibleIsAnInternalError(t *testing.T) {
 	require.ErrorContains(t, err, "internal error: reversibleStaticMigration is reconciled through its own input")
 }
 
-func TestBuildReversibleLinkCopies_WiresBothRESTLegs(t *testing.T) {
-	src, tgt, err := buildReversibleLinkCopies(reversibleGM(t))
-	require.NoError(t, err)
-	s, ok := src.(*ClusterLinkCopy)
-	require.True(t, ok)
-	d, ok := tgt.(*ClusterLinkCopy)
-	require.True(t, ok)
-	assert.Equal(t, "http://src-rest:8090", s.cfg.RestEndpoint)
-	assert.Equal(t, "src-id", s.cfg.ClusterID)
-	assert.Equal(t, "rev-link", s.cfg.LinkName)
-	assert.Equal(t, "http://tgt-rest:8090", d.cfg.RestEndpoint)
-	assert.Equal(t, "tgt-id", d.cfg.ClusterID)
-	assert.Equal(t, "rev-link", d.cfg.LinkName)
-	assert.NotSame(t, s.svc, d.svc, "each copy has its own REST service and HTTP client")
-}
-
-func TestBuildReversibleLinkCopies_SourceCredentialsErrorNamesTheLeg(t *testing.T) {
+func TestBuildReversibleLinkCopies_ReadOverTheWritersLegs(t *testing.T) {
 	g := reversibleGM(t)
-	g.Spec.ClusterLink.SourceLinkCredentials = manifest.CredentialsRef{Path: filepath.Join(t.TempDir(), "missing.yaml")}
-	_, _, err := buildReversibleLinkCopies(g)
-	require.ErrorContains(t, err, "source REST credentials")
+	src, tgt, err := buildReversibleLinkCopies(g)
+	require.NoError(t, err)
+	wantSrc, wantTgt, err := BuildReversibleLinkWriters(g)
+	require.NoError(t, err)
+	for name, c := range map[string]struct {
+		copy LinkCopyProvider
+		want ReversibleLinkWriter
+	}{"source": {src, wantSrc}, "target": {tgt, wantTgt}} {
+		got, ok := c.copy.(*ClusterLinkCopy)
+		require.True(t, ok, name)
+		assert.Equal(t, c.want.Config, got.cfg, name)
+	}
+	assert.NotSame(t, src.(*ClusterLinkCopy).svc, tgt.(*ClusterLinkCopy).svc, "each copy has its own REST service and HTTP client")
 }
 
 func TestBuildReversibleLinkWriters_PerSideConfig(t *testing.T) {

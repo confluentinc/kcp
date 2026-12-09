@@ -630,6 +630,10 @@
                   "description": "Maximum time to wait for the Confluent operator to report the gateway as Ready, and for the gateway pods it replaced to be gone, during fence and switchover, as a duration (e.g. 10m). 0 (the default) means no deadline — the wait runs until the operator converges or the user cancels, except that a replaced pod still listed more than 60s past its termination deadline fails the wait.",
                   "pattern": "^[0-9]+(ns|us|ms|s|m|h)([0-9]+(ns|us|ms|s|m|h))*$"
                 },
+                "offsetSyncConcurrency": {
+                  "type": "integer",
+                  "description": "Number of workers, each with its own broker connection, copying consumer-group offsets to the writableOn cluster, and reading every consumer group's committed topics on both clusters when reconciling (also on --dry-run). 0 (the default) uses 8."
+                },
                 "hotReloadTimeout": {
                   "type": "string",
                   "description": "Maximum time to wait for every gateway pod to report the new config revision when the gateway supports hot-reload, as a duration (e.g. 90s). Unlike rolloutTimeout this is never unbounded: a hot-reload moves no Kubernetes signal, so 0 (the default) uses the built-in 90s budget rather than waiting forever.",
@@ -641,6 +645,9 @@
                 }
               },
               "description": "Execute-time defaults, read fresh on every execute. Each can be overridden for a single run by the matching `kcp migration cutover execute` flag.",
+              "required": [
+                "lagThreshold"
+              ],
               "additionalProperties": false
             }
           },

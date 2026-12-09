@@ -14,7 +14,7 @@ import (
 
 // settlingOnly is a rerun after a switch onto cc, with cp still becoming a mirror of a and b: the route is
 // unfenced on cc and only the wait for the mirrors back is left.
-func settlingOnly(_ *world) *migplan.Result {
+func settlingOnly() *migplan.Result {
 	res := planFixture()
 	res.RollbackAllowed = false
 	res.Reversal.Sides.Bound, res.Reversal.Sides.Moving = reconcile.SideTarget, false
@@ -106,7 +106,7 @@ func TestAwaitMirrors_Failures(t *testing.T) {
 			assert.Equal(t, StateOffsetSyncRestored, run.state())
 			assert.Equal(t, []string{"patch:fence", "patch:route"}, w.log.Filter("patch:"), "no gateway write after the switch")
 			out := run.out.String()
-			assert.Contains(t, out, "[WARN] "+MirrorsUnconfirmedWarning("cc"))
+			assert.Contains(t, out, "[WARN] "+mirrorsUnconfirmedWarning("cc"))
 			assert.NotContains(t, out, "fence and does not undo it", "the route is unfenced: no fence talk")
 			assert.NotContains(t, out, "Reversible static migration complete!")
 		})
@@ -143,7 +143,7 @@ func TestAwaitMirrors_CancelledSaysClientsAreFine(t *testing.T) {
 
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Equal(t, StateOffsetSyncRestored, run.state())
-	assert.Contains(t, run.out.String(), "[WARN] "+MirrorsUnconfirmedWarning("cc"))
+	assert.Contains(t, run.out.String(), "[WARN] "+mirrorsUnconfirmedWarning("cc"))
 	assert.NotContains(t, run.out.String(), "keeping the fence")
 }
 
@@ -151,7 +151,7 @@ func TestAwaitMirrors_CancelledSaysClientsAreFine(t *testing.T) {
 func TestExecute_SettlingOnlyRunsOnlyTheWatch(t *testing.T) {
 	w := newWorld()
 	w.mirrors = mirrorsPending(1, "a")
-	res := settlingOnly(w)
+	res := settlingOnly()
 	run := newRun(t, w, w.gateway())
 
 	require.NoError(t, run.execute(context.Background(), res))

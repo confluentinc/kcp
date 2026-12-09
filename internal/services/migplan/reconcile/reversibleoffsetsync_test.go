@@ -111,7 +111,7 @@ func TestReconcileReversible_Baseline_FilterProblemWarnsBehindTheFence(t *testin
 	p := ReconcileReversibleStatic(in, f)
 
 	requirePlanned(t, p)
-	want := `the source copy of the link has a consumer.offset.group.filters that is empty, so no consumer group's offsets are synced; kcp copies this cutover's offsets itself, so the fenced run continues, but the link will not sync offsets as declared afterwards: ` + rsGroupFilterFix
+	want := `the source copy of the link has a consumer.offset.group.filters that is empty, so no consumer group's offsets are synced; kcp copies this cutover's offsets itself, so the fenced run continues, but the link will not sync offsets as declared afterwards: ` + GroupFilterFix
 	if !slices.Contains(p.Report.Warnings, want) {
 		t.Errorf("want the filter warning, got %q", p.Report.Warnings)
 	}

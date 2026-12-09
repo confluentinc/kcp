@@ -25,6 +25,18 @@ func testPolicy() Policy { return Policy{PollInterval: time.Millisecond} }
 
 func planFixture() *migplan.Result { return rstest.Plan("a", "b") }
 
+// everyStep is canonicalWorkflow's events, in order.
+var everyStep = []string{
+	EventInitialize, EventWaitForLags, EventFence, EventPauseOffsetSync, EventVerifyFence, EventCopyOffsets,
+	EventReverse, EventAwaitSettled, EventSwitch, EventRestoreOffsetSync, EventAwaitMirrors,
+}
+
+// everyStateBeforeTheLast is every state a full run passes through before mirrored, in order.
+var everyStateBeforeTheLast = []string{
+	StateInitialized, StateLagsOK, StateFenced, StateOffsetSyncPaused, StateFenceVerified, StateOffsetsCopied,
+	StateReversed, StateSettled, StateSwitched, StateOffsetSyncRestored,
+}
+
 // world is everything the state machine reads and writes besides the gateway. Besides the rstest.Link and
 // rstest.Gateway entries, log holds "gather", "unfence:<side>:<topics>" (ReadyToUnfence),
 // "settled:<side>:<topics>" (Settled) and "mirrors:<side>:<topics>" (MirrorsActive).

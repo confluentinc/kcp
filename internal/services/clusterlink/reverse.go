@@ -45,17 +45,23 @@ func ReverseCheckBeforeResend(check func(ctx context.Context) error) ReverseOpti
 	return func(o *ReverseOptions) { o.BeforeResend = check }
 }
 
+// ApplyReverseOptions returns the options opts set.
+func ApplyReverseOptions(opts ...ReverseOption) ReverseOptions {
+	var o ReverseOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	return o
+}
+
 // ReverseAndStartMirrorTopics reverses the named mirror topics on a bidirectional link: config's copy becomes
 // writable and the other copy starts mirroring from it. After a lost answer, topics now PENDING_SYNCHRONIZE,
 // PENDING_STOPPED or STOPPED on config's copy count as accepted and are not resent. A validate-only request
 // changes nothing, so it is resent in full.
 func (s *ConfluentCloudService) ReverseAndStartMirrorTopics(ctx context.Context, config Config, topicNames []string, opts ...ReverseOption) (_ *ReverseMirrorTopicsResponse, err error) {
-	var o ReverseOptions
-	for _, opt := range opts {
-		opt(&o)
-	}
+	o := ApplyReverseOptions(opts...)
 	ctx, span := tracing.Start(ctx, tracerName, "clusterlink.reverse_and_start_mirror_topics",
-		attribute.Int("kcp.batch.size", len(topicNames)),
+		attribute.Int("kcp.topics", len(topicNames)),
 		attribute.Bool("kcp.validate_only", o.ValidateOnly))
 	defer func() { tracing.End(span, err) }()
 	if len(topicNames) == 0 {

@@ -231,6 +231,8 @@ func TestReversibleStaticPolicies_Validate(t *testing.T) {
 		{"lag negative", ReversibleStaticPolicies{LagThreshold: -1}, "p.lagThreshold: must not be negative"},
 		{"rollout negative", ReversibleStaticPolicies{RolloutTimeout: -time.Second}, "p.rolloutTimeout: must not be negative (0 means no deadline)"},
 		{"hot reload negative", ReversibleStaticPolicies{CommonPolicies: CommonPolicies{HotReloadTimeout: -time.Second}}, "p.hotReloadTimeout: must not be negative (0 uses the built-in default)"},
+		{"concurrency positive", ReversibleStaticPolicies{OffsetSyncConcurrency: 16}, ""},
+		{"concurrency negative", ReversibleStaticPolicies{OffsetSyncConcurrency: -1}, "p.offsetSyncConcurrency: must not be negative (0 uses the built-in 8)"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -253,8 +255,14 @@ func TestReversibleStaticPolicies_LogArgs(t *testing.T) {
 	}
 	assert.Equal(t, 4, got["lag_threshold"])
 	assert.Equal(t, time.Minute, got["rollout_timeout"])
+	assert.Equal(t, DefaultOffsetSyncConcurrency, got["offset_sync_concurrency"], "the effective value, with 0 resolved")
 	assert.Contains(t, got, "hot_reload_timeout")
 	assert.Contains(t, got, "gateway_config_port")
+}
+
+func TestReversibleStaticPolicies_EffectiveOffsetSyncConcurrency(t *testing.T) {
+	assert.Equal(t, DefaultOffsetSyncConcurrency, ReversibleStaticPolicies{}.EffectiveOffsetSyncConcurrency())
+	assert.Equal(t, 3, ReversibleStaticPolicies{OffsetSyncConcurrency: 3}.EffectiveOffsetSyncConcurrency())
 }
 
 func TestGatewaySpec_ValidatePoliciesUsesTheDeclaredSection(t *testing.T) {

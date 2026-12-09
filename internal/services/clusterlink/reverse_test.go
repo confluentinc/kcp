@@ -201,7 +201,7 @@ func TestReverseMirrorTopicsResponse_Failed(t *testing.T) {
 	assert.Equal(t, map[string]string{"coded": "error code 40002", "refused": "topic is not a mirror"}, resp.Failed())
 }
 
-func TestTracing_ReverseAndStartMirrorTopics_IsASpanWithTheBatchSizeAndValidateOnly(t *testing.T) {
+func TestTracing_ReverseAndStartMirrorTopics_IsASpanWithTheTopicCountAndValidateOnly(t *testing.T) {
 	rec := tracingtest.Install(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -214,8 +214,8 @@ func TestTracing_ReverseAndStartMirrorTopics_IsASpanWithTheBatchSizeAndValidateO
 
 	spans := tracingtest.Spans(rec)
 	span := tracingtest.Find(t, spans, "clusterlink.reverse_and_start_mirror_topics")
-	size, _ := tracingtest.Attr(span, "kcp.batch.size")
-	assert.Equal(t, int64(2), size.AsInt64())
+	topics, _ := tracingtest.Attr(span, "kcp.topics")
+	assert.Equal(t, int64(2), topics.AsInt64())
 	validateOnly, _ := tracingtest.Attr(span, "kcp.validate_only")
 	assert.True(t, validateOnly.AsBool())
 	tracingtest.AssertNoValues(t, spans, "orders", "payments")

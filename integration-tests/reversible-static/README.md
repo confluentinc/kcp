@@ -53,8 +53,6 @@ manifest, kcp's raw output per run and the client logs.
 | `TestReversible_Baseline` | A flip to the destination, a nothing-to-do re-run that leaves the CR generation unchanged, a flip back; offsets follow each flip |
 | `TestResume_After/<stop>` | Interrupted after `lags_ok`, `fence_verified`, `reverse_accepted`, `settled` or `switched`, the run leaves the expected world and a re-run finishes |
 | `TestFailAt/<step>` | A failure before the line (`verify_fence`, the fence step of a re-run) removes the fence; past it (`await_settled`, `switch`) keeps it; a re-run finishes |
-| `TestReversible_Batched` | `--reverse-batch-size 2` sends two batches each way |
-| `TestResume_MidBatch` | A re-run after the first batch sends only the second |
 | `TestBackOut_AfterSettled` | `writableOn` set back after `settled` reverses every topic home |
 | `TestBackOut_RightAfterReverseAccepted` | A back-out while the reversal is in flight is refused with the fence kept; once it settles it succeeds |
 | `TestBackOut_FailureKeepsFence` | A back-out failing at `verify_fence` keeps the fence |
