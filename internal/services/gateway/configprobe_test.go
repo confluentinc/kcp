@@ -307,6 +307,7 @@ func TestK8sConfigProber(t *testing.T) {
 		assert.Equal(t, ProbeUnreachable, got.Outcome)
 		assert.Equal(t, "gw-1", got.Addr)
 		assert.ErrorIs(t, got.Err, context.DeadlineExceeded)
+		assert.EqualError(t, got.Err, "gateway pod gw-1 did not answer the config endpoint request in time: context deadline exceeded")
 	})
 
 	t.Run("a cancelled parent passes its error through", func(t *testing.T) {
@@ -333,6 +334,7 @@ func TestProbeVerdict(t *testing.T) {
 		assert.Equal(t, ProbeUnreachable, got.Outcome)
 		assert.Equal(t, "gw-1", got.Addr)
 		assert.ErrorIs(t, got.Err, context.DeadlineExceeded)
+		assert.EqualError(t, got.Err, "gateway pod gw-1 did not answer the config endpoint request in time: context deadline exceeded")
 	})
 
 	t.Run("a cancelled parent's error passes through", func(t *testing.T) {

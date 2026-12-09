@@ -116,7 +116,8 @@ func probeVerdict(parent context.Context, podName string, result ProbeResult, er
 	if parentErr := parent.Err(); parentErr != nil {
 		return ProbeResult{}, parentErr
 	}
-	return ProbeResult{Addr: podName, Outcome: ProbeUnreachable, Err: err}, nil
+	return ProbeResult{Addr: podName, Outcome: ProbeUnreachable,
+		Err: fmt.Errorf("gateway pod %s did not answer the config endpoint request in time: %w", podName, err)}, nil
 }
 
 // configEndpointResponse is the documented GET /config payload. Both fields are
