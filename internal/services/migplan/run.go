@@ -83,7 +83,7 @@ type Result struct {
 	Report reconcile.Report
 
 	// Mode describes the artifact shape ("dynamic",
-	// "static" or "convert"), mirroring reconcile.Plan.Mode; it is cross-checked
+	// "static" or "convert-to-static"), mirroring reconcile.Plan.Mode; it is cross-checked
 	// against the declared type by the caller. It tells a caller how to
 	// interpret the artifacts (see reconcile.Plan.Mode): whole
 	// rules: blocks for dynamic; a {fence: …} block and whole {route: …}

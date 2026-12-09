@@ -1234,7 +1234,7 @@ func TestReconcile_ConversionTypeMustUseReconcileConvert(t *testing.T) {
 	if !plan.Report.Refused() {
 		t.Fatal("a conversion type must be refused by Reconcile")
 	}
-	if plan.Mode != "convert" {
+	if plan.Mode != "convert-to-static" {
 		t.Fatalf("Mode = %q, want convert", plan.Mode)
 	}
 }

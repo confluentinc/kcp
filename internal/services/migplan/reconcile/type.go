@@ -29,13 +29,15 @@ func (t MigrationType) sectionKey() string {
 
 // PlanMode is the strategy a Plan was reconciled under, and what
 // migplan.Result.Mode carries. It is distinct from RouteMode on purpose:
-// "convert" is a plan shape with no route-mode equivalent.
+// "convert-to-static" and "convert-to-dynamic" are plan shapes with no
+// route-mode equivalent.
 type PlanMode string
 
 const (
-	ModeStatic  PlanMode = "static"
-	ModeDynamic PlanMode = "dynamic"
-	ModeConvert PlanMode = "convert"
+	ModeStatic           PlanMode = "static"
+	ModeDynamic          PlanMode = "dynamic"
+	ModeConvertToStatic  PlanMode = "convert-to-static"
+	ModeConvertToDynamic PlanMode = "convert-to-dynamic"
 )
 
 // RouteMode is the Gateway route's own mode (the CR's `mode` field, or the

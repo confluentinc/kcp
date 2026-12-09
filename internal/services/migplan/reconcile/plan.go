@@ -168,7 +168,7 @@ type Plan struct {
 	GatewayGeneration int64
 
 	// Mode is the strategy this plan was reconciled under ("dynamic",
-	// "static" or "convert"), so a caller knows how to interpret the
+	// "static" or "convert-to-static"), so a caller knows how to interpret the
 	// artifacts. Dynamic: every one is a whole rules: block, set on the named
 	// route's rules. Static: FenceRules is a {fence: …} block set on the named
 	// route; SwitchoverRules and RollbackFenceRules are a whole {route: …} that

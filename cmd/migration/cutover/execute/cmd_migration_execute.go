@@ -255,8 +255,10 @@ func planModeFor(t manifest.MigrationType) reconcile.PlanMode {
 		return reconcile.ModeStatic
 	case manifest.MigrationTypeDynamic:
 		return reconcile.ModeDynamic
+	case manifest.MigrationTypeDynamicToStatic:
+		return reconcile.ModeConvertToStatic
 	default:
-		return reconcile.ModeConvert
+		return ""
 	}
 }
 
