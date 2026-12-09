@@ -86,7 +86,8 @@ func runHealthcheck(cmd *cobra.Command, args []string) error {
 			"brokers", len(c.KafkaAdminInfo.DiscoveredBrokers),
 			"user_topics", userTopics,
 			"internal_topics", internalTopics,
-			"acls", aclCount(c.KafkaAdminInfo.Acls),
+			"acls", len(c.KafkaAdminInfo.Acls),
+			"acls_recorded", c.KafkaAdminInfo.Acls != nil,
 			"report", path,
 		)
 
@@ -95,7 +96,7 @@ func runHealthcheck(cmd *cobra.Command, args []string) error {
 		// the operator immediate visible confirmation that the cluster
 		// was scanned and where the report landed. Same pattern as
 		// `scan clusters`.
-		fmt.Printf("   • %s — %d broker(s), %d user topic(s), %d internal topic(s), %s ACL(s)\n",
+		fmt.Printf("   • %s — %d broker(s), %d user topic(s), %d internal topic(s), ACLs: %s\n",
 			c.Identifier.Name,
 			len(c.KafkaAdminInfo.DiscoveredBrokers),
 			userTopics,
