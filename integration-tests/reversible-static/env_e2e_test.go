@@ -155,6 +155,20 @@ func (e *env) kafka(side string) e2ekit.Cluster {
 // writableOn set, and returns its path and migration id ("rs-<name>").
 func (e *env) writeManifest(t *testing.T, name, writableOn string) (path, id string) {
 	t.Helper()
+	return e.writeManifestWith(t, name, writableOn, nil)
+}
+
+// offsetSyncBaseline is spec.reversibleStaticMigration.consumerOffsetSync's
+// baseline: "enabled" or "disabled" per copy. Declaring it makes kcp copy the
+// consumer offsets itself.
+type offsetSyncBaseline struct{ source, target string }
+
+var bothEnabled = &offsetSyncBaseline{"enabled", "enabled"}
+
+// writeManifestWith is writeManifest with kcp copying the offsets when
+// baseline is set.
+func (e *env) writeManifestWith(t *testing.T, name, writableOn string, baseline *offsetSyncBaseline) (path, id string) {
+	t.Helper()
 	id = "rs-" + name
 	topics := make([]string, 0, e.topicCount)
 	for _, tp := range e.linkTopics() {
@@ -203,6 +217,9 @@ spec:
 		e.Namespace, e.GatewayName,
 		e.RouteName, e.domains.Source, e.sourceClusterID, e.domains.Dest, e.destClusterID,
 		writableOn, strings.Join(topics, ", "))
+	if baseline != nil {
+		manifest += fmt.Sprintf("    consumerOffsetSync:\n      baseline:\n        source: %s\n        target: %s\n", baseline.source, baseline.target)
+	}
 	path = filepath.Join(e.renderedDir, id+".yaml")
 	require.NoError(t, os.WriteFile(path, []byte(manifest), 0o600), "write the migration manifest")
 	e.SaveReport(t, id+".yaml", manifest)
@@ -211,12 +228,15 @@ spec:
 
 // stepDescriptions is how "failed during <description>" names each rs step.
 var stepDescriptions = map[string]string{
-	rs.EventFence:        "fencing route",
-	rs.EventVerifyFence:  "verifying fence",
-	rs.EventReverse:      "reversing mirror topics",
-	rs.EventAwaitSettled: "waiting for the reversal to settle",
-	rs.EventSwitch:       "switching route",
-	rs.EventAwaitMirrors: "confirming the mirrors back (post-migration; clients are not affected)",
+	rs.EventFence:             "fencing route",
+	rs.EventPauseOffsetSync:   "pausing consumer offset sync",
+	rs.EventVerifyFence:       "verifying fence",
+	rs.EventCopyOffsets:       "copying consumer offsets",
+	rs.EventReverse:           "reversing mirror topics",
+	rs.EventAwaitSettled:      "waiting for the reversal to settle",
+	rs.EventSwitch:            "switching route",
+	rs.EventRestoreOffsetSync: "restoring consumer offset sync",
+	rs.EventAwaitMirrors:      "confirming the mirrors back (post-migration; clients are not affected)",
 }
 
 // requireFailedAt asserts a run exited non-zero with step (an rs event) as the

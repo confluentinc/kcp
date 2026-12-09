@@ -61,5 +61,11 @@ manifest, kcp's raw output per run and the client logs.
 | `TestHeld_GroupJoinsEnteredSideRefusesVerify` | A group joining the destination while held after `fenced` makes `verify_fence` roll back |
 | `TestHeld_CRChangedBeforeReverseStopsWithNoWrite` | A CR change while held after `fence_verified` stops the run with no gateway write |
 | `TestContinuousClients_RoundTrip` | Producers and a consumer group through the gateway across a flip and back miss nothing and write after each switch |
+| `TestKcpManaged_Baseline` | With `consumerOffsetSync` declared, offsets committed while kcp holds sync paused (which only kcp can carry) land exactly on the side entered, each way; sync carries offsets again after the restore; both copies' link configs end as they started |
+| `TestKcpManaged_FailAt/<step>` | With kcp copying offsets, a rollback (`verify_fence`, `copy_offsets`) also restores sync; a kept fence (`await_settled`, `switch`) leaves it paused for the re-run; a failed `restore_offset_sync` leaves the route switched and says so; a re-run finishes with the link as it started |
+| `TestKcpManaged_DeclaredDisabledStaysOff` | A copy declared `disabled` is never turned on |
+| `TestKcpManaged_ContinuousClients_RoundTrip` | The round trip above with kcp copying offsets, and the link as it started afterwards |
+
+Every reset turns offset sync back on for any copy a test or a failed run left paused, and requires the `*` filter on both copies.
 
 The route inspection (`route.go`) is untagged and unit-tested by `make test-go`.

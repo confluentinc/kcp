@@ -89,11 +89,12 @@ func (w *flipWatcher) stop() routeconversion.Windows {
 
 // runFlip runs a migration that makes every topic writable on to with the
 // clients running, checks the world it leaves and that the group is Stable on
-// to, lets the clients run on, and returns the watcher's windows.
-func (e *env) runFlip(t *testing.T, ctx context.Context, name, to string) routeconversion.Windows {
+// to, lets the clients run on, and returns the watcher's windows. With baseline
+// set, kcp copies the offsets.
+func (e *env) runFlip(t *testing.T, ctx context.Context, name, to string, baseline *offsetSyncBaseline) routeconversion.Windows {
 	t.Helper()
 	domain := e.domainOf(to)
-	mani, id := e.writeManifest(t, "continuous-"+name, domain)
+	mani, id := e.writeManifestWith(t, "continuous-"+name, domain, baseline)
 	w := e.startFlipWatcher(ctx, domain)
 	out, err := e.Execute(t, "kcp-run-"+name+".log", mani, nil, nil, continuousLagThreshold...)
 	migration.RequireCompleted(t, out, err, id)
@@ -174,10 +175,19 @@ func (e *env) checkRoundTrip(t *testing.T, producers map[string]*e2ekit.Client, 
 // TestContinuousClients_RoundTrip: a producer per link topic and a group of 2
 // consumers on rs-topic-001 run through the gateway across a flip to the
 // destination and a flip back.
-func TestContinuousClients_RoundTrip(t *testing.T) {
+func TestContinuousClients_RoundTrip(t *testing.T) { roundTrip(t, "", nil) }
+
+// TestKcpManaged_ContinuousClients_RoundTrip is the same round trip with kcp
+// copying the consumer offsets: the group must miss nothing across either flip
+// and the link must end as it started.
+func TestKcpManaged_ContinuousClients_RoundTrip(t *testing.T) { roundTrip(t, "kcp-", bothEnabled) }
+
+func roundTrip(t *testing.T, prefix string, baseline *offsetSyncBaseline) {
+	t.Helper()
 	e := newEnv(t)
 	ctx := context.Background()
 	e.reset(t, ctx)
+	before := e.snapshotLink(t)
 	dir := e.WorkDir(t)
 	topic := e.topic(1)
 
@@ -204,8 +214,8 @@ func TestContinuousClients_RoundTrip(t *testing.T) {
 	}
 	time.Sleep(warmUp)
 
-	forward := e.runFlip(t, ctx, "forward", destSide)
-	back := e.runFlip(t, ctx, "back", sourceSide)
+	forward := e.runFlip(t, ctx, prefix+"forward", destSide, baseline)
+	back := e.runFlip(t, ctx, prefix+"back", sourceSide, baseline)
 
 	for _, p := range producers {
 		p.Stop(t)
@@ -215,4 +225,5 @@ func TestContinuousClients_RoundTrip(t *testing.T) {
 		c.Stop(t)
 	}
 	e.checkRoundTrip(t, producers, prefixes, consumers, []routeconversion.Windows{forward, back})
+	e.requireLinkAsBefore(t, before, "after the round trip")
 }

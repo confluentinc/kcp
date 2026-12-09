@@ -12,7 +12,9 @@ import (
 	"github.com/confluentinc/kcp/integration-tests/e2ekit"
 	routeconversion "github.com/confluentinc/kcp/integration-tests/route-conversion"
 	"github.com/confluentinc/kcp/internal/client"
+	"github.com/confluentinc/kcp/internal/manifest"
 	"github.com/confluentinc/kcp/internal/services/clusterlink"
+	"github.com/confluentinc/kcp/internal/services/migplan/reconcile"
 	"github.com/goccy/go-yaml"
 	"github.com/stretchr/testify/require"
 )
@@ -29,11 +31,13 @@ const offsetSyncInterval = 5 * time.Second
 const rowSettleTimeout = 3 * time.Minute
 
 // reset puts the environment back in the state setup.sh leaves, before every
-// test: every link topic writable on the source with an ACTIVE mirror on the
-// destination, the route static on the source domain and unfenced with a fresh
-// configId hot-reloaded on every pod, and no consumer group on either cluster.
+// test: offset sync on with the * filter on both copies of the link, every link
+// topic writable on the source with an ACTIVE mirror on the destination, the
+// route static on the source domain and unfenced with a fresh configId
+// hot-reloaded on every pod, and no consumer group on either cluster.
 func (e *env) reset(t *testing.T, ctx context.Context) {
 	t.Helper()
+	e.restoreOffsetSync(t, ctx)
 	e.restoreLink(t, ctx)
 	e.ReplaceRoute(t, ctx, StaticRouteOn(e.liveRoute(t, ctx), e.domains.Source, e.domains.SourceID))
 	e.requireRoute(t, ctx, sourceSide, false)
@@ -74,6 +78,57 @@ func (e *env) restoreLink(t *testing.T, ctx context.Context) {
 	}
 	e.pollRows(t, e.everyTopic(func(s, d string) bool { return writableOn(sourceSide, s, d) }),
 		"every link topic must be writable on the source again")
+}
+
+// restoreOffsetSync turns offset sync back on for any copy a test or a failed
+// kcp run left paused, and requires the * filter create-link.py stores on both.
+func (e *env) restoreOffsetSync(t *testing.T, ctx context.Context) {
+	t.Helper()
+	for _, side := range []string{sourceSide, destSide} {
+		cfg := e.linkConfigs(t, side)
+		require.Emptyf(t, reconcile.GroupFilterProblem(cfg[manifest.LinkConfigOffsetGroupFilters]),
+			"the %s copy must still have create-link.py's * filter; tear down and set up again", side)
+		if cfg[manifest.LinkConfigOffsetSyncEnable] != "true" {
+			e.setOffsetSync(t, ctx, side, true)
+		}
+	}
+}
+
+func (e *env) setOffsetSync(t *testing.T, ctx context.Context, side string, on bool) {
+	t.Helper()
+	require.NoErrorf(t, e.linkSvc.AlterConfigs(ctx, e.linkConfig(side), []clusterlink.ConfigAlteration{
+		{Name: manifest.LinkConfigOffsetSyncEnable, Value: fmt.Sprint(on), Operation: clusterlink.OperationSet},
+	}), "set offset sync to %t on the %s copy", on, side)
+}
+
+// linkConfigs is side's copy's link configs, name to value.
+func (e *env) linkConfigs(t *testing.T, side string) map[string]string {
+	t.Helper()
+	cfg, err := e.linkSvc.ListConfigs(t.Context(), e.linkConfig(side))
+	require.NoErrorf(t, err, "read the %s copy's link configs", side)
+	return cfg
+}
+
+// linkSnapshot is both copies' link configs.
+type linkSnapshot map[string]map[string]string
+
+func (e *env) snapshotLink(t *testing.T) linkSnapshot {
+	t.Helper()
+	return linkSnapshot{sourceSide: e.linkConfigs(t, sourceSide), destSide: e.linkConfigs(t, destSide)}
+}
+
+// requireLinkAsBefore asserts every config on both copies equals before. The
+// link applies a config change within a moment of the REST answer, so the read
+// is retried for a few seconds.
+func (e *env) requireLinkAsBefore(t *testing.T, before linkSnapshot, what string) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	now := e.snapshotLink(t)
+	for fmt.Sprint(now) != fmt.Sprint(before) && time.Now().Before(deadline) {
+		time.Sleep(time.Second)
+		now = e.snapshotLink(t)
+	}
+	require.Equalf(t, before, now, "%s: both copies' link configs must be as before", what)
 }
 
 func pending(status string) bool { return strings.HasPrefix(status, "PENDING_") }
