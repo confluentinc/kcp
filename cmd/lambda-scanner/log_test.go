@@ -426,7 +426,7 @@ func TestReadLogsBounded(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "kcp.log"), []byte("new\n"), 0o600))
 
 	raw, truncated, err := readLogs(dir, 1<<20, scrubber{})
-	require.NoError(t, err, scrubber{})
+	require.NoError(t, err)
 	assert.False(t, truncated)
 	assert.Equal(t, "old1\nold2\nmid\nnew\n", string(raw))
 
