@@ -20,6 +20,7 @@ func reconcileReversible(in ReversibleInput, f ReversibleFacts) *Plan {
 	refused := func() *Plan { return &Plan{Report: report, Mode: ModeReversibleStatic} }
 
 	report.Preconditions = append(checkReversibleRoute(in, f), checkReversibleLink(in, f)...)
+	report.Warnings = append(report.Warnings, groupFilterWarnings(in, f)...)
 	sides, resolved := ResolveSides(in, f.Gateway)
 	if !resolved && !report.Refused() {
 		report.Preconditions = append(report.Preconditions, fail("writable side resolves", fmt.Sprintf(

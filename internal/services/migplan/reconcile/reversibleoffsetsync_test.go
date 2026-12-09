@@ -94,3 +94,54 @@ func TestReconcileReversible_KcpManaged_RestoreOnlyPlan(t *testing.T) {
 		t.Errorf("both copies at their baseline: want nothing to do, got %+v", p.Reversal)
 	}
 }
+
+func TestReconcileReversible_KcpManaged_FilterProblemWarnsBehindTheFence(t *testing.T) {
+	in := kcpManaged(reversibleInput("cc"), true, true)
+	f := withGroups(neverReversedFacts(), nil)
+	f.Gateway = reversibleGateway("cp", true)
+	f.SourceLink.GroupFilters = ""
+
+	p := ReconcileReversibleStatic(in, f)
+
+	requirePlanned(t, p)
+	want := `the source copy of the link has a consumer.offset.group.filters that is empty, so no consumer group's offsets are synced; kcp copies this cutover's offsets itself, so the fenced run continues, but the link will not sync offsets as declared afterwards: ` + rsGroupFilterFix
+	if !slices.Contains(p.Report.Warnings, want) {
+		t.Errorf("want the filter warning, got %q", p.Report.Warnings)
+	}
+	if r, ok := findCheck(p.Report.Preconditions, rsGroupFilterCheckName); ok {
+		t.Errorf("behind the fence the filter is a warning, not a check, got %+v", r)
+	}
+}
+
+func TestReconcileReversible_FilterProblemRefusesUnlessFencedAndKcpManaged(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		in     ReversibleInput
+		fenced bool
+	}{
+		{"kcp copies offsets, not fenced", kcpManaged(reversibleInput("cc"), true, true), false},
+		{"link copies offsets, fenced", reversibleInput("cc"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := withGroups(neverReversedFacts(), nil)
+			if tc.fenced {
+				f.Gateway = reversibleGateway("cp", true)
+			}
+			f.SourceLink.GroupFilters = ""
+			p := ReconcileReversibleStatic(tc.in, f)
+			r, ok := findCheck(p.Report.Preconditions, rsGroupFilterCheckName)
+			if !p.Report.Refused() || !ok || r.OK {
+				t.Errorf("want a refusal on the filter check, got refused=%v check=%+v (found %v)", p.Report.Refused(), r, ok)
+			}
+		})
+	}
+}
+
+func TestGroupFilterProblem_IsTheCheckRule(t *testing.T) {
+	if p := GroupFilterProblem(`{"groupFilters":[{"name":"*","patternType":"LITERAL","filterType":"INCLUDE","topicTypes":["LOCAL_MIRROR"]}]}`); p != "" {
+		t.Errorf("the * entry must pass, got %q", p)
+	}
+	if p := GroupFilterProblem(""); p == "" {
+		t.Error("an empty filter must be a problem")
+	}
+}

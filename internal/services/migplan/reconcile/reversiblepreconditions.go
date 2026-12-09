@@ -188,23 +188,49 @@ func checkReversibleLink(in ReversibleInput, f ReversibleFacts) []PreconditionRe
 		}))
 	}
 
-	// With kcp copying offsets, a filter matters only on a copy that syncs
-	// between flips, which its declared baseline says, not its live value: kcp
-	// turns sync off mid-cutover.
-	var filterProblems []string
-	for _, s := range bothSides {
-		if in.OffsetSync != nil && !in.OffsetSync.Enabled(s) {
-			continue
-		}
-		if p := groupFilterProblem(f.Link(s).GroupFilters); p != "" {
-			filterProblems = append(filterProblems, copyLabel(s)+" has a consumer.offset.group.filters that "+p)
-		}
+	if filterIsWarningOnly(in, f) {
+		return res
 	}
-	filter := failOrPass(rsGroupFilterCheckName, filterProblems)
+	filter := failOrPass(rsGroupFilterCheckName, groupFilterProblems(in, f))
 	if !filter.OK {
 		filter.Detail += "; " + rsGroupFilterFix
 	}
 	return append(res, filter)
+}
+
+// groupFilterProblems names every copy whose filter breaks GroupFilterProblem's
+// rule. With kcp copying offsets, a filter matters only on a copy that syncs
+// between flips, which its declared baseline says, not its live value: kcp
+// turns sync off mid-cutover.
+func groupFilterProblems(in ReversibleInput, f ReversibleFacts) []string {
+	var problems []string
+	for _, s := range bothSides {
+		if in.OffsetSync != nil && !in.OffsetSync.Enabled(s) {
+			continue
+		}
+		if p := GroupFilterProblem(f.Link(s).GroupFilters); p != "" {
+			problems = append(problems, copyLabel(s)+" has a consumer.offset.group.filters that "+p)
+		}
+	}
+	return problems
+}
+
+// filterIsWarningOnly is true when kcp copies offsets and the route carries
+// kcp's fence: the filter plays no part in finishing this cutover, and refusing
+// would keep the clients fenced over a setting kcp never writes.
+func filterIsWarningOnly(in ReversibleInput, f ReversibleFacts) bool {
+	return in.OffsetSync != nil && f.Gateway != nil && f.Gateway.Route != nil && hasKcpStaticFence(f.Gateway.Route.Raw)
+}
+
+func groupFilterWarnings(in ReversibleInput, f ReversibleFacts) []string {
+	if !filterIsWarningOnly(in, f) {
+		return nil
+	}
+	var out []string
+	for _, p := range groupFilterProblems(in, f) {
+		out = append(out, p+"; kcp copies this cutover's offsets itself, so the fenced run continues, but the link will not sync offsets as declared afterwards: "+rsGroupFilterFix)
+	}
+	return out
 }
 
 // clusterIDCheck compares a side's live Kafka-protocol cluster ID with the
@@ -228,14 +254,14 @@ type groupFilterEntry struct {
 	TopicTypes  []string `json:"topicTypes"`
 }
 
-// groupFilterProblem says how raw, a copy's consumer.offset.group.filters, falls
+// GroupFilterProblem says how raw, a copy's consumer.offset.group.filters, falls
 // short of exactly one {"name":"*","patternType":"LITERAL","filterType":
 // "INCLUDE","topicTypes":["LOCAL_MIRROR"]} entry; "" when it is that entry. The
 // comparison is semantic: key order, whitespace and the enums' case don't
 // matter, but the name must be exactly *. Only the * entry is accepted: it
 // covers every group, including ones created after reconcile, and LOCAL_MIRROR
 // alone keeps each copy syncing offsets only for the topics it mirrors.
-func groupFilterProblem(raw string) string {
+func GroupFilterProblem(raw string) string {
 	if strings.TrimSpace(raw) == "" {
 		return "is empty, so no consumer group's offsets are synced"
 	}
