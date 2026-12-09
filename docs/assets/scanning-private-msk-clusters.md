@@ -10,7 +10,7 @@ Use `--via-lambda` when the MSK brokers are private and your machine cannot reac
 
 ## Run the scan
 
-Run [`kcp discover`](command-reference/discover.md) first, so that `kcp-state.json` and `msk-credentials.yaml` exist and exactly one authentication method is enabled for the cluster. Then pass each cluster to scan with `--cluster-arn`:
+Run [`kcp discover`](command-reference/discover.md) first, so that `kcp-state.json` and `msk-credentials.yaml` exist and the cluster's authentication method is enabled (if several are enabled, the first one is used). Then pass each cluster to scan with `--cluster-arn`:
 
 ```shell
 kcp scan clusters --source-type msk \
@@ -38,7 +38,7 @@ Clusters are scanned one after the other, with one function each.
 
 kcp sends the function only:
 
-- Temporary AWS credentials. If yours are already temporary (SSO, an assumed role), kcp sends them with your permissions, refreshed first when your credential provider supports it. Long-lived access keys are exchanged for temporary ones with `sts:GetSessionToken`. When your credentials report an expiry time, kcp refuses them if they expire within 5 minutes and warns if they expire before the function's 15-minute timeout.
+- Temporary AWS credentials. If yours are already temporary (SSO, an assumed role), kcp sends them with your permissions, refreshed first when your credential provider supports it. Long-lived access keys are exchanged for temporary ones with `sts:GetSessionToken`. When your credentials report an expiry time, kcp checks them just before the invoke: it refuses them if they expire within 5 minutes and warns if they expire before the function's 15-minute timeout.
 - The state and credentials entries of the cluster being scanned. Only the selected auth method is sent; for SASL/SCRAM this includes the username and password from `msk-credentials.yaml`. TLS (client certificate) auth is not supported, and a `ca_cert` on the selected method is rejected. Other clusters' entries are not sent.
 
 The function code is the `kcp-lambda-scanner.zip` asset of the kcp release that matches your kcp version. kcp checks it against `kcp_checksums.txt` from the same release before use. Development builds have no matching release, so pass `--lambda-zip` (see [Overrides](#overrides)). If your kcp release has no `kcp-lambda-scanner.zip` asset, build the zip and pass `--lambda-zip`.
@@ -47,7 +47,7 @@ The function code is the `kcp-lambda-scanner.zip` asset of the kcp release that 
 
 The function runs in the subnets and security groups you choose. They must allow traffic to the MSK brokers. The scan reads the broker addresses from the state file and signs MSK IAM authentication inside the function, so it makes no AWS API calls from inside the VPC: no NAT gateway or VPC endpoint is needed. The machine you run kcp on needs to reach GitHub to download the release zip, unless you pass `--lambda-zip`.
 
-By default kcp uses the cluster's own subnets and security groups, taken from the state file or from `kafka:DescribeClusterV2`. The brokers' security group must then allow traffic from itself. If it does not, use the overrides below.
+By default kcp uses the cluster's own subnets and security groups, taken from the state file or from `kafka:DescribeClusterV2`. The brokers' security group must then allow traffic from itself on the broker port for your authentication method (9098 for IAM, 9096 for SASL/SCRAM, 9094 for TLS). If it does not, use the overrides below.
 
 A function can only be in one VPC, so pass `--lambda-subnet-ids` and `--lambda-security-group-ids` together, from the same VPC. If you pass only one, kcp fills the other with the cluster's own. The overrides apply to a single `--cluster-arn`: scan clusters that need them one per run. For an MSK Serverless cluster with more than one VPC configuration, kcp uses the first one and prints which subnets and security groups it chose. To use another, pass `--lambda-subnet-ids` and `--lambda-security-group-ids`.
 
@@ -147,7 +147,7 @@ Other limits:
 
 ## If cleanup fails
 
-A function in a VPC can stay Pending for a few minutes, and cannot be deleted until it leaves that state, so kcp keeps retrying the delete for up to 3 minutes. If kcp cannot delete the function, it prints the command to delete it by hand and exits with a non-zero code. If the scan itself succeeded, its result is still saved to the state file. The command looks like this:
+A function in a VPC can stay Pending for a few minutes, and cannot be deleted until it leaves that state, so kcp keeps retrying the delete for up to 3 minutes. If kcp cannot delete the function, it prints the command to delete it by hand and exits with a non-zero code. If every cluster in the run scanned successfully, the result is still saved to the state file. The command looks like this:
 
 ```shell
 aws lambda delete-function --function-name kcp-scan-<random> --region <region>
