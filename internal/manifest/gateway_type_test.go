@@ -168,6 +168,13 @@ func TestPolicies_DecodeFromYAMLPerSection(t *testing.T) {
 		assert.Equal(t, 45*time.Second, p.DetectUnroutedCommitsDuration)
 		assert.Equal(t, 3, p.EffectiveOffsetSyncConcurrency())
 	})
+	t.Run("reversible", func(t *testing.T) {
+		g := parseGateway(t, validReversibleDoc+"    policies:\n      lagThreshold: 5\n      rolloutTimeout: 3m\n")
+		require.Empty(t, g.Validate())
+		p := g.Spec.ReversibleStaticMigration.Policies
+		assert.Equal(t, 5, p.LagThreshold)
+		assert.Equal(t, 3*time.Minute, p.RolloutTimeout)
+	})
 }
 
 func TestPolicies_OmittedIsZeroValued(t *testing.T) {
@@ -212,6 +219,50 @@ func TestPolicies_Validate(t *testing.T) {
 			requireErrContains(t, c.errs, c.wantErr)
 		})
 	}
+}
+
+func TestReversibleStaticPolicies_Validate(t *testing.T) {
+	cases := []struct {
+		name    string
+		p       ReversibleStaticPolicies
+		wantErr string // "" = valid
+	}{
+		{"unset", ReversibleStaticPolicies{}, ""},
+		{"lag negative", ReversibleStaticPolicies{LagThreshold: -1}, "p.lagThreshold: must not be negative"},
+		{"rollout negative", ReversibleStaticPolicies{RolloutTimeout: -time.Second}, "p.rolloutTimeout: must not be negative (0 means no deadline)"},
+		{"hot reload negative", ReversibleStaticPolicies{CommonPolicies: CommonPolicies{HotReloadTimeout: -time.Second}}, "p.hotReloadTimeout: must not be negative (0 uses the built-in default)"},
+		{"concurrency positive", ReversibleStaticPolicies{OffsetSyncConcurrency: 16}, ""},
+		{"concurrency negative", ReversibleStaticPolicies{OffsetSyncConcurrency: -1}, "p.offsetSyncConcurrency: must not be negative (0 uses the built-in 8)"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			errs := c.p.Validate("p")
+			if c.wantErr == "" {
+				assert.Empty(t, errs)
+				return
+			}
+			require.Len(t, errs, 1)
+			assert.EqualError(t, errs[0], c.wantErr)
+		})
+	}
+}
+
+func TestReversibleStaticPolicies_LogArgs(t *testing.T) {
+	args := ReversibleStaticPolicies{LagThreshold: 4, RolloutTimeout: time.Minute}.LogArgs()
+	got := map[string]any{}
+	for i := 0; i+1 < len(args); i += 2 {
+		got[args[i].(string)] = args[i+1]
+	}
+	assert.Equal(t, 4, got["lag_threshold"])
+	assert.Equal(t, time.Minute, got["rollout_timeout"])
+	assert.Equal(t, DefaultOffsetSyncConcurrency, got["offset_sync_concurrency"], "the effective value, with 0 resolved")
+	assert.Contains(t, got, "hot_reload_timeout")
+	assert.Contains(t, got, "gateway_config_port")
+}
+
+func TestReversibleStaticPolicies_EffectiveOffsetSyncConcurrency(t *testing.T) {
+	assert.Equal(t, DefaultOffsetSyncConcurrency, ReversibleStaticPolicies{}.EffectiveOffsetSyncConcurrency())
+	assert.Equal(t, 3, ReversibleStaticPolicies{OffsetSyncConcurrency: 3}.EffectiveOffsetSyncConcurrency())
 }
 
 func TestGatewaySpec_ValidatePoliciesUsesTheDeclaredSection(t *testing.T) {

@@ -1,0 +1,201 @@
+package rs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/confluentinc/kcp/internal/services/migplan/reconcile"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	syncKey    = "consumer.offset.sync.enable"
+	filtersKey = "consumer.offset.group.filters"
+	starFilter = `{"groupFilters":[{"name":"*","patternType":"LITERAL","filterType":"INCLUDE","topicTypes":["LOCAL_MIRROR"]}]}`
+)
+
+// syncConfigs is a copy of the link with sync on or off and the * filter stored, as kcp's pause leaves it.
+func syncConfigs(on bool) map[string]string {
+	return map[string]string{syncKey: fmt.Sprint(on), filtersKey: starFilter}
+}
+
+func offsetSyncPolicy() Policy {
+	return Policy{PollInterval: time.Millisecond, OffsetSyncConfirmTimeout: time.Second}
+}
+
+func TestPauseOffsetSync(t *testing.T) {
+	both := &reconcile.OffsetSyncBaseline{Source: true, Target: true}
+	for _, tc := range []struct {
+		name           string
+		baseline       *reconcile.OffsetSyncBaseline
+		source, target bool
+		staleReads     int
+		confirm        time.Duration
+		alterErr       error
+		wantAlters     []string
+		wantErr        error
+		wantErrText    string
+	}{
+		{name: "block absent", baseline: nil, source: true, target: true},
+		{name: "both on", baseline: both, source: true, target: true,
+			wantAlters: []string{"alter:source:" + syncKey + "=false", "alter:target:" + syncKey + "=false"}},
+		{name: "only target on", baseline: both, source: false, target: true,
+			wantAlters: []string{"alter:target:" + syncKey + "=false"}},
+		{name: "on but declared disabled", baseline: &reconcile.OffsetSyncBaseline{Source: false, Target: false}, source: true, target: false,
+			wantAlters: []string{"alter:source:" + syncKey + "=false"}},
+		{name: "stale reads settle", baseline: both, source: true, target: true, staleReads: 2,
+			wantAlters: []string{"alter:source:" + syncKey + "=false", "alter:target:" + syncKey + "=false"}},
+		{name: "never confirmed", baseline: both, source: true, target: true, staleReads: 1 << 20, confirm: 5 * time.Millisecond,
+			wantAlters: []string{"alter:source:" + syncKey + "=false", "alter:target:" + syncKey + "=false"}, wantErr: ErrOffsetSyncNotPaused},
+		{name: "alter fails", baseline: both, source: true, target: true, alterErr: errors.New("boom"),
+			wantAlters: []string{"alter:source:" + syncKey + "=false"}, wantErrText: "the source cluster (src-id)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld()
+			w.offsetSync = tc.baseline
+			w.source.Configs, w.target.Configs = syncConfigs(tc.source), syncConfigs(tc.target)
+			w.source.StaleReads, w.target.StaleReads = tc.staleReads, tc.staleReads
+			w.source.AlterErr, w.target.AlterErr = tc.alterErr, tc.alterErr
+			r := newRun(t, w, w.gateway())
+			p := offsetSyncPolicy()
+			if tc.confirm > 0 {
+				p.OffsetSyncConfirmTimeout = tc.confirm
+			}
+			err := r.a.PauseOffsetSync(context.Background(), p)
+			assert.Equal(t, tc.wantAlters, w.log.Filter("alter:"))
+			switch {
+			case tc.wantErr != nil:
+				require.ErrorIs(t, err, tc.wantErr)
+			case tc.wantErrText != "":
+				require.ErrorContains(t, err, tc.wantErrText)
+			default:
+				require.NoError(t, err)
+			}
+			if tc.baseline == nil {
+				assert.Empty(t, w.log.Filter("configs:", "alter:"))
+			}
+		})
+	}
+}
+
+func TestRestoreOffsetSync(t *testing.T) {
+	baseline := &reconcile.OffsetSyncBaseline{Source: true, Target: false}
+	for _, tc := range []struct {
+		name           string
+		baseline       *reconcile.OffsetSyncBaseline
+		source, target bool
+		alterErr       error
+		wantAlters     []string
+	}{
+		{name: "block absent", baseline: nil},
+		{name: "source owed", baseline: baseline, source: false, target: false,
+			wantAlters: []string{"alter:source:" + syncKey + "=true"}},
+		{name: "already at baseline", baseline: baseline, source: true, target: false},
+		{name: "alter fails", baseline: baseline, source: false, target: false, alterErr: errors.New("boom"),
+			wantAlters: []string{"alter:source:" + syncKey + "=true"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld()
+			w.offsetSync = tc.baseline
+			w.source.Configs, w.target.Configs = syncConfigs(tc.source), syncConfigs(tc.target)
+			w.source.AlterErr, w.target.AlterErr = tc.alterErr, tc.alterErr
+			r := newRun(t, w, w.gateway())
+			err := r.a.RestoreOffsetSync(context.Background(), offsetSyncPolicy())
+			assert.Equal(t, tc.wantAlters, w.log.Filter("alter:"))
+			if tc.alterErr != nil {
+				require.ErrorIs(t, err, tc.alterErr)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestRestoreOffsetSyncAfterRollback_SoftFails(t *testing.T) {
+	w := newWorld()
+	w.offsetSync = &reconcile.OffsetSyncBaseline{Source: true, Target: true}
+	w.source.Configs, w.target.Configs = syncConfigs(false), syncConfigs(false)
+	w.source.AlterErr = errors.New("boom")
+	r := newRun(t, w, w.gateway())
+	err := r.a.restoreOffsetSyncAfterRollback(context.Background(), offsetSyncPolicy())
+	require.Error(t, err)
+	assert.Contains(t, r.out.String(), "set consumer.offset.sync.enable back by hand")
+	assert.Equal(t, []string{"alter:source:" + syncKey + "=true", "alter:target:" + syncKey + "=true"}, w.log.Filter("alter:"),
+		"a failed copy must not stop the other copy's restore")
+}
+
+func TestRestoreOffsetSync_ReadsBack(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		staleReads int
+		confirm    time.Duration
+		wantErr    error
+	}{
+		{name: "stale reads settle", staleReads: 2},
+		{name: "never confirmed", staleReads: 1 << 20, confirm: 5 * time.Millisecond, wantErr: ErrOffsetSyncNotRestored},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld()
+			w.offsetSync = &reconcile.OffsetSyncBaseline{Source: true, Target: true}
+			w.source.Configs, w.target.Configs = syncConfigs(false), syncConfigs(true)
+			w.source.StaleReads = tc.staleReads
+			r := newRun(t, w, w.gateway())
+			p := offsetSyncPolicy()
+			if tc.confirm > 0 {
+				p.OffsetSyncConfirmTimeout = tc.confirm
+			}
+			err := r.a.RestoreOffsetSync(context.Background(), p)
+			assert.Equal(t, []string{"alter:source:" + syncKey + "=true"}, w.log.Filter("alter:"))
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				assert.Contains(t, err.Error(), "the source cluster (src-id)")
+				return
+			}
+			require.NoError(t, err)
+			assert.GreaterOrEqual(t, len(w.log.Filter("configs:source")), 1+tc.staleReads+1, "read, then read back past the stale reads")
+		})
+	}
+}
+
+func TestRestoreOffsetSync_WarnsOnABadFilterWhereSyncIsDeclaredOn(t *testing.T) {
+	w := newWorld()
+	w.offsetSync = &reconcile.OffsetSyncBaseline{Source: true, Target: false}
+	w.source.Configs = map[string]string{syncKey: "false"}
+	w.target.Configs = map[string]string{syncKey: "false", filtersKey: `{"groupFilters":[]}`}
+	r := newRun(t, w, w.gateway())
+
+	require.NoError(t, r.a.RestoreOffsetSync(context.Background(), offsetSyncPolicy()), "kcp never writes the filter, so a bad one is a warning")
+
+	out := r.out.String()
+	assert.Contains(t, out, "the source cluster (src-id)'s copy of the link has consumer.offset.sync.enable=true, but its consumer.offset.group.filters is empty, so no consumer group's offsets are synced; "+reconcile.GroupFilterFix)
+	assert.NotContains(t, out, "the target cluster (lkc-tgt)'s copy of the link has", "a copy declared disabled has no filter to judge")
+}
+
+func TestRestoreOffsetSync_NoWarningWithTheStarFilter(t *testing.T) {
+	w := newWorld()
+	w.offsetSync = &reconcile.OffsetSyncBaseline{Source: true, Target: true}
+	w.source.Configs, w.target.Configs = syncConfigs(false), syncConfigs(false)
+	r := newRun(t, w, w.gateway())
+	require.NoError(t, r.a.RestoreOffsetSync(context.Background(), offsetSyncPolicy()))
+	assert.NotContains(t, r.out.String(), "consumer.offset.group.filters")
+}
+
+func TestRestoreOffsetSyncAfterRollback_ReadsBackAndWarnsOnABadFilter(t *testing.T) {
+	w := newWorld()
+	w.offsetSync = &reconcile.OffsetSyncBaseline{Source: true, Target: true}
+	w.source.Configs = map[string]string{syncKey: "false"}
+	w.target.Configs = syncConfigs(false)
+	w.target.StaleReads = 2
+	r := newRun(t, w, w.gateway())
+
+	require.NoError(t, r.a.restoreOffsetSyncAfterRollback(context.Background(), offsetSyncPolicy()))
+
+	assert.Equal(t, "true", w.target.Configs[syncKey])
+	out := r.out.String()
+	assert.Contains(t, out, "the source cluster (src-id)'s copy of the link has consumer.offset.sync.enable=true, but its consumer.offset.group.filters is empty")
+	assert.NotContains(t, out, "set consumer.offset.sync.enable back by hand", "stale reads settle within the confirm wait")
+}

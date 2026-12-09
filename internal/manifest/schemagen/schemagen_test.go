@@ -184,7 +184,14 @@ func TestGenerateGateway_SectionsAreObjectsWithTheirOwnFields(t *testing.T) {
 	for _, f := range []string{"name", "clusterId"} {
 		require.NotEmpty(t, props(t, entry)[f].(map[string]any)["description"], "streamingDomains[].%s must carry a description", f)
 	}
-	require.NotContains(t, props(t, rev), "consumerOffsetSync")
+	revCos := props(t, rev)["consumerOffsetSync"].(map[string]any)
+	require.ElementsMatch(t, []any{"baseline"}, requiredOf(revCos))
+	revBaseline := props(t, revCos)["baseline"].(map[string]any)
+	require.ElementsMatch(t, []any{"source", "target"}, requiredOf(revBaseline))
+	for _, side := range []string{"source", "target"} {
+		require.ElementsMatch(t, []any{"enabled", "disabled"}, props(t, revBaseline)[side].(map[string]any)["enum"], "consumerOffsetSync.baseline.%s", side)
+	}
+	require.NotContains(t, props(t, revCos), "pause", "the reversible block is not static's pause/baseline pair")
 
 	// At least one of topics/topicPatterns (not expressible on the struct).
 	for _, sec := range []map[string]any{static, dynamic, rev} {
@@ -209,7 +216,7 @@ func TestGenerateGateway_PoliciesPerSection(t *testing.T) {
 		"static":  {"lagThreshold", "promoteBatchSize", "rolloutTimeout", "detectUnroutedProducersDuration", "consumerOffsetSyncDrainDuration", "hotReloadTimeout", "gatewayConfigPort"},
 		"dynamic": {"lagThreshold", "promoteBatchSize", "rolloutTimeout", "detectUnroutedProducersDuration", "hotReloadTimeout", "gatewayConfigPort"},
 		"conv":    {"rolloutTimeout", "detectUnroutedCommitsDuration", "offsetSyncConcurrency", "hotReloadTimeout", "gatewayConfigPort"},
-		"rev":     {"hotReloadTimeout", "gatewayConfigPort"},
+		"rev":     {"lagThreshold", "rolloutTimeout", "offsetSyncConcurrency", "hotReloadTimeout", "gatewayConfigPort"},
 	}
 	for name, sec := range map[string]map[string]any{"static": static, "dynamic": dynamic, "conv": conv, "rev": rev} {
 		policy := props(t, props(t, sec)["policies"].(map[string]any))
@@ -224,7 +231,7 @@ func TestGenerateGateway_PoliciesPerSection(t *testing.T) {
 	}
 	require.ElementsMatch(t, []any{"lagThreshold"}, requiredOf(props(t, static)["policies"].(map[string]any)))
 	require.ElementsMatch(t, []any{"lagThreshold"}, requiredOf(props(t, dynamic)["policies"].(map[string]any)))
-	require.Empty(t, requiredOf(props(t, rev)["policies"].(map[string]any)))
+	require.ElementsMatch(t, []any{"lagThreshold"}, requiredOf(props(t, rev)["policies"].(map[string]any)))
 }
 
 // jsonschema-go reflects time.Duration as an integer, but goccy parses "10m";
@@ -419,4 +426,15 @@ func TestGenerate_MigrationTargetKafkaOmitsGatewayOnlyCredentials(t *testing.T) 
 	require.NotContains(t, kafka, "clusterCredentials")
 	require.NotContains(t, kafka, "credentials")
 	require.NotContains(t, kafka, "restCredentials")
+}
+
+func TestGenerateGateway_ReversibleOffsetSyncWarnings(t *testing.T) {
+	_, _, _, _, rev := sections(t)
+	got := props(t, rev)["consumerOffsetSync"].(map[string]any)["description"]
+	for _, warning := range []string{
+		"Don't add or remove consumerOffsetSync while the route is fenced or topics are partly reversed",
+		"Before Confluent Platform 8.3, another cluster link on the same cluster with consumer offset sync on also writes offsets to this migration's mirror topics",
+	} {
+		require.Contains(t, got, warning)
+	}
 }
