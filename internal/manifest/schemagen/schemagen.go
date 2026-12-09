@@ -151,6 +151,11 @@ func GenerateGateway() ([]byte, error) {
 
 	cos := static.Properties["consumerOffsetSync"]
 	cos.Properties["baseline"].Enum = []any{manifest.OffsetSyncBaselineEnabled, manifest.OffsetSyncBaselineDisabled}
+	revCos := rev.Properties["consumerOffsetSync"]
+	revBaseline := revCos.Properties["baseline"]
+	for _, side := range []string{"source", "target"} {
+		revBaseline.Properties[side].Enum = []any{manifest.OffsetSyncBaselineEnabled, manifest.OffsetSyncBaselineDisabled}
+	}
 
 	// lagThreshold's zero value is a legitimate, fail-safe setting (strictest:
 	// zero lag before proceeding), so it is indistinguishable from "omitted" —
@@ -162,6 +167,7 @@ func GenerateGateway() ([]byte, error) {
 	revPolicy := rev.Properties["policies"]
 	staticPolicy.Required = []string{"lagThreshold"}
 	dynamicPolicy.Required = []string{"lagThreshold"}
+	revPolicy.Required = []string{"lagThreshold"}
 
 	// Durations parse as "10m", not as an integer count.
 	for _, policy := range []*jsonschema.Schema{staticPolicy, dynamicPolicy, convPolicy, revPolicy} {
@@ -203,7 +209,7 @@ func GenerateGateway() ([]byte, error) {
 
 		static:                                   "Declares a static (all-at-once) migration: every selected topic cuts over together across a static route. The live route must be static. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion or reversibleStaticMigration is required.",
 		dynamic:                                  "Declares a dynamic (topic-based) migration: topics cut over incrementally across a dynamic route, promoting mirror topics at zero lag. The live route must be dynamic. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion or reversibleStaticMigration is required.",
-		rev:                                      "Declares a reversible static migration: topics and their clients move across a static route by reversing each mirror on a bidirectional cluster link instead of promoting it, so every topic stays mirrored back and the move can be undone. The live route must be static, and the cluster link must be bidirectional with consumer offset sync on and the single * LOCAL_MIRROR group filter on both copies. Not yet executable: kcp migration cutover execute --dry-run prints the plan. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion or reversibleStaticMigration is required.",
+		rev:                                      "Declares a reversible static migration: topics and their clients move across a static route by reversing each mirror on a bidirectional cluster link instead of promoting it, so every topic stays mirrored back and the move can be undone. The live route must be static, and the cluster link must be bidirectional, with consumer offset sync off on both copies unless consumerOffsetSync is set. A run waits for mirror lag, fences the route, copies the in-scope consumer groups' committed offsets to the writableOn cluster, reverses the selected mirror topics so they become writable there, then switches the route to that cluster and lifts the fence. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion or reversibleStaticMigration is required.",
 		rev.Properties["writableOn"]:             "The name of the route.streamingDomains entry whose cluster the selected topics must be writable on, and the route bound to, when the run ends. Set it to the other entry's name to flip back; nothing else changes.",
 		revRoute:                                 "Names the static route on the live Gateway CR to move, and which cluster each of its two streaming domains reaches.",
 		revRoute.Properties["name"]:              "The spec.routes[].name of the static route to fence and switch. Must exist in the initial CR, and carry no fence other than kcp's own.",
@@ -227,6 +233,10 @@ func GenerateGateway() ([]byte, error) {
 		d[item.Properties["topics"]] = "Topics to cut over, as a flat list of LITERAL names — not globs. Combined with topicPatterns: the union of the two is migrated. At least one of topics or topicPatterns is required. Each selected topic must exist on the source and be a mirror topic on the cluster link, or the run is refused."
 		d[item.Properties["topicPatterns"]] = "Topic selection as a list of anchored full-match regular expressions (RE2), matched against the topic names on the source cluster. Combined with topics: the union of the two is migrated. Use ['.*'] to select every source topic. At least one of topics or topicPatterns is required. Each selected topic must be a mirror topic on the cluster link, or the run is refused."
 	}
+	d[revCos] = "Pauses the link's consumer offset sync for the cutover: kcp turns consumer.offset.sync.enable off on both copies of the link right after the fence and restores each copy to its declared baseline after the switch, a rollback included. kcp copies consumer offsets across the flip itself either way; without consumerOffsetSync, both copies must have consumer offset sync off. A copy declared enabled must carry the single * LOCAL_MIRROR group filter. Don't add or remove consumerOffsetSync while the route is fenced or topics are partly reversed: kcp keeps no record of an earlier run's pause, and removing it after kcp paused sync leaves sync off on both copies when the run ends. Before Confluent Platform 8.3, another cluster link on the same cluster with consumer offset sync on also writes offsets to this migration's mirror topics, whichever link owns them, and kcp does not pause it; turn that link's sync off for the cutover."
+	d[revBaseline] = "Each copy's consumer.offset.sync.enable BEFORE this migration started. kcp restores each copy to it at the end of a run, a rollback included."
+	d[revBaseline.Properties["source"]] = "spec.source's copy of the link: \"enabled\" or \"disabled\"."
+	d[revBaseline.Properties["target"]] = "spec.target's copy of the link: \"enabled\" or \"disabled\"."
 	d[cos] = "Pause the cluster link's consumer.offset.sync.enable around the cutover: disabled right after the fence, restored after the switch. Requires the link to currently have consumer.offset.sync.enable=true unless baseline says otherwise."
 	d[cos.Properties["pause"]] = "Disable the cluster link's consumer.offset.sync.enable during execute and restore it after switchover."
 	d[cos.Properties["baseline"]] = "The state of the cluster link's consumer.offset.sync.enable BEFORE this migration started (\"enabled\" or \"disabled\"). Required when pause is set; kcp restores sync to this value after the migration completes or fails."
@@ -249,6 +259,7 @@ func GenerateGateway() ([]byte, error) {
 		set("detectUnroutedCommitsDuration", "Time between the two committed-offset snapshots taken after fencing, to detect a consumer committing to the source directly (bypassing the gateway), as a duration (e.g. 30s). 0 (the default) skips the check. When set the minimum is 10s.")
 		set("offsetSyncConcurrency", "Number of workers, each with its own broker connection, reading and writing consumer-group offsets, and reading every source consumer group's committed topics when reconciling (also on --dry-run). 0 (the default) uses 8.")
 	}
+	d[revPolicy.Properties["offsetSyncConcurrency"]] = "Number of workers, each with its own broker connection, copying consumer-group offsets to the writableOn cluster, and reading every consumer group's committed topics on both clusters when reconciling (also on --dry-run). 0 (the default) uses 8."
 	describe(d)
 
 	return marshal(s)

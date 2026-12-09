@@ -29,9 +29,9 @@ func runGenerationStop(t *testing.T, name, state, stopped string) {
 	e.snapshot(t, ctx, "before", "BEFORE (expect the post-TBM route, no destination offsets)", seeds)
 
 	var bumped int64
-	out, err := e.executeHeldAt(t, "kcp-run-1-held-then-changed.log", mani, state, func() {
+	out, err := e.ExecuteHeld(t, "kcp-run-1-held-then-changed.log", mani, state, func() {
 		e.requireFenced(t, ctx, "held after "+state)
-		bumped = e.bumpGatewayGeneration(t, ctx)
+		bumped = e.BumpGeneration(t, ctx)
 	})
 	require.Error(t, err, "the run must exit non-zero: the CR changed under it")
 	require.Contains(t, out, "changed since kcp last knew it", "the run must name the CR change")
@@ -42,7 +42,7 @@ func runGenerationStop(t *testing.T, name, state, stopped string) {
 	e.snapshot(t, ctx, "after-stop", "AFTER the stop (expect fenced, no destination offsets, generation = the change's)", seeds)
 	e.requireFenced(t, ctx, "a stop on a changed CR keeps kcp's fence")
 	e.requireNoDestOffsets(t, seeds, "a run stopped before sync_offsets")
-	gen, _ := e.crGenerations(t, ctx)
+	gen, _ := e.Generations(t, ctx)
 	require.Equal(t, bumped, gen, "kcp must write nothing to the gateway CR after the change: metadata.generation is still the change's")
 	t.Logf("\nRESULT: the CR changed while the run was held after %s; kcp stopped with no gateway write (generation %d), the fence up and nothing synced.", state, gen)
 }

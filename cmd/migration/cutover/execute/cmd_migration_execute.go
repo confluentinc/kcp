@@ -39,10 +39,6 @@ var (
 	offsetSyncConcurrencyOverride           int
 )
 
-// errReversibleNotExecutable refuses a real run of the one type that reconciles
-// and dry-runs but has no state machine yet.
-var errReversibleNotExecutable = errors.New("reversibleStaticMigration can't be executed yet: its state machine isn't built; run with --dry-run to see the plan")
-
 const executeLong = `Execute a migration: run the cutover described by a migration manifest.
 
 Every run reads the manifest and the live state of the gateway and the cluster
@@ -103,7 +99,7 @@ func newMigrationExecuteCmd(deps executorDependencies) *cobra.Command {
 	// declared section for this run only; omit the flag to use the manifest's default. Only a flag
 	// the operator explicitly set (checked via Flags().Changed) overrides, so a
 	// zero value — meaningful for all of these — is not confused with "unset".
-	cmd.Flags().IntVar(&lagThresholdOverride, "lag-threshold", 0, "Override policies.lagThreshold (staticMigration, dynamicMigration): per-topic replication lag (the sum of that topic's partition lags) tolerated before fencing. Every selected topic must be at or below it; 0 means fully caught up.")
+	cmd.Flags().IntVar(&lagThresholdOverride, "lag-threshold", 0, "Override policies.lagThreshold (staticMigration, dynamicMigration, reversibleStaticMigration): per-topic replication lag (the sum of that topic's partition lags) tolerated before fencing. Every selected topic must be at or below it; 0 means fully caught up. For reversibleStaticMigration, the lag is read from the mirror topics on the cluster being made writable.")
 	cmd.Flags().IntVar(&promoteBatchSizeOverride, "promote-batch-size", 0, "Override policies.promoteBatchSize (staticMigration, dynamicMigration): max mirror topics promoted per batch. 0 promotes all at once.")
 	cmd.Flags().DurationVar(&rolloutTimeoutOverride, "rollout-timeout", 0, fmt.Sprintf("Override policies.rolloutTimeout (all migration types): max wait for the operator to report the gateway Ready, and for the replaced gateway pods to be gone, during fence and switchover (e.g. 10m). 0 means no deadline, but a replaced pod stuck more than %ds past its termination deadline still fails the wait.", int(gateway.ReplacedPodOverdueMargin/time.Second)))
 	cmd.Flags().DurationVar(&detectUnroutedProducersDurationOverride, "detect-unrouted-producers-duration", 0, "Override policies.detectUnroutedProducersDuration (staticMigration, dynamicMigration): window to monitor source offsets after fencing for producers bypassing the gateway. 0 skips the check; minimum 10s when set.")
@@ -111,7 +107,7 @@ func newMigrationExecuteCmd(deps executorDependencies) *cobra.Command {
 	cmd.Flags().DurationVar(&hotReloadTimeoutOverride, "hot-reload-timeout", 0, fmt.Sprintf("Override policies.hotReloadTimeout (all migration types): max wait for every gateway pod to report the new config revision when the gateway supports hot-reload. Unlike --rollout-timeout this is never unbounded: a hot-reload moves no Kubernetes signal, so 0 uses the built-in %ds budget rather than waiting forever.", int(gateway.DefaultHotReloadTimeout/time.Second)))
 	cmd.Flags().IntVar(&gatewayConfigPortOverride, "gateway-config-port", 0, fmt.Sprintf("Override policies.gatewayConfigPort (all migration types): port serving the gateway's /config endpoint, polled per pod to confirm a config revision was applied. Unset, uses the manifest's policies.gatewayConfigPort; 0 means the gateway default (%d).", gateway.DefaultGatewayConfigPort))
 	cmd.Flags().DurationVar(&detectUnroutedCommitsDurationOverride, "detect-unrouted-commits-duration", 0, "Override policies.detectUnroutedCommitsDuration (dynamicToStaticConversion only): window between the two committed-offset snapshots taken after fencing a route conversion, to catch a consumer committing to the source directly. 0 skips the check; minimum 10s when set.")
-	cmd.Flags().IntVar(&offsetSyncConcurrencyOverride, "offset-sync-concurrency", 0, "Override policies.offsetSyncConcurrency (dynamicToStaticConversion only): number of workers (each with its own broker connection) reading and writing consumer-group offsets during a route conversion, and reading every source consumer group's committed topics before it (also on --dry-run). 0 uses the built-in 8.")
+	cmd.Flags().IntVar(&offsetSyncConcurrencyOverride, "offset-sync-concurrency", 0, "Override policies.offsetSyncConcurrency (dynamicToStaticConversion and reversibleStaticMigration): number of workers (each with its own broker connection) reading and writing consumer-group offsets during the run, and reading the consumer groups' committed topics before it (also on --dry-run). 0 uses the built-in 8.")
 
 	_ = cmd.MarkFlagRequired("migration-yaml")
 	return cmd
@@ -156,9 +152,6 @@ func runMigrationExecute(cmd *cobra.Command, args []string, deps executorDepende
 	if errs := g.Spec.ValidatePolicies(); len(errs) > 0 {
 		return manifest.JoinProblems("the effective migration policy (manifest defaults with command-line overrides applied)", errs)
 	}
-	if !dryRun && g.Spec.MigrationType() == manifest.MigrationTypeReversibleStatic {
-		return errReversibleNotExecutable
-	}
 
 	// --dry-run stops here: the reconcile step is self-contained (it opens its
 	// own live Gateway CR + source/target/cluster-link reads directly from the
@@ -187,13 +180,14 @@ func runMigrationExecute(cmd *cobra.Command, args []string, deps executorDepende
 	slog.Info("executing migration with effective policy", effectivePolicyLogArgs(id, g.Spec)...)
 
 	// migplan.Reconcile runs on every invocation: it is the single component
-	// that observes live state and decides what remains outstanding. Both FSMs
-	// start at uninitialized and apply this run's fresh result idempotently,
+	// that observes live state and decides what remains outstanding. Every FSM
+	// starts at uninitialized and applies this run's fresh result idempotently,
 	// and the route's mode comes from it.
 	//
 	// One gateway service serves the whole run: the plan read and the
-	// executors (and, for a conversion, its providers) share it, so the
-	// kubeconfig is resolved and the clients are built once.
+	// executors (and, for a conversion or a reversible static migration, its
+	// providers) share it, so the kubeconfig is resolved and the clients are
+	// built once.
 	svc, deps := shareGatewayService(g, deps)
 	reconcileResult, err := migplan.Reconcile(cmd.Context(), g, migplan.WithGatewayService(svc))
 	if err != nil {
@@ -252,12 +246,6 @@ func executePlan(
 	if err := checkPlanMode(t, reconcileResult); err != nil {
 		return err
 	}
-	// Refused before the nothing-to-do branch, so this type never reports a
-	// completed migration.
-	if t == manifest.MigrationTypeReversibleStatic {
-		return errReversibleNotExecutable
-	}
-
 	// Nothing to do: every topic is already migrated and no offset-sync
 	// restore is owed — or, for a conversion, the route is already static on
 	// its target. No state machine runs and no service is built.
@@ -279,6 +267,8 @@ func executePlan(
 		return runConvertBranch(cmd, g, config, reconcileResult, deps)
 	case manifest.MigrationTypeStatic:
 		return runStaticBranch(cmd, g, config, reconcileResult, deps)
+	case manifest.MigrationTypeReversibleStatic:
+		return runReversibleBranch(cmd, g, config, reconcileResult, deps)
 	default:
 		return fmt.Errorf("internal error: no state machine for migration type %q", t)
 	}
@@ -336,15 +326,15 @@ func bindEnvAndMarkDerived(cmd *cobra.Command, _ []string) error {
 // carry that field. A flag set for any other type fails the run before anything
 // is touched: a flag that silently does nothing is a hazard ahead of a cutover.
 var policyFlagTypes = map[string][]manifest.MigrationType{
-	"lag-threshold":                       {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic},
+	"lag-threshold":                       {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic, manifest.MigrationTypeReversibleStatic},
 	"promote-batch-size":                  {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic},
-	"rollout-timeout":                     {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic, manifest.MigrationTypeDynamicToStatic},
+	"rollout-timeout":                     {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic, manifest.MigrationTypeDynamicToStatic, manifest.MigrationTypeReversibleStatic},
 	"detect-unrouted-producers-duration":  {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic},
 	"consumer-offset-sync-drain-duration": {manifest.MigrationTypeStatic},
 	"hot-reload-timeout":                  {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic, manifest.MigrationTypeDynamicToStatic, manifest.MigrationTypeReversibleStatic},
 	"gateway-config-port":                 {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic, manifest.MigrationTypeDynamicToStatic, manifest.MigrationTypeReversibleStatic},
 	"detect-unrouted-commits-duration":    {manifest.MigrationTypeDynamicToStatic},
-	"offset-sync-concurrency":             {manifest.MigrationTypeDynamicToStatic},
+	"offset-sync-concurrency":             {manifest.MigrationTypeDynamicToStatic, manifest.MigrationTypeReversibleStatic},
 }
 
 // checkPolicyFlagsApply errors on a policy flag the operator set on the command line that
@@ -434,7 +424,17 @@ func applyPolicyOverrides(cmd *cobra.Command, g *manifest.GatewayMigration) erro
 		}
 		overrideCommon(cmd, &p.CommonPolicies)
 	case manifest.MigrationTypeReversibleStatic:
-		overrideCommon(cmd, &g.Spec.ReversibleStaticMigration.Policies.CommonPolicies)
+		p := &g.Spec.ReversibleStaticMigration.Policies
+		if changed("lag-threshold") {
+			p.LagThreshold = lagThresholdOverride
+		}
+		if changed("rollout-timeout") {
+			p.RolloutTimeout = rolloutTimeoutOverride
+		}
+		if changed("offset-sync-concurrency") {
+			p.OffsetSyncConcurrency = offsetSyncConcurrencyOverride
+		}
+		overrideCommon(cmd, &p.CommonPolicies)
 	default:
 		return fmt.Errorf("internal error: no policy overrides for migration type %q", t)
 	}

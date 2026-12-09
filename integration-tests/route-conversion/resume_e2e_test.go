@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/confluentinc/kcp/integration-tests/e2ekit"
 	"github.com/confluentinc/kcp/internal/services/migration/d2s"
 	"github.com/stretchr/testify/require"
 )
@@ -32,16 +33,16 @@ func runResumeCase(t *testing.T, name string, c resumeCase) {
 	mani, id := e.writeManifest(t, "resume-"+name, minDetect)
 	e.snapshot(t, ctx, "before", "BEFORE (expect the post-TBM route, no destination offsets)", seeds)
 
-	out, err := e.execute(t, "kcp-run-1-interrupted.log", mani, cancelAfter(c.state), nil)
-	requireInterrupted(t, out, err)
+	out, err := e.Execute(t, "kcp-run-1-interrupted.log", mani, e2ekit.CancelAfter(c.state), nil)
+	e2ekit.RequireInterrupted(t, out, err)
 	e.snapshot(t, ctx, "after-interrupt", "AFTER the interrupt at "+c.state, seeds)
 	c.afterRun1(t, ctx, e, seeds)
 
-	out, err = e.execute(t, "kcp-run-2-resume.log", mani, nil, nil)
+	out, err = e.Execute(t, "kcp-run-2-resume.log", mani, nil, nil)
 	if c.nothingToDo {
-		requireNothingToDo(t, out, err, id)
+		conversion.RequireNothingToDo(t, out, err, id)
 	} else {
-		requireCompleted(t, out, err, id)
+		conversion.RequireCompleted(t, out, err, id)
 	}
 	for _, want := range c.run2Shows {
 		require.Contains(t, out, want)
