@@ -6,7 +6,9 @@
 # environments cannot drift: the version pins, minikube, images, the CFK
 # operator, the CP credentials and CA, the KRaft controllers and Kafka brokers,
 # the gateway licence and client-tls keystore, the destination REST credential
-# secret, the KafkaRestClass, and the static route's swap-auth secrets.
+# secret, the KafkaRestClass, and the static route's swap-auth secrets. The
+# e2e_deploy_gateway and later steps are what the gateway suites built on
+# integration-tests/e2ekit share beyond that.
 #
 # The caller sets PROFILE, NAMESPACE and RENDERED_DIR before calling any step,
 # and GATEWAY_NAME before e2e_create_client_tls. The cluster manifests these
@@ -97,13 +99,17 @@ e2e_preflight() {
 }
 
 # e2e_start_minikube — start (or reuse) the PROFILE minikube cluster and point
-# docker at its daemon. Sets KUBECONFIG_PATH.
+# docker at its daemon. Sets KUBECONFIG_PATH. The runtime is docker unless
+# E2E_CONTAINER_RUNTIME says otherwise: newer minikube releases default the
+# docker driver to containerd, where `minikube docker-env` (and so
+# e2e_pull_images) cannot work.
 e2e_start_minikube() {
   if minikube status --profile "${PROFILE}" &>/dev/null; then
     echo "Reusing existing minikube profile '${PROFILE}'..."
   else
     echo "Starting minikube..."
     minikube start --profile "${PROFILE}" --driver=docker \
+      --container-runtime="${E2E_CONTAINER_RUNTIME:-docker}" \
       --cpus="${MINIKUBE_CPUS}" --memory="${MINIKUBE_MEMORY}" \
       --disk-size=25g --kubernetes-version=v1.30.0
   fi
@@ -167,9 +173,12 @@ e2e_create_credentials() {
 }
 
 # e2e_deploy_kafka — KRaft controllers, then the source (PLAINTEXT) and
-# destination (SASL_SSL) brokers, each pair in parallel.
+# destination (SASL_SSL) brokers, each pair in parallel. A suite whose source
+# broker needs more than the shared manifest gives sets E2E_SOURCE_KAFKA_MANIFEST
+# to its own; unset, the shared one is used.
 e2e_deploy_kafka() {
   local p1 p2
+  local source_kafka_manifest="${E2E_SOURCE_KAFKA_MANIFEST:-${E2E_MANIFESTS_DIR}/source-kafka.yaml}"
   echo "Deploying KRaft controllers..."
   kubectl --context "${PROFILE}" apply -f "${E2E_MANIFESTS_DIR}/source-kraftcontroller.yaml"
   kubectl --context "${PROFILE}" apply -f "${E2E_MANIFESTS_DIR}/destination-kraftcontroller.yaml"
@@ -178,7 +187,7 @@ e2e_deploy_kafka() {
   { wait "$p1" && wait "$p2"; } || { echo "FATAL: KRaft controllers failed to start"; exit 1; }
 
   echo "Deploying Kafka brokers..."
-  kubectl --context "${PROFILE}" apply -f "${E2E_MANIFESTS_DIR}/source-kafka.yaml"
+  kubectl --context "${PROFILE}" apply -f "${source_kafka_manifest}"
   kubectl --context "${PROFILE}" apply -f "${E2E_MANIFESTS_DIR}/destination-kafka.yaml"
   wait_for_pods "app=source-kafka" & p1=$!
   wait_for_pods "app=destination-kafka" & p2=$!
@@ -274,4 +283,127 @@ e2e_stage_swap_auth_secrets() {
   apply_secret plain-jaas --from-literal=plain-jaas.conf='org.apache.kafka.common.security.plain.PlainLoginModule required username="%s" password="%s";'
   apply_secret file-store-config --from-literal=separator="/"
   apply_secret file-store-noauth-credentials --from-literal=ANONYMOUS="${DEST_SASL_USER}/${DEST_SASL_PASSWORD}"
+}
+
+# e2e_deploy_gateway TEMPLATE [SED_ARG...] — render TEMPLATE into RENDERED_DIR
+# with the common placeholders (__GATEWAY_NAME__, __REPLICAS__,
+# __GATEWAY_IMAGE__, __INIT_IMAGE__, __ROUTE_NAME__) and the suite's own sed
+# arguments, apply it, wait for its pods, and fail unless the gateway accepted
+# the licence as Enterprise. Needs GATEWAY_NAME, GATEWAY_REPLICAS, ROUTE_NAME.
+e2e_deploy_gateway() {
+  local template="$1"; shift
+  local rendered
+  rendered="${RENDERED_DIR}/$(basename "${template}")"
+  mkdir -p "${RENDERED_DIR}"
+  sed -e "s/__GATEWAY_NAME__/${GATEWAY_NAME}/g" \
+      -e "s/__REPLICAS__/${GATEWAY_REPLICAS}/g" \
+      -e "s|__GATEWAY_IMAGE__|${GATEWAY_IMAGE}|g" \
+      -e "s|__INIT_IMAGE__|${INIT_IMAGE}|g" \
+      -e "s/__ROUTE_NAME__/${ROUTE_NAME}/g" \
+      "$@" "${template}" > "${rendered}"
+  kubectl --context "${PROFILE}" -n "${NAMESPACE}" apply -f "${rendered}"
+  echo "Waiting for ${GATEWAY_REPLICAS} gateway pod(s) to be Ready..."
+  wait_for_pods "app=${GATEWAY_NAME}"
+  echo "Checking the gateway accepted the licence..."
+  if kubectl --context "${PROFILE}" -n "${NAMESPACE}" logs -l "app=${GATEWAY_NAME}" --tail=-1 2>/dev/null | grep -qi "Hot-reload feature is not enabled"; then
+    echo "FATAL: gateway reports 'Hot-reload feature is not enabled' - licence not accepted as Enterprise." >&2
+    exit 1
+  fi
+  echo "  OK: no trial-mode hot-reload warning in gateway logs"
+}
+
+# e2e_create_gateway_truststore SECRET — a JKS truststore (password changeit)
+# trusting the gateway's self-signed client-tls certificate, as SECRET, for the
+# runner's clients.
+e2e_create_gateway_truststore() {
+  echo "Building the client truststore from the gateway keystore..."
+  local dir
+  dir="$(mktemp -d)"
+  kubectl --context "${PROFILE}" -n "${NAMESPACE}" get secret client-tls -o 'jsonpath={.data.keystore\.jks}' | base64 -d > "${dir}/keystore.jks"
+  keytool -exportcert -alias gateway -keystore "${dir}/keystore.jks" -storepass changeit \
+    -rfc -file "${dir}/gateway.pem" >/dev/null 2>&1
+  keytool -importcert -noprompt -alias gateway -file "${dir}/gateway.pem" \
+    -keystore "${dir}/truststore.jks" -storepass changeit -storetype JKS >/dev/null 2>&1
+  apply_secret "$1" --from-file=truststore.jks="${dir}/truststore.jks"
+  rm -rf "${dir}"
+}
+
+# e2e_deploy_runner TEMPLATE TOOL... — render the runner pod from TEMPLATE with
+# __GATEWAY_IP__ (the gateway Service's ClusterIP, which its hostAliases point
+# the route's SNI names at), apply it, wait for it, and fail unless every TOOL
+# is on its PATH. Needs GATEWAY_NAME and RUNNER.
+e2e_deploy_runner() {
+  local template="$1"; shift
+  local ip="" rendered
+  rendered="${RENDERED_DIR}/$(basename "${template}")"
+  for _ in $(seq 1 60); do
+    ip="$(kubectl --context "${PROFILE}" -n "${NAMESPACE}" get svc "${GATEWAY_NAME}" -o jsonpath='{.spec.clusterIP}' 2>/dev/null || true)"
+    [ -n "${ip}" ] && break
+    sleep 5
+  done
+  [ -n "${ip}" ] || { echo "FATAL: gateway Service ${GATEWAY_NAME} has no ClusterIP" >&2; exit 1; }
+  echo "Deploying the ${RUNNER} pod (gateway Service ${ip})..."
+  sed -e "s/__GATEWAY_IP__/${ip}/g" "${template}" > "${rendered}"
+  kubectl --context "${PROFILE}" apply -f "${rendered}"
+  wait_for_pods "app=${RUNNER}"
+  local tool
+  for tool in "$@"; do
+    kubectl --context "${PROFILE}" -n "${NAMESPACE}" exec "${RUNNER}" -- sh -c "command -v ${tool}" >/dev/null 2>&1 || {
+      echo "FATAL: ${tool} is not on the PATH of the ${RUNNER} image (cp-server:${CP_SERVER_TAG})" >&2; exit 1; }
+  done
+  echo "  OK: ${RUNNER} has $*"
+}
+
+# e2e_require_min_records BOOTSTRAP MIN TOPIC... — fail unless every partition
+# of every TOPIC holds at least MIN records. Needs RUNNER.
+e2e_require_min_records() {
+  local bootstrap="$1" min="$2"; shift 2
+  local t offsets
+  for t in "$@"; do
+    offsets="$(kubectl --context "${PROFILE}" -n "${NAMESPACE}" exec "${RUNNER}" -- kafka-get-offsets --bootstrap-server "${bootstrap}" --topic "${t}" 2>/dev/null)"
+    echo "${offsets}" | awk -F: -v min="${min}" -v t="${t}" '
+      NF == 3 { n++; if ($3 < min) { print "FATAL: " t " partition " $2 " has only " $3 " records" > "/dev/stderr"; bad = 1 } }
+      END { if (n == 0) { print "FATAL: no offsets read for " t > "/dev/stderr"; bad = 1 } exit bad }'
+  done
+  echo "  OK: every link-topic partition holds at least ${min} records"
+}
+
+# e2e_check_gateway_metadata TRUSTSTORE TOPIC — list topics through the gateway
+# from the runner, trusting the gateway with TRUSTSTORE (an in-pod path), and
+# fail unless TOPIC is listed. Needs RUNNER and GATEWAY_BOOTSTRAP.
+e2e_check_gateway_metadata() {
+  echo "Listing topics through the gateway (${GATEWAY_BOOTSTRAP})..."
+  local listed
+  kubectl --context "${PROFILE}" -n "${NAMESPACE}" exec "${RUNNER}" -- sh -c \
+    'printf "security.protocol=SSL\nssl.truststore.location=%s\nssl.truststore.password=changeit\n" "$1" > /workspace/gw-client.properties' _ "$1"
+  listed="$(kubectl --context "${PROFILE}" -n "${NAMESPACE}" exec "${RUNNER}" -- kafka-topics --bootstrap-server "${GATEWAY_BOOTSTRAP}" \
+    --command-config /workspace/gw-client.properties --list 2>/dev/null || true)"
+  echo "${listed}" | grep -qx "$2" || {
+    echo "FATAL: a metadata call through the gateway did not list $2; got:" >&2
+    echo "${listed}" >&2
+    exit 1; }
+  echo "  OK: metadata through the gateway lists the link topics"
+}
+
+# e2e_write_credential_files — the credential files the suites' manifests name
+# (run-suite.sh copies them into the runner): the source's (PLAINTEXT), the
+# destination's SASL_SSL credential, and the link's REST credential.
+e2e_write_credential_files() {
+  mkdir -p "${RENDERED_DIR}"
+  printf 'unauthenticated_plaintext: {}\n' > "${RENDERED_DIR}/source-creds.yaml"
+  printf 'sasl_plain:\n  username: "%s"\n  password: "%s"\n  tls: true\ninsecure_skip_tls_verify: true\n' \
+    "${DEST_SASL_USER}" "${DEST_SASL_PASSWORD}" > "${RENDERED_DIR}/dest-kafka-creds.yaml"
+  printf 'api_key: "%s"\napi_secret: "%s"\n' \
+    "${DEST_SASL_USER}" "${DEST_SASL_PASSWORD}" > "${RENDERED_DIR}/link-creds.yaml"
+  chmod 600 "${RENDERED_DIR}"/*-creds.yaml
+}
+
+# e2e_write_env_file PREFIX KEY=VALUE... — ENV_FILE, the settings run-suite.sh
+# reads, one PREFIX_KEY=VALUE line each. It must hold no secret.
+e2e_write_env_file() {
+  local prefix="$1" kv; shift
+  {
+    echo "# Generated by setup.sh - do not edit. Contains no secrets."
+    for kv in "$@"; do echo "${prefix}_${kv}"; done
+  } > "${ENV_FILE}"
 }
