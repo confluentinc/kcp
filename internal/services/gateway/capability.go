@@ -189,11 +189,7 @@ func (s *K8sService) DetectCapability(ctx context.Context, namespace, gatewayNam
 	}
 
 	pods := clientset.CoreV1().Pods(namespace)
-	probe := func(ctx context.Context, endpoint GatewayPodEndpoint) (ProbeResult, error) {
-		ctx, cancel := context.WithTimeout(ctx, configProbeRequestTimeout)
-		defer cancel()
-		return probeGatewayConfig(ctx, pods, endpoint.Name, port)
-	}
+	probe := k8sConfigProber(pods, port, configProbeRequestTimeout)
 
 	return detectCapability(ctx, dynamicClient, clientset, probe, namespace, gatewayName, fencedYAML, switchoverYAML)
 }
@@ -372,8 +368,8 @@ func configEndpointServed(ctx context.Context, clientset kubernetes.Interface, p
 
 		result, err := probe(ctx, endpoint)
 		if err != nil {
-			// Reserved for context cancellation; every per-pod condition comes
-			// back as a ProbeResult.
+			// Only the parent context ended; every per-pod condition, a
+			// per-request timeout included, comes back as a ProbeResult.
 			return false, err
 		}
 

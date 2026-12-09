@@ -50,29 +50,9 @@ func (s *K8sService) CheckPodSync(ctx context.Context, namespace, gatewayName st
 	}
 
 	pods := clientset.CoreV1().Pods(namespace)
-	probe := func(ctx context.Context, endpoint GatewayPodEndpoint) (ProbeResult, error) {
-		probeCtx, cancel := context.WithTimeout(ctx, configProbeRequestTimeout)
-		defer cancel()
-		result, err := probeGatewayConfig(probeCtx, pods, endpoint.Name, port)
-		return podSyncProbeResult(ctx, endpoint.Name, result, err)
-	}
+	probe := k8sConfigProber(pods, port, configProbeRequestTimeout)
 
 	return checkPodSync(ctx, clientset, probe, namespace, gatewayName, cr)
-}
-
-// podSyncProbeResult keeps a per-pod probe problem a verdict rather than an
-// error. probeGatewayConfig returns an error whenever its own context is done,
-// so a pod that accepts the proxied request but never answers surfaces as the
-// per-request deadline; with the check's own context still live, that pod is
-// unreachable. Only the parent context's end abandons the whole check.
-func podSyncProbeResult(parent context.Context, podName string, result ProbeResult, err error) (ProbeResult, error) {
-	if err == nil {
-		return result, nil
-	}
-	if parentErr := parent.Err(); parentErr != nil {
-		return ProbeResult{}, parentErr
-	}
-	return ProbeResult{Addr: podName, Outcome: ProbeUnreachable, Err: err}, nil
 }
 
 // parseGatewayCR decodes a Gateway CR through JSON, so integer fields read as

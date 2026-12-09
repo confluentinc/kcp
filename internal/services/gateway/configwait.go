@@ -119,11 +119,7 @@ func (s *K8sService) WaitForGatewayConfigID(ctx context.Context, namespace, gate
 	}
 
 	pods := clientset.CoreV1().Pods(namespace)
-	probe := func(ctx context.Context, endpoint GatewayPodEndpoint) (ProbeResult, error) {
-		ctx, cancel := context.WithTimeout(ctx, configProbeRequestTimeout)
-		defer cancel()
-		return probeGatewayConfig(ctx, pods, endpoint.Name, opts.Port)
-	}
+	probe := k8sConfigProber(pods, opts.Port, configProbeRequestTimeout)
 
 	return waitForGatewayConfigID(ctx, clientset, probe, namespace, gatewayName, opts)
 }
@@ -268,6 +264,8 @@ func waitForGatewayConfigID(ctx context.Context, clientset kubernetes.Interface,
 
 			result, err := probe(ctx, endpoint)
 			if err != nil {
+				// Only the parent context ended: a per-request timeout comes back
+				// as ProbeUnreachable (probeVerdict) and the wait keeps polling.
 				return fmt.Errorf("failed to probe the gateway config endpoint: %w", err)
 			}
 
