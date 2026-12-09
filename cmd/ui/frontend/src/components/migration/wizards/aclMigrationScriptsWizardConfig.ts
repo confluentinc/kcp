@@ -80,7 +80,7 @@ export const createAclMigrationScriptsWizardConfig = (clusterKey: string, source
           title: 'ACL Migration | Select Principals',
           description: aclsRecorded
             ? `Select the principals you wish to migrate along with their ACLs to Confluent Cloud from ${clusterData?.name}.`
-            : `No ACLs are recorded for ${clusterData?.name}: they were not scanned (skipped, or the scanning principal is not authorized to describe ACLs) or were scanned by an older kcp. Grant DESCRIBE on the CLUSTER resource if needed and rerun kcp scan clusters.`,
+            : `No ACLs are recorded for ${clusterData?.name}: they were not scanned (--skip-acls, MSK Serverless, no DESCRIBE permission on the CLUSTER resource, or a broker error) or were scanned by an older kcp. Fix the cause and rerun kcp scan clusters.`,
           schema: {
             type: 'object',
             properties: {

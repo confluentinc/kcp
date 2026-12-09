@@ -707,7 +707,7 @@ func (ui *UI) handleMigrateAclsAssets(c echo.Context) error {
 	if allAcls == nil {
 		return c.JSON(http.StatusUnprocessableEntity, map[string]any{
 			"error":   "ACLs not recorded",
-			"message": fmt.Sprintf("No ACLs are recorded for cluster '%s': they were not scanned (skipped, or the scanning principal is not authorized to describe ACLs) or were scanned by an older kcp. Grant DESCRIBE on the CLUSTER resource if needed and rerun kcp scan clusters.", req.ClusterId),
+			"message": fmt.Sprintf("No ACLs are recorded for cluster '%s': they were not scanned (--skip-acls, MSK Serverless, no DESCRIBE permission on the CLUSTER resource, or a broker error) or were scanned by an older kcp. Fix the cause and rerun kcp scan clusters.", req.ClusterId),
 		})
 	}
 

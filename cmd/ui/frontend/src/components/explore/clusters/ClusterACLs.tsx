@@ -53,9 +53,9 @@ export const ClusterACLs = ({ acls }: ClusterACLsProps) => {
       <div className="text-center py-12">
         <div className="text-muted-foreground text-lg">ACLs not recorded</div>
         <p className="text-sm text-muted-foreground mt-2">
-          The scan skipped ACLs, the scanning principal is not authorized to describe them, or the
-          cluster was scanned by an older kcp. Grant DESCRIBE on the CLUSTER resource if needed and
-          rerun kcp scan clusters.
+          The cluster has not been scanned, or ACLs were not scanned (--skip-acls, MSK Serverless,
+          no DESCRIBE permission on the CLUSTER resource, or a broker error), or it was scanned by
+          an older kcp. Fix the cause and rerun kcp scan clusters.
         </p>
       </div>
     )
