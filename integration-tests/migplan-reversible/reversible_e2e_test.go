@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const groupFilterCheck = "consumer offset group filter is the single * LOCAL_MIRROR entry on both copies"
+const groupFilterCheck = "consumer offset group filter is the single * LOCAL_MIRROR entry on every copy declared enabled"
 
 func requirePlan(t *testing.T, res *migplan.Result) *reconcile.Reversal {
 	t.Helper()
@@ -177,10 +177,12 @@ func TestReversibleRefusesHalfCreatedLinkLive(t *testing.T) {
 	requireRefusedWith(t, res, "was never created on the source cluster")
 }
 
-func TestReversibleRefusesOffsetSyncOffLive(t *testing.T) {
-	alterLinkConfig(t, sourceREST, sourceClusterID, "consumer.offset.sync.enable", "false")
-	res, _ := reconcileWith(t, loadManifest(t, nil), "testdata/gateway-bound-cp.yaml")
-	requireRefusedWith(t, res, "source copy")
+func TestReversibleRefusesOffsetSyncOnWithoutBaselineLive(t *testing.T) {
+	g := loadManifest(t, func(g *manifest.GatewayMigration) { g.Spec.ReversibleStaticMigration.ConsumerOffsetSync = nil })
+	res, _ := reconcileWith(t, g, "testdata/gateway-bound-cp.yaml")
+	for _, want := range []string{"source copy", "target copy", "consumerOffsetSync.baseline"} {
+		requireRefusedWith(t, res, want)
+	}
 }
 
 func TestReversibleRefusesNonStarFilterLive(t *testing.T) {

@@ -43,7 +43,7 @@ func runConvertBranch(
 		tracing.End(buildSpan, err)
 		return fmt.Errorf("failed to build gateway service: %w", err)
 	}
-	svc, err := deps.convert(g, deps.convertOver)
+	svc, err := deps.convert(g, deps.sharedK8s)
 	tracing.End(buildSpan, err)
 	if err != nil {
 		return fmt.Errorf("failed to build route-conversion services: %w", err)
