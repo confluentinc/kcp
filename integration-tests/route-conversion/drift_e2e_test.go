@@ -37,12 +37,12 @@ func TestDrift_StalledSwitchRerunIsRefused(t *testing.T) {
 
 	var gen0, obs0 int64
 	timeout := stalledSwitchTimeout.String()
-	out1, err1 := e.executeHeldAt(t, "kcp-run-1-switch-stalls.log", mani, d2s.StateOffsetsSynced, func() {
+	out1, err1 := e.ExecuteHeld(t, "kcp-run-1-switch-stalls.log", mani, d2s.StateOffsetsSynced, func() {
 		e.requireFenced(t, ctx, "held after offsets_synced")
 		e.requireSynced(t, seeds)
 		e.snapshot(t, ctx, "held-after-offsets-synced", "HELD after offsets_synced (expect fenced, offsets on the destination)", seeds)
 		e.stopOperator(t, ctx)
-		gen0, obs0 = e.crGenerations(t, ctx)
+		gen0, obs0 = e.Generations(t, ctx)
 		require.Equal(t, gen0, obs0, "the operator must have observed the fenced CR before it stopped")
 	}, "--rollout-timeout", timeout, "--hot-reload-timeout", timeout)
 	require.Error(t, err1, "the switch must fail: the operator never observes it")
@@ -51,7 +51,7 @@ func TestDrift_StalledSwitchRerunIsRefused(t *testing.T) {
 	require.Contains(t, out1, "Switch could not be confirmed", "the failure must be the unconfirmed switch")
 	require.NotContains(t, out1, gatewayUnfenced, "a failed switch rolls nothing back")
 	e.requireConvertedRoute(t, ctx, security)
-	gen1, obs1 := e.crGenerations(t, ctx)
+	gen1, obs1 := e.Generations(t, ctx)
 	require.Lessf(t, obs1, gen1, "the stopped operator must not observe the switch (observedGeneration %d, generation %d)", obs1, gen1)
 	require.Greater(t, gen1, gen0, "the switch patch must bump the CR's generation")
 	require.Equal(t, obs0, obs1, "the operator is stopped")
@@ -61,15 +61,15 @@ func TestDrift_StalledSwitchRerunIsRefused(t *testing.T) {
 	require.Error(t, err2, "the dry-run must refuse: the pods may not serve the CR")
 	require.Contains(t, out2, "gateway pods serve the CR", "the dry-run must name the failed pod check")
 	require.Contains(t, out2, "the operator has not caught up with the CR", "the dry-run must say the operator is behind the CR")
-	gen2, obs2 := e.crGenerations(t, ctx)
+	gen2, obs2 := e.Generations(t, ctx)
 	require.Equal(t, gen1, gen2, "the dry-run must make no gateway write")
 	require.Equal(t, obs1, obs2, "the operator is still stopped")
 
-	out3, err3 := e.execute(t, "kcp-run-3-rerun.log", mani, nil, nil)
+	out3, err3 := e.Execute(t, "kcp-run-3-rerun.log", mani, nil, nil)
 	require.Error(t, err3, "the re-run must refuse: the pods may not serve the CR")
 	require.Contains(t, out3, "the operator has not caught up with the CR", "the re-run must say the operator is behind the CR")
 	require.NotContains(t, out3, nothingToDoSuffix, "the re-run must not report nothing to do from the CR alone")
-	gen3, obs3 := e.crGenerations(t, ctx)
+	gen3, obs3 := e.Generations(t, ctx)
 	require.Equal(t, gen1, gen3, "the re-run must make no gateway write")
 	require.Equal(t, obs1, obs3, "the operator is still stopped")
 	e.requireConvertedRoute(t, ctx, security)
