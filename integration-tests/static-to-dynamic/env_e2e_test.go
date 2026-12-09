@@ -307,7 +307,8 @@ func (e *env) workDir(t *testing.T) string {
 
 // reset puts the environment back in the state setup.sh leaves, before every
 // test: the route static on the source exactly as the template renders it
-// (fresh configId, confirmed on every pod however CFK applies it), the link's
+// (rewritten with a fresh configId and confirmed on every pod when it differs,
+// left alone when it is already that route; the gateway settled either way), the link's
 // consumer offset sync off, no suite topic on the destination (the baseline's
 // mirror, the client test's watch topic) and no consumer group on either cluster.
 func (e *env) reset(t *testing.T, ctx context.Context) {
