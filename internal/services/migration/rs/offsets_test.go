@@ -3,6 +3,8 @@ package rs
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math/rand/v2"
 	"testing"
 	"time"
 
@@ -136,4 +138,75 @@ func TestCopyOffsets_GatewayChangedStopsBeforeAnyRead(t *testing.T) {
 	err := r.a.CopyOffsets(context.Background(), r.config, copyPolicy())
 	require.True(t, errors.Is(err, gateway.ErrGatewayChanged), "err = %v", err)
 	assert.Empty(t, w.log.Filter("fetch:", "commit:"))
+}
+
+// TestCopyOffsets_WritesExactlyTheBoundOffsetsOnTheRunsTopics checks, over seeded random groups, that what lands on
+// the side entered is the bound side's committed offsets (with their metadata) on the run's topics and nothing else:
+// no group or partition missing, none extra, no offset above the side entered's high-water mark, nothing written to
+// the bound side. A missing group or partition would send its consumers to auto.offset.reset.
+func TestCopyOffsets_WritesExactlyTheBoundOffsetsOnTheRunsTopics(t *testing.T) {
+	for seed := int64(1); seed <= 50; seed++ {
+		t.Run(fmt.Sprint(seed), func(t *testing.T) {
+			rng := rand.New(rand.NewPCG(uint64(seed), 0))
+			w := kcpCopying()
+			bound, hwm, want := groupoffsets.Snapshot{}, map[string]map[int32]int64{}, groupoffsets.Snapshot{}
+			for _, topic := range []string{"a", "b"} {
+				hwm[topic] = map[int32]int64{}
+				for p := int32(0); p < 4; p++ {
+					hwm[topic][p] = 1000
+				}
+			}
+			var groups []string
+			for g := range 1 + rng.IntN(12) {
+				group := fmt.Sprintf("g%02d", g)
+				offsets := groupoffsets.Offsets{}
+				for _, topic := range []string{"a", "b", "x"} {
+					for p := int32(0); p < 4; p++ {
+						if rng.IntN(3) == 0 {
+							continue
+						}
+						if offsets[topic] == nil {
+							offsets[topic] = map[int32]groupoffsets.CommittedOffset{}
+						}
+						o := groupoffsets.CommittedOffset{Offset: rng.Int64N(1001), Metadata: fmt.Sprintf("m-%s-%d", group, p)}
+						offsets[topic][p] = o
+						if topic != "x" {
+							if want[group] == nil {
+								want[group] = groupoffsets.Offsets{}
+							}
+							if want[group][topic] == nil {
+								want[group][topic] = map[int32]groupoffsets.CommittedOffset{}
+							}
+							want[group][topic][p] = o
+						}
+					}
+				}
+				if len(offsets) > 0 {
+					bound[group] = offsets
+				}
+				groups = append(groups, group)
+			}
+			w.sourceGroups.committed = bound
+			w.targetGroups.hwm = []map[string]map[int32]int64{hwm}
+			r := copyRun(t, w)
+			r.a.copyGroups = groups
+
+			require.NoError(t, r.a.CopyOffsets(context.Background(), r.config, copyPolicy()))
+
+			got := w.targetGroups.commits
+			if len(want) == 0 {
+				assert.Empty(t, got)
+			} else {
+				assert.Equal(t, want, got)
+			}
+			for group, offsets := range got {
+				for topic, ps := range offsets {
+					for p, o := range ps {
+						assert.LessOrEqualf(t, o.Offset, hwm[topic][p], "%s %s-%d above the high-water mark", group, topic, p)
+					}
+				}
+			}
+			assert.Empty(t, w.sourceGroups.commits, "nothing is written to the bound side")
+		})
+	}
 }
