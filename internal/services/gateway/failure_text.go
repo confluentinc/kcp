@@ -55,3 +55,29 @@ func UnconfirmedFenceNotRestored(stepFailure, err error, did, held string) error
 func SwitchUnconfirmedWarning(held, serving string) string {
 	return "Switch could not be confirmed — the Gateway CR already holds " + held + ", and the gateway pods may still serve " + serving + ". A re-run checks the gateway pods before doing anything"
 }
+
+// UnconfirmedConvertStopped says where a run stopped when the dynamic route
+// reached the CR but the static route could not be put back.
+const UnconfirmedConvertStopped = "dynamic route applied but unconfirmed; static route not restored"
+
+// ConvertUnconfirmedWarning is the warning announcing the restore for a
+// static-to-dynamic conversion whose route reached the CR but was never
+// confirmed. A definite rejection is told as such, with the operator's own
+// reason. The restore is safe because both routes send every topic to the
+// source.
+func ConvertUnconfirmedWarning(stepFailure error) string {
+	const restoring = "restoring the static route (both routes send every topic to the source, so restoring is safe)"
+	var rejected *GatewayRejectedError
+	if errors.As(stepFailure, &rejected) {
+		return stepFailure.Error() + "; Confluent operator rejected the dynamic route (reason: " + rejected.Reason + ") — it never took effect — " + restoring
+	}
+	return stepFailure.Error() + "; the dynamic route reached the Gateway CR but was not confirmed on every Gateway pod — " + restoring
+}
+
+// ConvertRestoreFailed joins a failed restore of the static route onto the
+// conversion's own failure. UnconfirmedFenceNotRestored cannot serve here: it
+// tells the user to inspect the gateway before re-running, while after a
+// conversion the CR may hold either route and a re-run reconciles from either.
+func ConvertRestoreFailed(stepFailure, err error) error {
+	return fmt.Errorf("%w; additionally, restoring the static route failed: %w; the Gateway CR may hold the static or the dynamic route. Re-run kcp: it finishes the conversion from either shape", stepFailure, err)
+}
