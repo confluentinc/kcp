@@ -670,7 +670,9 @@ func collectLog(dir string, maxB64 int, scrub scrubber) (string, bool, error) {
 		// (the text is already scrubbed, so a byte cut cannot expose part of a secret).
 		keep := max(int(float64(len(log))*float64(maxB64)/float64(len(enc))*0.9), 1)
 		cut := len(log) - keep
-		if i := strings.IndexByte(log[cut:len(log)-1], '\n'); i >= 0 {
+		if log[cut-1] == '\n' {
+			// Already at a line boundary.
+		} else if i := strings.IndexByte(log[cut:len(log)-1], '\n'); i >= 0 {
 			cut += i + 1
 		} else {
 			for cut < len(log)-1 && !utf8.RuneStart(log[cut]) { // keep the first rune whole
@@ -730,8 +732,12 @@ func readLogs(dir string, maxRaw int, scrub scrubber) ([]byte, bool, error) {
 		b = []byte(scrub.apply(string(b)))
 		if len(b) > maxRaw-total {
 			// Cut at a line boundary: drop the partial first line.
-			b, truncated = b[len(b)-(maxRaw-total):], true
-			if i := bytes.IndexByte(b, '\n'); i >= 0 {
+			cut := len(b) - (maxRaw - total)
+			atLine := b[cut-1] == '\n'
+			b, truncated = b[cut:], true
+			if atLine {
+				// The cut is at a line boundary: every line kept is whole.
+			} else if i := bytes.IndexByte(b, '\n'); i >= 0 {
 				b = b[i+1:]
 			} else {
 				b = nil

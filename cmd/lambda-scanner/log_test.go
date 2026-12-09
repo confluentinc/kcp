@@ -435,6 +435,12 @@ func TestReadLogsBounded(t *testing.T) {
 	assert.True(t, truncated)
 	assert.Equal(t, "mid\nnew\n", string(raw))
 
+	// A cut exactly at a line boundary keeps that whole line.
+	raw, truncated, err = readLogs(dir, len("old2\nmid\nnew\n"), scrubber{})
+	require.NoError(t, err)
+	assert.True(t, truncated)
+	assert.Equal(t, "old2\nmid\nnew\n", string(raw))
+
 	// A cut inside a line drops that partial line.
 	raw, truncated, err = readLogs(dir, len("ld2\nmid\nnew\n"), scrubber{})
 	require.NoError(t, err)
