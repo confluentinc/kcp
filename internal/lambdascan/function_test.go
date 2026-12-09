@@ -294,14 +294,24 @@ func TestCleanup_BoundedWithoutCallerDeadline(t *testing.T) {
 	require.ErrorContains(t, err, "delete it manually with")
 }
 
-func TestCleanup_PendingStopsOnCancel(t *testing.T) {
-	l := &fakeLambda{deleteErr: &lambdatypes.ResourceConflictException{Message: aws.String("Pending")}}
+// Cleanup usually runs because the scan's ctx was cancelled (Ctrl+C): it still deletes.
+func TestCleanup_RunsOnCancelledContext(t *testing.T) {
+	l := &fakeLambda{deleteErrs: []error{&lambdatypes.ResourceConflictException{Message: aws.String("Pending")}}}
 	c, _ := newTestClient(l)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
+	require.NoError(t, c.Cleanup(ctx, "kcp-scan-abc"))
+	assert.Len(t, l.deleted, 2)
+}
+
+// A caller deadline still in the future bounds the retries.
+func TestCleanup_PendingStopsAtCallerDeadline(t *testing.T) {
+	l := &fakeLambda{deleteErr: &lambdatypes.ResourceConflictException{Message: aws.String("Pending")}}
+	c, _ := newTestClient(l)
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
 	err := c.Cleanup(ctx, "kcp-scan-abc")
 	require.ErrorContains(t, err, "delete it manually with")
-	assert.Len(t, l.deleted, 1)
 }
 
 // AWS refused the request (API error): nothing exists, nothing to clean up. A transport error or

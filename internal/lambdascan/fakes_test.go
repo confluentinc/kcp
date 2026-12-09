@@ -125,7 +125,10 @@ func (f *fakeLambda) Invoke(_ context.Context, in *lambda.InvokeInput, optFns ..
 	return f.invokeOut, nil
 }
 
-func (f *fakeLambda) DeleteFunction(_ context.Context, in *lambda.DeleteFunctionInput, _ ...func(*lambda.Options)) (*lambda.DeleteFunctionOutput, error) {
+func (f *fakeLambda) DeleteFunction(ctx context.Context, in *lambda.DeleteFunctionInput, _ ...func(*lambda.Options)) (*lambda.DeleteFunctionOutput, error) {
+	if err := ctx.Err(); err != nil { // like the SDK: no call on a done context
+		return nil, err
+	}
 	f.deleted = append(f.deleted, aws.ToString(in.FunctionName))
 	if len(f.deleteErrs) > 0 {
 		err := f.deleteErrs[0]

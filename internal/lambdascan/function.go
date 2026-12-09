@@ -225,7 +225,13 @@ func isRetryableLambdaError(err error) bool {
 // for 1-3 minutes) or until ctx is done. A function that is already gone is not an error. On
 // failure the error carries the command to delete it by hand.
 func (c *Client) Cleanup(ctx context.Context, name string) error {
-	ctx, cancel := context.WithTimeout(ctx, cleanupTimeout)
+	// Detached from cancellation: cleanup usually runs because ctx was cancelled (Ctrl+C) or
+	// timed out. A caller deadline still in the future, if shorter, bounds it.
+	timeout := cleanupTimeout
+	if dl, ok := ctx.Deadline(); ok && ctx.Err() == nil {
+		timeout = min(timeout, time.Until(dl))
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
 	var err error
 	backoff := 2 * time.Second

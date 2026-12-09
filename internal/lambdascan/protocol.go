@@ -88,11 +88,18 @@ func (r *Result) StateJSON() ([]byte, error) {
 }
 
 // ParseState parses the returned state with the normal state loader (which also migrates it
-// from older schema versions). It returns nil (no error) when the response carries no state.
+// from older schema versions). It returns nil (no error) when the response carries no state,
+// and an error when the Lambda had a state but dropped it (e.g. to fit the response).
 func (r *Result) ParseState() (*types.State, error) {
 	b, err := r.StateJSON()
-	if err != nil || b == nil {
+	if err != nil {
 		return nil, err
+	}
+	if b == nil {
+		if r.StateBytes > 0 {
+			return nil, fmt.Errorf("the Lambda left its %d-byte state out of the response: %s", r.StateBytes, r.Error)
+		}
+		return nil, nil
 	}
 	st, err := types.NewStateFromBytes(b)
 	if err != nil {

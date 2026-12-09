@@ -54,6 +54,12 @@ func TestContractResult(t *testing.T) {
 	assert.JSONEq(t, `{"schema_version":"x"}`, string(st))
 }
 
+// The Lambda dropped a state it had (e.g. to fit the response): an error, not "no state".
+func TestResult_ParseStateDropped(t *testing.T) {
+	_, err := (&Result{StateBytes: 42, Error: "response too large"}).ParseState()
+	require.ErrorContains(t, err, "left its 42-byte state out")
+}
+
 func TestResult_StateFromGzip(t *testing.T) {
 	st := testState()
 	b, err := json.Marshal(st)
