@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -189,11 +190,7 @@ func (s *K8sService) DetectCapability(ctx context.Context, namespace, gatewayNam
 	}
 
 	pods := clientset.CoreV1().Pods(namespace)
-	probe := func(ctx context.Context, endpoint GatewayPodEndpoint) (ProbeResult, error) {
-		ctx, cancel := context.WithTimeout(ctx, configProbeRequestTimeout)
-		defer cancel()
-		return probeGatewayConfig(ctx, pods, endpoint.Name, port)
-	}
+	probe := k8sConfigProber(pods, port, configProbeRequestTimeout)
 
 	return detectCapability(ctx, dynamicClient, clientset, probe, namespace, gatewayName, fencedYAML, switchoverYAML)
 }
@@ -362,7 +359,7 @@ func configEndpointServed(ctx context.Context, clientset kubernetes.Interface, p
 		return false, err
 	}
 
-	var ready, absent, reachable int
+	var ready, absent, reachable, timedOut int
 	var firstFailure error
 	for _, endpoint := range endpoints {
 		if !endpoint.Ready {
@@ -372,8 +369,8 @@ func configEndpointServed(ctx context.Context, clientset kubernetes.Interface, p
 
 		result, err := probe(ctx, endpoint)
 		if err != nil {
-			// Reserved for context cancellation; every per-pod condition comes
-			// back as a ProbeResult.
+			// Only the parent context ended; every per-pod condition, a
+			// per-request timeout included, comes back as a ProbeResult.
 			return false, err
 		}
 
@@ -383,6 +380,9 @@ func configEndpointServed(ctx context.Context, clientset kubernetes.Interface, p
 		case ProbeApplied, ProbeNeverSet:
 			reachable++
 		default:
+			if errors.Is(result.Err, context.DeadlineExceeded) {
+				timedOut++
+			}
 			if firstFailure == nil {
 				firstFailure = result.Err
 			}
@@ -398,6 +398,13 @@ func configEndpointServed(ctx context.Context, clientset kubernetes.Interface, p
 		slog.Debug("no gateway pod serves the config endpoint; verifying by rollout",
 			"gateway", gatewayName, "readyPods", ready)
 		return false, nil
+	}
+
+	// Every ready pod accepted the request and never answered: a slow or
+	// starting gateway, not a permissions problem, so no pods/proxy hint.
+	if timedOut == ready {
+		return false, fmt.Errorf("none of the %d ready gateway pods answered the config endpoint in time; "+
+			"the pods may still be starting or overloaded, re-run once they are serving: %w", ready, firstFailure)
 	}
 
 	// Reached only when no pod was reachable and at least one failed outright.
