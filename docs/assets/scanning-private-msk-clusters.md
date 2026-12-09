@@ -10,7 +10,7 @@ Use `--via-lambda` when the MSK brokers are private and your machine cannot reac
 
 ## Run the scan
 
-Run [`kcp discover`](command-reference/discover.md) first, so that `kcp-state.json` and `msk-credentials.yaml` exist and the cluster's authentication method is enabled (if several are enabled, the first one is used). Then pass each cluster to scan with `--cluster-arn`:
+Run [`kcp discover`](command-reference/discover.md) first, so that `kcp-state.json` and `msk-credentials.yaml` exist. Leave exactly one authentication method enabled for the cluster in `msk-credentials.yaml`: with several, kcp picks one by its own fixed order, not the file order. Then pass each cluster to scan with `--cluster-arn`:
 
 ```shell
 kcp scan clusters --source-type msk \
@@ -47,7 +47,7 @@ The function code is the `kcp-lambda-scanner.zip` asset of the kcp release that 
 
 The function runs in the subnets and security groups you choose. They must allow traffic to the MSK brokers. The scan reads the broker addresses from the state file and signs MSK IAM authentication inside the function, so it makes no AWS API calls from inside the VPC: no NAT gateway or VPC endpoint is needed. The machine you run kcp on needs to reach GitHub to download the release zip, unless you pass `--lambda-zip`.
 
-By default kcp uses the cluster's own subnets and security groups, taken from the state file or from `kafka:DescribeClusterV2`. The brokers' security group must then allow traffic from itself on the broker port for your authentication method (9098 for IAM, 9096 for SASL/SCRAM, 9094 for TLS). If it does not, use the overrides below.
+By default kcp uses the cluster's own subnets and security groups, taken from the state file or from `kafka:DescribeClusterV2`. The brokers' security group must then allow traffic from itself on the broker port for your authentication method (9098 for IAM, 9096 for SASL/SCRAM, 9094 for unauthenticated TLS, 9092 for plaintext). If it does not, use the overrides below.
 
 A function can only be in one VPC, so pass `--lambda-subnet-ids` and `--lambda-security-group-ids` together, from the same VPC. If you pass only one, kcp fills the other with the cluster's own. The overrides apply to a single `--cluster-arn`: scan clusters that need them one per run. For an MSK Serverless cluster with more than one VPC configuration, kcp uses the first one and prints which subnets and security groups it chose. To use another, pass `--lambda-subnet-ids` and `--lambda-security-group-ids`.
 
