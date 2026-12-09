@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/fatih/color"
+
+	"github.com/confluentinc/kcp/internal/sources"
 )
 
 // TestPrettyHandlerConsoleRender demonstrates the two rendering legs:
@@ -121,5 +123,20 @@ func TestColorizeLevel(t *testing.T) {
 	}
 	if got := colorizeLevel(slog.LevelError); !strings.Contains(got, "\x1b[") {
 		t.Errorf("ERROR should be coloured, got %q", got)
+	}
+}
+
+// cmd/lambda-scanner detects a skipped cluster by finding
+// "<date> <time> WARN <sources.SkippedClusterMsg> ... cluster=<name>" (space before cluster=) in kcp.log. Pin that
+// file-leg rendering here so a format change fails this test instead of silently turning a
+// failed Lambda scan into a passing one.
+func TestPrettyHandlerFileLineFormatForSkipDetection(t *testing.T) {
+	buf := &bytes.Buffer{}
+	log := slog.New(NewPrettyHandler(buf, PrettyHandlerOptions{SlogOpts: slog.HandlerOptions{Level: slog.LevelDebug}}))
+	log.Warn(sources.SkippedClusterMsg, sources.SkippedClusterAttr, "demo", "error", "boom")
+	line := strings.TrimSpace(buf.String())
+	re := regexp.MustCompile(`^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} WARN ` + regexp.QuoteMeta(sources.SkippedClusterMsg) + ` (.* )?` + sources.SkippedClusterAttr + `=demo( |$)`)
+	if !re.MatchString(line) {
+		t.Fatalf("file log line %q no longer matches the format cmd/lambda-scanner relies on", line)
 	}
 }
