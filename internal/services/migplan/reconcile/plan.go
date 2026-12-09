@@ -96,6 +96,11 @@ type Report struct {
 	FailFast       []TopicVerdict
 	Warnings       []string
 
+	// Stuck is set only by the reversible per-topic unfence checks (CheckSettled, CheckReadyToUnfence,
+	// CheckMirrorsActive): every refused topic the link is not moving toward the side checked, so waiting alone may
+	// not clear it.
+	Stuck []StuckTopic
+
 	// RestoreOffsetSync is true when this static run must set the link's
 	// consumer offset sync back to the manifest's baseline after the switch:
 	// the pause is opted in and either this run pauses (a cutover is in

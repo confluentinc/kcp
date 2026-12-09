@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/confluentinc/kcp/internal/services/clusterlink"
+	"github.com/confluentinc/kcp/internal/services/migplan/reconcile"
 	"github.com/confluentinc/kcp/internal/services/migration/killpoint"
 	"github.com/confluentinc/kcp/internal/services/migration/migrun"
 	"github.com/confluentinc/kcp/internal/tracing"
@@ -150,12 +151,39 @@ func (a *RSActions) AwaitSettled(ctx context.Context, config *migrun.MigrationCo
 	return a.awaitSettled(ctx, config.MigrateTopics, p)
 }
 
+// stuckTopics follows, poll by poll, the topics a settle check reports stuck. A topic is confirmed only when two
+// polls in a row give it the same problem: each poll reads the two copies of the link one after the other, so a
+// single poll mid-reversal can pair rows that never existed together.
+type stuckTopics struct {
+	last, confirmed map[string]string
+}
+
+// confirm records this poll's stuck topics and returns those confirmed with a problem not returned for them before.
+func (s *stuckTopics) confirm(now []reconcile.StuckTopic) []reconcile.StuckTopic {
+	if s.confirmed == nil {
+		s.confirmed = map[string]string{}
+	}
+	var out []reconcile.StuckTopic
+	seen := make(map[string]string, len(now))
+	for _, t := range now {
+		seen[t.Topic] = t.Problem
+		if s.last[t.Topic] == t.Problem && s.confirmed[t.Topic] != t.Problem {
+			s.confirmed[t.Topic] = t.Problem
+			out = append(out, t)
+		}
+	}
+	s.last = seen
+	return out
+}
+
 // awaitSettled polls until topics are settled writable on the writable side, with no deadline: kcp cannot predict
-// how long a reversal takes. The first read error fails the step, and so does a refusal from before the per-topic
-// check (a link copy gone), which waiting cannot clear.
+// how long a reversal takes, and some stuck mirrors (PAUSED, FAILED) clear once an operator acts on them. The
+// first read error fails the step, and so does a refusal from before the per-topic check (a link copy gone), which
+// waiting cannot clear. A topic the link is not moving is named, with why, once two polls agree on it.
 func (a *RSActions) awaitSettled(ctx context.Context, topics []string, p Policy) error {
 	writable := a.reversal.Sides.Writable
 	label := a.deps.Input.ClusterLabel(writable)
+	var stuck stuckTopics
 	for {
 		report, unsettled, err := a.deps.Settled(ctx, writable, topics)
 		if err != nil {
@@ -169,6 +197,9 @@ func (a *RSActions) awaitSettled(ctx context.Context, topics []string, p Policy)
 			return fmt.Errorf("checking that the reversal settled on %s:\n%s", label, strings.Join(failedChecks(report), "\n"))
 		}
 		a.reporter.Detail("%d of %d topics settled writable on %s", len(topics)-len(unsettled), len(topics), label)
+		for _, s := range stuck.confirm(report.Stuck) {
+			a.reporter.warn("%s. The link is not moving it onto %s; kcp keeps waiting, with the route fenced", s.Problem, label)
+		}
 		if err := tracing.Wait(ctx, "settle_poll", p.interval()); err != nil {
 			return err
 		}

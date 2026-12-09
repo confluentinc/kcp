@@ -10,6 +10,12 @@ const (
 	rsUnfenceCopiesCheckName = "both copies of the link exist"
 )
 
+// StuckTopic is a topic a settle check refused while the link is not moving it toward the side checked, and the
+// problem as the check's precondition words it.
+type StuckTopic struct {
+	Topic, Problem string
+}
+
 // CheckSettled decides whether every topic in topics is writable on side onto
 // and read-only on the other side (PENDING_MIRROR or ACTIVE), and returns the
 // topics that are not. Unlike CheckReadyToUnfence it says nothing about mirrors
@@ -45,8 +51,10 @@ func CheckMirrorsActive(in ReversibleInput, onto Side, f ReversibleFacts, topics
 
 // checkTopicsOn places every topic in topics toward onto and refuses each that
 // is not reversed onto it; a writable topic whose other side is still
-// PENDING_MIRROR passes unless needActive. It also reports whether it got as far
-// as the per-topic check: CheckReadyToUnfence runs its coverage check only then.
+// PENDING_MIRROR passes unless needActive. Every refused topic but one mid-way
+// onto onto is also listed in report.Stuck. It also reports whether it got as
+// far as the per-topic check: CheckReadyToUnfence runs its coverage check only
+// then.
 func checkTopicsOn(in ReversibleInput, onto Side, f ReversibleFacts, topics []string, checkName string, needActive bool) (Report, []string, bool) {
 	report := Report{}
 	if onto != SideSource && onto != SideTarget {
@@ -80,6 +88,7 @@ func checkTopicsOn(in ReversibleInput, onto Side, f ReversibleFacts, topics []st
 		w, m := f.Link(onto).Rows[t], f.Link(other).Rows[t]
 		p, reason := placeRow(w, m, tOnOnto, tOnOther, ontoLabel, otherLabel)
 		var why string
+		inFlight := false
 		switch p {
 		case placeReversed:
 			continue
@@ -88,8 +97,10 @@ func checkTopicsOn(in ReversibleInput, onto Side, f ReversibleFacts, topics []st
 				continue
 			}
 			why = "it is writable there, but the link has not made it an ACTIVE mirror on " + otherLabel + " yet"
+			inFlight = true
 		case placeReversing:
 			why = "its reversal onto that cluster has not finished"
+			inFlight = true
 		case placeReversible:
 			why = "it is writable on " + otherLabel
 		default:
@@ -107,8 +118,11 @@ func checkTopicsOn(in ReversibleInput, onto Side, f ReversibleFacts, topics []st
 		if needActive {
 			subject = "is not confirmed as mirrored back from " + ontoLabel
 		}
-		problems = append(problems, fmt.Sprintf("%s %s (%s copy %s, %s copy %s): %s",
-			t, subject, onto, rowText(w), other, rowText(m), why))
+		problem := fmt.Sprintf("%s %s (%s copy %s, %s copy %s): %s", t, subject, onto, rowText(w), other, rowText(m), why)
+		problems = append(problems, problem)
+		if !inFlight {
+			report.Stuck = append(report.Stuck, StuckTopic{Topic: t, Problem: problem})
+		}
 	}
 	report.Preconditions = append(report.Preconditions, failOrPass(checkName, problems))
 	return report, unsettled, true

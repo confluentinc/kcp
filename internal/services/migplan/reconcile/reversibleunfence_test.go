@@ -120,6 +120,9 @@ func TestCheckMirrorsActive(t *testing.T) {
 			if !reflect.DeepEqual(unsettled, tc.unsettled) {
 				t.Errorf("unsettled = %v, want %v", unsettled, tc.unsettled)
 			}
+			if len(rep.Stuck) != 0 {
+				t.Errorf("stuck = %+v, want none: every refused topic is mid-way onto the target", rep.Stuck)
+			}
 			if rep.Refused() != (tc.want != "") {
 				t.Fatalf("Refused() = %v: %+v", rep.Refused(), rep.Preconditions)
 			}
@@ -217,9 +220,19 @@ func TestCheckSettled_ReturnsTheUnsettledTopics(t *testing.T) {
 		map[string]MirrorRow{"a": stopped, "b": pendingSynchronize, "c": pendingStopped, "d": active, "e": active},
 		"a", "b", "c", "d", "e")
 
-	_, unsettled := CheckSettled(in, SideTarget, f, []string{"e", "d", "c", "b", "a"})
+	rep, unsettled := CheckSettled(in, SideTarget, f, []string{"e", "d", "c", "b", "a"})
 	if want := []string{"e", "d", "c", "b"}; !reflect.DeepEqual(unsettled, want) {
 		t.Errorf("unsettled = %v, want %v", unsettled, want)
+	}
+	var stuck []string
+	for _, s := range rep.Stuck {
+		stuck = append(stuck, s.Topic)
+		if !strings.HasPrefix(s.Problem, s.Topic+" is not settled writable on ") || !strings.Contains(refusalDetail(rep), s.Problem) {
+			t.Errorf("stuck %s: problem %q is not the refusal's line for it:\n%s", s.Topic, s.Problem, refusalDetail(rep))
+		}
+	}
+	if want := []string{"e", "d", "c"}; !reflect.DeepEqual(stuck, want) {
+		t.Errorf("stuck = %v, want %v: b is mid-reversal onto the target", stuck, want)
 	}
 
 	g := halfReversedFacts()

@@ -275,6 +275,52 @@ func TestAwaitSettled_PollsUntilSettled(t *testing.T) {
 		"   ↳ 2 topic(s) settled writable on the target cluster (lkc-tgt)\n", run.out.String())
 }
 
+// A topic the link is not moving is named, with the check's reason, once two polls in a row agree on it, and only
+// once per reason. A pairing seen on one poll only (the two copies are read one after the other) is not named.
+func TestAwaitSettled_NamesAStuckTopicOnceTwoPollsAgree(t *testing.T) {
+	row := func(s reconcile.RowStatus, raw string) reconcile.MirrorRow {
+		return reconcile.MirrorRow{Status: s, Raw: raw}
+	}
+	var (
+		stopped       = row(reconcile.RowStopped, "STOPPED")
+		active        = row(reconcile.RowActive, "ACTIVE")
+		paused        = row(reconcile.RowOther, "PAUSED")
+		pendingStop   = row(reconcile.RowPendingStopped, "PENDING_STOPPED")
+		pendingMirror = row(reconcile.RowPendingMirror, "PENDING_MIRROR")
+	)
+	type rows struct{ target, source reconcile.MirrorRow }
+	polls := []map[string]rows{
+		{"a": {pendingStop, pendingMirror}, "b": {pendingStop, active}},
+		{"a": {stopped, paused}, "b": {pendingStop, pendingMirror}},
+		{"a": {stopped, paused}, "b": {stopped, active}},
+		{"a": {stopped, paused}, "b": {stopped, active}},
+		{"a": {stopped, active}, "b": {stopped, active}},
+	}
+	w := newWorld()
+	w.settled = func(_ context.Context, onto reconcile.Side, topics []string) (reconcile.Report, []string, error) {
+		f := reversingOntoTarget(topics...)
+		for tp, r := range polls[0] {
+			f.TargetLink.Rows[tp], f.SourceLink.Rows[tp] = r.target, r.source
+		}
+		polls = polls[1:]
+		report, unsettled := reconcile.CheckSettled(testInput(), onto, f, topics)
+		return report, unsettled, nil
+	}
+	run := newRun(t, w, w.gateway())
+	run.at(t, planFixture())
+
+	require.NoError(t, run.a.AwaitSettled(context.Background(), run.config, testPolicy()))
+
+	assert.Equal(t, "   ↳ 0 of 2 topics settled writable on the target cluster (lkc-tgt)\n"+
+		"   ↳ 0 of 2 topics settled writable on the target cluster (lkc-tgt)\n"+
+		"   ↳ 1 of 2 topics settled writable on the target cluster (lkc-tgt)\n"+
+		"   [WARN] a is not settled writable on the target cluster (lkc-tgt) (target copy STOPPED, source copy PAUSED): "+
+		"it has mirror statuses kcp does not act on (the target cluster (lkc-tgt): STOPPED, the source cluster (src-id): PAUSED). "+
+		"The link is not moving it onto the target cluster (lkc-tgt); kcp keeps waiting, with the route fenced\n"+
+		"   ↳ 1 of 2 topics settled writable on the target cluster (lkc-tgt)\n"+
+		"   ↳ 2 topic(s) settled writable on the target cluster (lkc-tgt)\n", run.out.String())
+}
+
 func TestAwaitSettled_ReadErrorFailsAtOnce(t *testing.T) {
 	w := newWorld()
 	readErr := errors.New("describing topics: 500")
