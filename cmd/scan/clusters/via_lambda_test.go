@@ -246,6 +246,7 @@ func TestViaLambda_CleanupFailureReportedWhenSaveFails(t *testing.T) {
 }
 
 func TestViaLambda_FlagValidation(t *testing.T) {
+	t.Setenv("CLUSTER_ARN", "") // an exported value would fill --cluster-arn (empty counts as unset)
 	statePath, credsPath := writeViaLambdaFiles(t)
 	f := &fakeLambdaScanner{setInfo: func(*types.KafkaAdminClientInformation) {}}
 	for _, tc := range []struct {
