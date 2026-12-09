@@ -49,7 +49,7 @@ The function runs in the subnets and security groups you choose. They must allow
 
 By default kcp uses the cluster's own subnets and security groups, taken from the state file or from `kafka:DescribeClusterV2`. The brokers' security group must then allow traffic from itself on the broker port for your authentication method (9098 for IAM, 9096 for SASL/SCRAM, 9094 for unauthenticated TLS, 9092 for plaintext). If it does not, use the overrides below.
 
-A function can only be in one VPC, so pass `--lambda-subnet-ids` and `--lambda-security-group-ids` together, from the same VPC. If you pass only one, kcp fills the other with the cluster's own. The overrides apply to a single `--cluster-arn`: scan clusters that need them one per run. For an MSK Serverless cluster with more than one VPC configuration, kcp uses the first one and prints which subnets and security groups it chose. To use another, pass `--lambda-subnet-ids` and `--lambda-security-group-ids`.
+A function can only be in one VPC, so pass `--lambda-subnet-ids` and `--lambda-security-group-ids` together, from the same VPC. If you pass only one, kcp fills the other with the cluster's own, so that only works when your subnets or security groups are in the cluster's VPC. The overrides apply to a single `--cluster-arn`: scan clusters that need them one per run. For an MSK Serverless cluster with more than one VPC configuration, kcp uses the first one and prints which subnets and security groups it chose. To use another, pass `--lambda-subnet-ids` and `--lambda-security-group-ids`.
 
 ## Overrides
 
@@ -57,7 +57,7 @@ A function can only be in one VPC, so pass `--lambda-subnet-ids` and `--lambda-s
 | :--- | :--- |
 | `--lambda-subnet-ids` | Subnets for the function, instead of the cluster's own. |
 | `--lambda-security-group-ids` | Security groups for the function, instead of the cluster's own. |
-| `--lambda-zip` | Use a local Lambda zip instead of the release asset. Required for development builds. Build it with `make build-lambda-scanner VERSION=<kcp_version>` from a kcp checkout at the same version as your kcp binary, so the returned state matches. It writes `dist/kcp-lambda-scanner.zip`. |
+| `--lambda-zip` | Use a local Lambda zip instead of the release asset. Required for development builds. Build it with `make build-lambda-scanner VERSION=<kcp_version>` from a kcp checkout at the same version as your kcp binary, so the returned state matches. It writes `dist/kcp-lambda-scanner.zip` and needs the Go toolchain, Node.js, yarn and `zip` (see `cmd/lambda-scanner/README.md`). |
 
 These flags are only valid together with `--via-lambda`.
 
@@ -160,10 +160,16 @@ kcp keeps the `kcp-lambda-scanner` role on purpose. Lambda releases a function's
 
 The role has only the `AWSLambdaENIManagementAccess` managed policy. It has no data access, and no CloudWatch log group is created.
 
-The role is shared by every `--via-lambda` scan in the AWS account, in every region. To remove it once nobody in the account is scanning, wait at least 20 minutes after the last scan, then run:
+The role is shared by every `--via-lambda` scan in the AWS account, in every region. To remove it after everyone in the account has finished scanning, wait at least 20 minutes after the last scan, then run:
 
 ```shell
 aws iam detach-role-policy --role-name kcp-lambda-scanner \
     --policy-arn arn:aws:iam::aws:policy/service-role/AWSLambdaENIManagementAccess
 aws iam delete-role --role-name kcp-lambda-scanner
 ```
+
+## Related content
+
+- [Getting started](getting-started.md)
+- [kcp scan clusters](command-reference/scan/clusters.md)
+- [kcp discover](command-reference/discover.md)
