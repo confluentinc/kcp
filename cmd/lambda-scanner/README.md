@@ -94,7 +94,7 @@ wrote none.
 
 Responses over about 5.5 MB are cut down in this order until they fit, each noted in `error`:
 `log_gzip_b64` (and `log_truncated` set), then the per-step `log_tail` and `warnings`, then the
-state. The wire contract with the kcp CLI is pinned by the fixtures in `testdata/contract/`.
+state (with `credentials_yaml` and the step `args` and `target`). The wire contract with the kcp CLI is pinned by the fixtures in `testdata/contract/`.
 Invalid events (bad JSON, validation errors) are reported as a Lambda function error.
 
 ## IAM

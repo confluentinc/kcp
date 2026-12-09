@@ -261,6 +261,21 @@ func TestLineCutsKeepRunesWhole(t *testing.T) {
 	assert.True(t, utf8.ValidString(tail(long, 7)))
 }
 
+// A secret that happens to be part of the skip line's text must not hide the skip.
+func TestHandleScanClustersSkipDetectedDespiteMaskedWord(t *testing.T) {
+	h, _ := newTestHandler(t, "")
+	script := `#!/bin/sh
+echo "2026-01-01T00:00:00Z WARN ` + sources.SkippedClusterMsg + ` cluster=demo error=boom" >> kcp.log
+`
+	require.NoError(t, os.WriteFile(h.kcpPath, []byte(script), 0o755))
+	res := h.handle(context.Background(), event{
+		ClusterArn: testArn, AccessKeyID: "AKIA", SecretAccessKey: "cluster", Region: "us-east-1", Steps: []string{"scan-clusters"},
+		State: json.RawMessage(`{}`), CredentialsYAML: sampleCredentials,
+	})
+	require.Len(t, res.Steps, 1)
+	assert.Equal(t, 1, res.Steps[0].ExitCode)
+}
+
 func TestScrubberMasksEscapedForms(t *testing.T) {
 	var sc scrubber
 	sc.add(`p@ss"w/rd\x`)

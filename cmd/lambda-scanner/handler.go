@@ -448,17 +448,18 @@ func (h *handler) handle(ctx context.Context, ev event) result {
 			t := time.Now()
 			err := cmd.Run()
 			sr.DurationMs = time.Since(t).Milliseconds()
+			raw := stepLog(dir, off, backups)
 			// Scrubbed whole, before it is split into lines, so a multiline secret is matched.
-			stepLines := []byte(scrub.apply(string(stepLog(dir, off, backups))))
-			sr.Warnings = warnLines(stepLines, maxWarnings)
+			sr.Warnings = warnLines([]byte(scrub.apply(string(raw))), maxWarnings)
 			// kcp skips a cluster it fails to scan and still exits 0; this step scans exactly one
 			// cluster, so a skip is a failure.
 			skipped := false
 			if name == stepScanClusters {
-				if l := warningLine(stepLines, sources.SkippedClusterMsg); l != "" {
+				// Matched on the raw text: a masked value must not hide the skip line.
+				if l := warningLine(raw, sources.SkippedClusterMsg); l != "" {
 					skipped = true
 					// Keep the cause visible even when 40 later lines pushed it out.
-					if l = warnLine(l); !slices.Contains(sr.Warnings, l) {
+					if l = warnLine(scrub.apply(l)); !slices.Contains(sr.Warnings, l) {
 						sr.Warnings = append(sr.Warnings, l)
 						if len(sr.Warnings) > maxWarnings {
 							sr.Warnings = sr.Warnings[1:]
