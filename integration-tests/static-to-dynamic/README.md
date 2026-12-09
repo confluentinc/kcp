@@ -41,7 +41,10 @@ The setup steps shared with the other CP e2e suites live in
 (`../idempotent-fsm/testdata/manifests`).
 
 Every test starts with a reset: the route back to the starting route from the
-rendered gateway CR (fresh `configId`, confirmed on every pod), the link's
+rendered gateway CR (rewritten with a fresh `configId` and confirmed on every
+pod when the live route differs; left alone when it already matches, since a
+`configId`-only change may never reach a gateway with hot reload off), the
+gateway settled (rollout complete, every pod Ready), the link's
 offset sync off, every suite topic deleted from the destination, and every
 consumer group deleted on both clusters.
 
@@ -51,7 +54,7 @@ consumer group deleted on both clusters.
 |---|---|
 | `baseline_e2e_test.go` | `TestConversion_Baseline`: the dry run is feasible and writes nothing, execute converts to the canonical dynamic route, a `dynamicMigration` dry run on it passes every check, a re-run is nothing to do |
 | `refusal_e2e_test.go` | `TestRefusal_{TargetBound,MissingStagedAuth,FenceOnRoute,OffsetSyncOn,DynamicNotCanonical,PortStrategy}`: each refuses by its named precondition with the gateway CR spec unchanged |
-| `rollback_e2e_test.go` | `TestRollback_UnconfirmedConvertRestoresStaticRoute`: with 1s gateway timeouts the dynamic route lands unconfirmed, kcp restores the static route, and a plain re-run converts |
+| `rollback_e2e_test.go` | `TestRollback_UnconfirmedConvertRestoresStaticRoute`: with short gateway timeouts (rollout mode 1s/1s; hot-reload mode rolloutTimeout 10s so the hot-reload smoke test still passes) the dynamic route lands unconfirmed, kcp restores the static route, and a plain re-run converts |
 | `continuous_e2e_test.go` | `TestContinuousClients_Conversion`: a 2-member classic group and a producer through the gateway across the conversion; no acknowledged record missed, nothing on the destination, offsets on the source only |
 
 `route.go` (untagged, unit-tested by `make test-go`) holds the route shapes and

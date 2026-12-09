@@ -4,6 +4,7 @@ package statictodynamic
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,6 +13,10 @@ import (
 	"github.com/confluentinc/kcp/internal/services/gateway"
 	"github.com/goccy/go-yaml"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 )
 
 // readCR fetches the live Gateway CR as YAML.
@@ -84,15 +89,107 @@ func (e *env) deploymentGeneration(t *testing.T, ctx context.Context) int64 {
 	return g
 }
 
-// restoreStartRoute puts the starting route back and checks it took. Its
-// security is checked against the live route's own: the operator may default
+// restoreStartRoute puts the starting route back and checks it took. When the
+// live route already equals the starting route it writes nothing: the patch
+// would change only spec.configId, which a gateway with hot reload off may
+// never apply (no pod reports the new id unless CFK rolls), so the confirmation
+// could never succeed. Either way it then waits for the gateway to settle, so
+// no roll an earlier write set off is still running when the test starts.
+//
+// Security is checked against the live route's own: the operator may default
 // fields into it, so tests compare security read back from the CR, never the
 // rendered file's.
 func (e *env) restoreStartRoute(t *testing.T, ctx context.Context) {
 	t.Helper()
-	e.replaceRoute(t, ctx, e.startRoute(t))
+	start := e.startRoute(t)
+	if jsonEqual(e.liveRoute(t, ctx), start) {
+		t.Logf("the live route is already the starting route; no write, waiting for the gateway to settle")
+	} else {
+		e.replaceRoute(t, ctx, start)
+	}
+	e.waitSettled(t, ctx)
 	e.requireStaticOnSource(t, ctx, e.liveRoute(t, ctx)["security"], "after restoring the starting route")
 	require.NotEmptyf(t, e.liveRoute(t, ctx)["security"], "the restored route must carry the template's security")
+}
+
+// settleTimeout bounds waitSettled: a 2-pod roll took under a minute in the
+// spike; this leaves room for a slow image pull or probe.
+const settleTimeout = 10 * time.Minute
+
+// waitSettled waits until the operator has observed the gateway CR's current
+// generation, the gateway Deployment's rollout is complete, and exactly its
+// replicas of gateway pods exist, every one Ready and none terminating. It
+// confirms nothing about configIds: it is for a gateway kcp or the harness has
+// already written, to let any roll that write set off finish.
+func (e *env) waitSettled(t *testing.T, ctx context.Context) {
+	t.Helper()
+	require.NoError(t, e.svc.WaitForGatewayAccepted(ctx, e.namespace, e.gateway, 2*time.Second, 3*time.Minute),
+		"the operator must accept the gateway CR")
+	cs := kubeClient(t)
+	var last string
+	deadline := time.Now().Add(settleTimeout)
+	for {
+		settled, why, err := e.gatewaySettled(ctx, cs)
+		switch {
+		case err != nil:
+			last = err.Error()
+		case settled:
+			return
+		default:
+			last = why
+		}
+		require.Falsef(t, time.Now().After(deadline), "the gateway must settle within %s; last seen: %s", settleTimeout, last)
+		time.Sleep(2 * time.Second)
+	}
+}
+
+// gatewaySettled is one waitSettled check; why says what is still moving.
+func (e *env) gatewaySettled(ctx context.Context, cs kubernetes.Interface) (bool, string, error) {
+	dep, err := cs.AppsV1().Deployments(e.namespace).Get(ctx, e.gateway, metav1.GetOptions{})
+	if err != nil {
+		return false, "", err
+	}
+	st := dep.Status
+	want := int32(1)
+	if dep.Spec.Replicas != nil {
+		want = *dep.Spec.Replicas
+	}
+	if st.ObservedGeneration < dep.Generation || st.UpdatedReplicas != want || st.AvailableReplicas != want || st.Replicas != want {
+		return false, fmt.Sprintf("deployment generation %d (observed %d), replicas %d updated %d available %d, want %d",
+			dep.Generation, st.ObservedGeneration, st.Replicas, st.UpdatedReplicas, st.AvailableReplicas, want), nil
+	}
+	pods, err := cs.CoreV1().Pods(e.namespace).List(ctx, metav1.ListOptions{LabelSelector: "app=" + e.gateway})
+	if err != nil {
+		return false, "", err
+	}
+	if int32(len(pods.Items)) != want {
+		return false, fmt.Sprintf("%d gateway pods listed, want %d", len(pods.Items), want), nil
+	}
+	for _, p := range pods.Items {
+		if p.DeletionTimestamp != nil {
+			return false, "pod " + p.Name + " is terminating", nil
+		}
+		ready := false
+		for _, c := range p.Status.Conditions {
+			if c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue {
+				ready = true
+			}
+		}
+		if !ready {
+			return false, "pod " + p.Name + " is not Ready", nil
+		}
+	}
+	return true, "", nil
+}
+
+// kubeClient is a clientset for the runner pod's service account.
+func kubeClient(t *testing.T) kubernetes.Interface {
+	t.Helper()
+	cfg, err := rest.InClusterConfig()
+	require.NoError(t, err, "in-cluster config (the suite runs in the runner pod)")
+	cs, err := kubernetes.NewForConfig(cfg)
+	require.NoError(t, err, "build the clientset")
+	return cs
 }
 
 // requireStaticOnSource asserts the live route is the starting route: static on
