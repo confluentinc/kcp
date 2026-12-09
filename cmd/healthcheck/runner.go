@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"regexp"
+	"strconv"
 	"time"
 
 	"github.com/confluentinc/kcp/internal/services/markdown"
@@ -86,6 +87,7 @@ func runHealthcheck(cmd *cobra.Command, args []string) error {
 			"user_topics", userTopics,
 			"internal_topics", internalTopics,
 			"acls", len(c.KafkaAdminInfo.Acls),
+			"acls_recorded", c.KafkaAdminInfo.Acls != nil,
 			"report", path,
 		)
 
@@ -94,12 +96,12 @@ func runHealthcheck(cmd *cobra.Command, args []string) error {
 		// the operator immediate visible confirmation that the cluster
 		// was scanned and where the report landed. Same pattern as
 		// `scan clusters`.
-		fmt.Printf("   • %s — %d broker(s), %d user topic(s), %d internal topic(s), %d ACL(s)\n",
+		fmt.Printf("   • %s — %d broker(s), %d user topic(s), %d internal topic(s), ACLs: %s\n",
 			c.Identifier.Name,
 			len(c.KafkaAdminInfo.DiscoveredBrokers),
 			userTopics,
 			internalTopics,
-			len(c.KafkaAdminInfo.Acls),
+			aclCount(c.KafkaAdminInfo.Acls),
 		)
 		fmt.Printf("     Report: %s\n", path)
 	}
@@ -158,4 +160,13 @@ func resolveOutputPath(c sources.ClusterScanResult, timestamp time.Time) string 
 	}
 	safeID := filenameSafe.ReplaceAllString(c.Identifier.Name, "-")
 	return fmt.Sprintf("./healthcheck-%s-%s.md", safeID, timestamp.UTC().Format("20060102T150405Z"))
+}
+
+// aclCount renders the ACL count, or "not recorded" when ACLs were not scanned (nil), so it is
+// not confused with a cluster that has none ([]).
+func aclCount(acls []types.Acls) string {
+	if acls == nil {
+		return "not recorded"
+	}
+	return strconv.Itoa(len(acls))
 }

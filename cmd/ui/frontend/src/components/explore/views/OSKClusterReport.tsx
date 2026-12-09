@@ -75,7 +75,7 @@ export const OSKClusterReport = () => {
           )}
 
           {activeTab === 'acls' && (
-            <ClusterACLs acls={cluster.kafka_admin_client_information?.acls || []} />
+            <ClusterACLs acls={cluster.kafka_admin_client_information?.acls} />
           )}
 
           {activeTab === 'consumerGroups' && (

@@ -2,7 +2,9 @@ package kafka
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -524,4 +526,62 @@ func debugLineHasAttr(logOutput, key, val string) bool {
 		}
 	}
 	return false
+}
+
+func TestKafkaService_ScanKafkaResources_AclsEmptyVsUnscanned(t *testing.T) {
+	newMock := func(aclsFn func() ([]sarama.ResourceAcls, error)) *mocks.MockKafkaAdmin {
+		return &mocks.MockKafkaAdmin{
+			GetClusterKafkaMetadataFunc: func() (*client.ClusterKafkaMetadata, error) {
+				return &client.ClusterKafkaMetadata{ClusterID: "test-cluster-123"}, nil
+			},
+			ListAclsFunc: aclsFn,
+		}
+	}
+	scan := func(m *mocks.MockKafkaAdmin) (*types.KafkaAdminClientInformation, error) {
+		ks := &KafkaService{client: m, authType: types.AuthTypeIAM, skipTopics: true, skipConsumerGroups: true}
+		return ks.ScanKafkaResources(kafkatypes.ClusterTypeProvisioned)
+	}
+
+	t.Run("no ACLs records empty list", func(t *testing.T) {
+		res, err := scan(newMock(func() ([]sarama.ResourceAcls, error) { return nil, nil }))
+		assert.NoError(t, err)
+		assert.NotNil(t, res.Acls)
+		assert.Empty(t, res.Acls)
+		b, err := json.Marshal(res)
+		assert.NoError(t, err)
+		assert.Contains(t, string(b), `"acls":[]`)
+	})
+
+	t.Run("authorization error records null and keeps scanning", func(t *testing.T) {
+		res, err := scan(newMock(func() ([]sarama.ResourceAcls, error) {
+			return nil, fmt.Errorf("failed to list ACLs: %w", sarama.ErrClusterAuthorizationFailed)
+		}))
+		assert.NoError(t, err)
+		assert.Nil(t, res.Acls)
+		assert.Equal(t, "test-cluster-123", res.ClusterID)
+		b, err := json.Marshal(res)
+		assert.NoError(t, err)
+		assert.Contains(t, string(b), `"acls":null`)
+	})
+
+	t.Run("other broker error code records null and keeps scanning", func(t *testing.T) {
+		res, err := scan(newMock(func() ([]sarama.ResourceAcls, error) {
+			return nil, fmt.Errorf("failed to list ACLs: %w: %w", client.ErrDescribeAclsRejected, sarama.ErrUnknown)
+		}))
+		assert.NoError(t, err)
+		assert.Nil(t, res.Acls)
+	})
+
+	t.Run("client-side kafka error (not from the response) fails the scan", func(t *testing.T) {
+		_, err := scan(newMock(func() ([]sarama.ResourceAcls, error) {
+			return nil, fmt.Errorf("failed to list ACLs: %w", sarama.ErrSASLAuthenticationFailed)
+		}))
+		assert.Error(t, err)
+	})
+
+	t.Run("connection error fails the scan", func(t *testing.T) {
+		res, err := scan(newMock(func() ([]sarama.ResourceAcls, error) { return nil, errors.New("connection failed") }))
+		assert.Error(t, err)
+		assert.Nil(t, res)
+	})
 }

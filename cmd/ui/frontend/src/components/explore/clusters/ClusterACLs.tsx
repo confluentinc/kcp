@@ -9,7 +9,8 @@ interface ACL {
 }
 
 interface ClusterACLsProps {
-  acls: ACL[]
+  // null/undefined = ACLs were not scanned; [] = scanned, the cluster has none.
+  acls: ACL[] | null | undefined
 }
 
 export const ClusterACLs = ({ acls }: ClusterACLsProps) => {
@@ -47,7 +48,20 @@ export const ClusterACLs = ({ acls }: ClusterACLsProps) => {
     )
   }
 
-  if (!acls || acls.length === 0) {
+  if (acls == null) {
+    return (
+      <div className="text-center py-12">
+        <div className="text-muted-foreground text-lg">ACLs not recorded</div>
+        <p className="text-sm text-muted-foreground mt-2">
+          The cluster has not been scanned, or ACLs were not scanned (--skip-acls, MSK Serverless,
+          no DESCRIBE permission on the CLUSTER resource, or a broker error), or it was scanned by
+          an older kcp. Fix the cause and rerun kcp scan clusters.
+        </p>
+      </div>
+    )
+  }
+
+  if (acls.length === 0) {
     return (
       <div className="text-center py-12">
         <div className="text-muted-foreground text-lg">No ACLs found</div>

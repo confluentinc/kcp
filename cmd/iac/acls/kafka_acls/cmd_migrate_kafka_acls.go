@@ -151,6 +151,9 @@ func parseMigrateKafkaAclsOpts() (*MigrateKafkaAclsOpts, error) {
 		return nil, fmt.Errorf("invalid --source-type: %s (must be 'msk' or 'apache-kafka')", sourceType)
 	}
 
+	if kafkaAdminInfo.Acls == nil {
+		return nil, fmt.Errorf("no ACLs recorded for cluster %s in the state file %s: they were not scanned (--skip-acls, MSK Serverless, no DESCRIBE permission on the CLUSTER resource, or a broker error) or were scanned by an older kcp; fix the cause and rerun kcp scan clusters", clusterName, stateFile)
+	}
 	if len(kafkaAdminInfo.Acls) == 0 {
 		return nil, fmt.Errorf("cluster %s has no ACLs within the state file: %s", clusterName, stateFile)
 	}

@@ -704,6 +704,13 @@ func (ui *UI) handleMigrateAclsAssets(c echo.Context) error {
 		allAcls = cluster.KafkaAdminClientInformation.Acls
 	}
 
+	if allAcls == nil {
+		return c.JSON(http.StatusUnprocessableEntity, map[string]any{
+			"error":   "ACLs not recorded",
+			"message": fmt.Sprintf("No ACLs are recorded for cluster '%s': they were not scanned (--skip-acls, MSK Serverless, no DESCRIBE permission on the CLUSTER resource, or a broker error) or were scanned by an older kcp. Fix the cause and rerun kcp scan clusters.", req.ClusterId),
+		})
+	}
+
 	selectedPrincipalsSet := make(map[string]bool)
 	for _, p := range req.SelectedPrincipals {
 		selectedPrincipalsSet[p] = true
