@@ -481,3 +481,12 @@ func TestWireGatewayAndSecrets_UsesTheInjectedServiceAndBuildsNone(t *testing.T)
 	require.Error(t, err, "with no injected service migplan builds its own")
 	assert.Contains(t, err.Error(), "spec.gateway.kubeconfig")
 }
+
+func TestNewResult_CarriesRestoreRoute(t *testing.T) {
+	plan := &reconcile.Plan{Mode: reconcile.ModeConvertToDynamic, Artifacts: &reconcile.Artifacts{
+		SwitchoverRules: []byte("route: converted\n"), RestoreRoute: []byte("route: start\n"), RollbackAllowed: true}}
+	r := newResult(plan)
+	if r.RestoreRouteYAML != "route: start\n" || r.SwitchoverYAML != "route: converted\n" || r.Mode != reconcile.ModeConvertToDynamic {
+		t.Errorf("result = %+v", r)
+	}
+}
