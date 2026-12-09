@@ -19,12 +19,15 @@ const (
 	rsHealthyCheckName       = "cluster link is healthy on both copies"
 	rsBidirectionalCheckName = "cluster link is bidirectional on both copies"
 	rsNoPrefixCheckName      = "cluster link has no prefix on either copy"
-	rsOffsetSyncCheckName    = "consumer offset sync is on for both copies"
+	rsOffsetSyncCheckName    = "consumer offset sync is off on both copies unless its baseline is declared"
 	rsGroupFilterCheckName   = "consumer offset group filter is the single * LOCAL_MIRROR entry on both copies"
-	rsGroupFilterFix         = `set consumer.offset.group.filters to {"groupFilters":[{"name":"*","patternType":"LITERAL","filterType":"INCLUDE","topicTypes":["LOCAL_MIRROR"]}]} on both copies (configs:alter; takes effect without a link restart)`
+	rsGroupFilterFix         = GroupFilterFix
 	rsSectionKey             = "reversibleStaticMigration"
 	rsBidirectionalLinkMode  = "BIDIRECTIONAL"
 )
+
+// GroupFilterFix is how to set the one consumer.offset.group.filters value GroupFilterProblem accepts.
+const GroupFilterFix = `set consumer.offset.group.filters to {"groupFilters":[{"name":"*","patternType":"LITERAL","filterType":"INCLUDE","topicTypes":["LOCAL_MIRROR"]}]} on both copies (configs:alter; takes effect without a link restart)`
 
 var bothSides = []Side{SideSource, SideTarget}
 
@@ -104,9 +107,10 @@ func checkReversibleRoute(in ReversibleInput, f ReversibleFacts) []PreconditionR
 // checkReversibleLink runs the identity and link checks, in order: both copies
 // exist; each cluster is the one the manifest pins; each copy points at the
 // other cluster and both are one link; then each copy is healthy,
-// bidirectional, unprefixed, syncs offsets and carries the * group filter. A
-// missing copy stops it after the cluster checks. Every ID check fails closed
-// on an empty value.
+// bidirectional and unprefixed. kcp copies consumer offsets itself, so without
+// a declared baseline each copy must have offset sync off; with one, each copy
+// declared enabled must carry the * group filter. A missing copy stops it after
+// the cluster checks. Every ID check fails closed on an empty value.
 func checkReversibleLink(in ReversibleInput, f ReversibleFacts) []PreconditionResult {
 	var missing []string
 	for _, s := range bothSides {
@@ -178,24 +182,59 @@ func checkReversibleLink(in ReversibleInput, f ReversibleFacts) []PreconditionRe
 			}
 			return fmt.Sprintf("has cluster.link.prefix=%q; %s doesn't support a prefixed link, because the Gateway routes by topic name", c.Prefix, rsSectionKey)
 		}),
-		perCopy(rsOffsetSyncCheckName, func(c LinkCopy) string {
-			if c.OffsetSyncEnabled {
+	)
+	if in.OffsetSync == nil {
+		return append(res, perCopy(rsOffsetSyncCheckName, func(c LinkCopy) string {
+			if !c.OffsetSyncEnabled {
 				return ""
 			}
-			return "does not have consumer.offset.sync.enable=true, so consumer offsets would not follow a reversal"
-		}),
-	)
+			return "has consumer.offset.sync.enable=true; kcp copies consumer offsets itself, so turn it off, or declare " +
+				rsSectionKey + ".consumerOffsetSync.baseline so kcp pauses it for the cutover and restores it afterwards"
+		}))
+	}
 
-	filter := perCopy(rsGroupFilterCheckName, func(c LinkCopy) string {
-		if p := groupFilterProblem(c.GroupFilters); p != "" {
-			return "has a consumer.offset.group.filters that " + p
-		}
-		return ""
-	})
+	if filterIsWarningOnly(in, f) {
+		return res
+	}
+	filter := failOrPass(rsGroupFilterCheckName, groupFilterProblems(in, f))
 	if !filter.OK {
 		filter.Detail += "; " + rsGroupFilterFix
 	}
 	return append(res, filter)
+}
+
+// groupFilterProblems names every copy whose filter breaks GroupFilterProblem's
+// rule. A filter matters only on a copy that syncs between flips, which its
+// declared baseline says, not its live value: kcp turns sync off mid-cutover.
+func groupFilterProblems(in ReversibleInput, f ReversibleFacts) []string {
+	var problems []string
+	for _, s := range bothSides {
+		if in.OffsetSync == nil || !in.OffsetSync.Enabled(s) {
+			continue
+		}
+		if p := GroupFilterProblem(f.Link(s).GroupFilters); p != "" {
+			problems = append(problems, copyLabel(s)+" has a consumer.offset.group.filters that "+p)
+		}
+	}
+	return problems
+}
+
+// filterIsWarningOnly is true when the route carries kcp's fence: the filter
+// plays no part in finishing this cutover, and refusing would keep the clients
+// fenced over a setting kcp never writes.
+func filterIsWarningOnly(in ReversibleInput, f ReversibleFacts) bool {
+	return in.OffsetSync != nil && f.Gateway != nil && f.Gateway.Route != nil && hasKcpStaticFence(f.Gateway.Route.Raw)
+}
+
+func groupFilterWarnings(in ReversibleInput, f ReversibleFacts) []string {
+	if !filterIsWarningOnly(in, f) {
+		return nil
+	}
+	var out []string
+	for _, p := range groupFilterProblems(in, f) {
+		out = append(out, p+"; kcp copies this cutover's offsets itself, so the fenced run continues, but the link will not sync offsets as declared afterwards: "+rsGroupFilterFix)
+	}
+	return out
 }
 
 // clusterIDCheck compares a side's live Kafka-protocol cluster ID with the
@@ -219,14 +258,14 @@ type groupFilterEntry struct {
 	TopicTypes  []string `json:"topicTypes"`
 }
 
-// groupFilterProblem says how raw, a copy's consumer.offset.group.filters, falls
+// GroupFilterProblem says how raw, a copy's consumer.offset.group.filters, falls
 // short of exactly one {"name":"*","patternType":"LITERAL","filterType":
 // "INCLUDE","topicTypes":["LOCAL_MIRROR"]} entry; "" when it is that entry. The
 // comparison is semantic: key order, whitespace and the enums' case don't
 // matter, but the name must be exactly *. Only the * entry is accepted: it
 // covers every group, including ones created after reconcile, and LOCAL_MIRROR
 // alone keeps each copy syncing offsets only for the topics it mirrors.
-func groupFilterProblem(raw string) string {
+func GroupFilterProblem(raw string) string {
 	if strings.TrimSpace(raw) == "" {
 		return "is empty, so no consumer group's offsets are synced"
 	}
