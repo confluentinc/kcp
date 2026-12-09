@@ -75,6 +75,8 @@ type RSOrchestrator struct {
 	fsm      *fsm.FSM
 	actions  *RSActions
 	reporter *reporter
+	// policy is the running Execute's, for the failure paths that restore offset sync outside a step.
+	policy Policy
 }
 
 // NewRSOrchestrator creates the orchestrator. The FSM always starts at uninitialized: there is nothing to
@@ -139,6 +141,7 @@ func (o *RSOrchestrator) Execute(ctx context.Context, res *migplan.Result, p Pol
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	o.policy = p
 	params := executionParams{res: res, policy: p}
 	steps := canonicalWorkflow
 	for i := 0; i < len(steps); i++ {
@@ -284,7 +287,7 @@ func (o *RSOrchestrator) handleStepFailure(ctx context.Context, step WorkflowSte
 		return fmt.Errorf("%w; additionally, removing the fence failed: %w; the route may still block every topic, so inspect the gateway before re-running", stepFailure, fsmCause(rollbackErr))
 	}
 	o.reporter.warn("%s — the fence was removed", reason)
-	if err := o.actions.restoreOffsetSyncAfterRollback(ctx); err != nil {
+	if err := o.actions.restoreOffsetSyncAfterRollback(ctx, o.policy); err != nil {
 		slog.Debug("failed to restore consumer offset sync after the rollback", "error", err)
 	}
 	return stepFailure
@@ -362,7 +365,7 @@ func (o *RSOrchestrator) removeUnconfirmedFence(ctx context.Context, stepFailure
 		return gateway.UnconfirmedFenceNotRestored(stepFailure, err, "removing the fence", "the fenced route")
 	}
 	o.reporter.Success("Fence removed — traffic restored to pre-fence state")
-	if err := o.actions.restoreOffsetSyncAfterRollback(ctx); err != nil {
+	if err := o.actions.restoreOffsetSyncAfterRollback(ctx, o.policy); err != nil {
 		slog.Debug("failed to restore consumer offset sync after removing the fence", "error", err)
 	}
 	return stepFailure
@@ -476,7 +479,7 @@ func (o *RSOrchestrator) onCopyOffsets(ctx context.Context, e *fsm.Event) {
 }
 
 func (o *RSOrchestrator) onRestoreOffsetSync(ctx context.Context, e *fsm.Event) {
-	if err := o.actions.RestoreOffsetSync(ctx); err != nil {
+	if err := o.actions.RestoreOffsetSync(ctx, execParamsFromEvent(e).policy); err != nil {
 		e.Cancel(err)
 	}
 }

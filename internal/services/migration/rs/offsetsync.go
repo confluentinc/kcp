@@ -50,13 +50,21 @@ func (p Policy) workers() int {
 // kcpCopiesOffsets reports whether the manifest declared the offset-sync baseline, which makes kcp copy offsets.
 func (a *RSActions) kcpCopiesOffsets() bool { return a.deps.Input.OffsetSync != nil }
 
-func (a *RSActions) liveOffsetSync(ctx context.Context, s reconcile.Side) (bool, error) {
+func (a *RSActions) linkConfigs(ctx context.Context, s reconcile.Side) (map[string]string, error) {
 	link := a.deps.Link(s)
 	callCtx, cancel := context.WithTimeout(ctx, linkConfigCallTimeout)
 	defer cancel()
 	cfg, err := link.Client.ListConfigs(callCtx, link.Config)
 	if err != nil {
-		return false, fmt.Errorf("reading %s on %s's copy of the link: %w", manifest.LinkConfigOffsetSyncEnable, a.deps.Input.ClusterLabel(s), err)
+		return nil, fmt.Errorf("reading %s's copy of the link: %w", a.deps.Input.ClusterLabel(s), err)
+	}
+	return cfg, nil
+}
+
+func (a *RSActions) liveOffsetSync(ctx context.Context, s reconcile.Side) (bool, error) {
+	cfg, err := a.linkConfigs(ctx, s)
+	if err != nil {
+		return false, err
 	}
 	return cfg[manifest.LinkConfigOffsetSyncEnable] == "true", nil
 }
@@ -125,8 +133,10 @@ func (a *RSActions) PauseOffsetSync(ctx context.Context, p Policy) error {
 }
 
 // RestoreOffsetSync sets every copy of the link whose consumer offset sync differs from its declared baseline back
-// to it. It tries every copy and returns every failure. It passes through when the link copies offsets.
-func (a *RSActions) RestoreOffsetSync(ctx context.Context) error {
+// to it, tries every copy and returns every failure, then reads both copies back until each holds its baseline.
+// Last it warns about a group filter on any copy declared enabled that the plan's rule rejects: kcp never writes the
+// filter, so that is not a failure. It passes through when the link copies offsets.
+func (a *RSActions) RestoreOffsetSync(ctx context.Context, p Policy) error {
 	if !a.kcpCopiesOffsets() {
 		tracing.MarkSkipped(ctx, "link_copies_offsets")
 		a.reporter.Detail("The cluster link copies consumer offsets — nothing to restore")
@@ -158,13 +168,63 @@ func (a *RSActions) RestoreOffsetSync(ctx context.Context) error {
 		tracing.MarkSkipped(ctx, "at_baseline")
 		a.reporter.Detail("Consumer offset sync already matches the declared baseline — nothing to restore")
 	}
+	cfgs, err := a.awaitOffsetSyncBaseline(ctx, p)
+	if err != nil {
+		return err
+	}
+	a.warnOnGroupFilters(cfgs)
 	return nil
+}
+
+// ErrOffsetSyncNotRestored is returned when a copy of the link does not read back its declared consumer offset sync
+// after the restore.
+var ErrOffsetSyncNotRestored = errors.New("consumer offset sync does not read back as declared on every copy of the link")
+
+// awaitOffsetSyncBaseline reads both copies until each reports its declared consumer offset sync, bounded by the
+// confirm wait, and returns the configs it read last.
+func (a *RSActions) awaitOffsetSyncBaseline(ctx context.Context, p Policy) (map[reconcile.Side]map[string]string, error) {
+	deadline := time.Now().Add(p.offsetSyncConfirmTimeout())
+	for {
+		cfgs := map[reconcile.Side]map[string]string{}
+		var off []string
+		for _, s := range bothSides {
+			cfg, err := a.linkConfigs(ctx, s)
+			if err != nil {
+				return nil, err
+			}
+			cfgs[s] = cfg
+			if want := a.deps.Input.OffsetSync.Enabled(s); (cfg[manifest.LinkConfigOffsetSyncEnable] == "true") != want {
+				off = append(off, fmt.Sprintf("%s (declared %t)", a.deps.Input.ClusterLabel(s), want))
+			}
+		}
+		if len(off) == 0 {
+			return cfgs, nil
+		}
+		if !time.Now().Before(deadline) {
+			return nil, fmt.Errorf("%w: %v after %s", ErrOffsetSyncNotRestored, off, p.offsetSyncConfirmTimeout())
+		}
+		if err := tracing.Wait(ctx, "offset_sync_confirm", p.interval()); err != nil {
+			return nil, err
+		}
+	}
+}
+
+func (a *RSActions) warnOnGroupFilters(cfgs map[reconcile.Side]map[string]string) {
+	for _, s := range bothSides {
+		if !a.deps.Input.OffsetSync.Enabled(s) {
+			continue
+		}
+		if problem := reconcile.GroupFilterProblem(cfgs[s][manifest.LinkConfigOffsetGroupFilters]); problem != "" {
+			a.reporter.warn("%s's copy of the link has %s=true, but its %s %s; %s", a.deps.Input.ClusterLabel(s),
+				manifest.LinkConfigOffsetSyncEnable, manifest.LinkConfigOffsetGroupFilters, problem, reconcile.GroupFilterFix)
+		}
+	}
 }
 
 // restoreOffsetSyncAfterRollback is RestoreOffsetSync after a rollback unfenced the route. It soft-fails: the unfence
 // landed and the run is already failing, so a failure prints what to set by hand and is returned only for the
 // rollback's span. It ignores cancellation, so a signal after the unfence cannot cut it short.
-func (a *RSActions) restoreOffsetSyncAfterRollback(ctx context.Context) error {
+func (a *RSActions) restoreOffsetSyncAfterRollback(ctx context.Context, p Policy) error {
 	if !a.kcpCopiesOffsets() {
 		return nil
 	}
@@ -179,5 +239,14 @@ func (a *RSActions) restoreOffsetSyncAfterRollback(ctx context.Context) error {
 		}
 		a.reporter.Success("%s set back to %t on %s", manifest.LinkConfigOffsetSyncEnable, want, a.deps.Input.ClusterLabel(s))
 	}
-	return errors.Join(errs...)
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	cfgs, err := a.awaitOffsetSyncBaseline(ctx, p)
+	if err != nil {
+		a.reporter.Remediation("Gateway unfenced but %v — set %s back by hand", err, manifest.LinkConfigOffsetSyncEnable)
+		return err
+	}
+	a.warnOnGroupFilters(cfgs)
+	return nil
 }

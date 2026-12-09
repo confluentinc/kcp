@@ -21,10 +21,13 @@ const (
 	rsNoPrefixCheckName      = "cluster link has no prefix on either copy"
 	rsOffsetSyncCheckName    = "consumer offset sync is on for both copies"
 	rsGroupFilterCheckName   = "consumer offset group filter is the single * LOCAL_MIRROR entry on both copies"
-	rsGroupFilterFix         = `set consumer.offset.group.filters to {"groupFilters":[{"name":"*","patternType":"LITERAL","filterType":"INCLUDE","topicTypes":["LOCAL_MIRROR"]}]} on both copies (configs:alter; takes effect without a link restart)`
+	rsGroupFilterFix         = GroupFilterFix
 	rsSectionKey             = "reversibleStaticMigration"
 	rsBidirectionalLinkMode  = "BIDIRECTIONAL"
 )
+
+// GroupFilterFix is how to set the one consumer.offset.group.filters value GroupFilterProblem accepts.
+const GroupFilterFix = `set consumer.offset.group.filters to {"groupFilters":[{"name":"*","patternType":"LITERAL","filterType":"INCLUDE","topicTypes":["LOCAL_MIRROR"]}]} on both copies (configs:alter; takes effect without a link restart)`
 
 var bothSides = []Side{SideSource, SideTarget}
 
