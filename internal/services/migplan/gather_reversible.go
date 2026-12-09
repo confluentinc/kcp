@@ -184,38 +184,113 @@ func RunReversible(ctx context.Context, in reconcile.ReversibleInput, p Reversib
 	return plan, nil
 }
 
-// GatherUnfenceFacts reads only what reconcile.CheckReadyToUnfence decides on:
-// both clusters' topics and both copies of the link. It runs on every poll
-// before an unfence, so it skips the gateway CR, groups, secrets and cluster
-// IDs; identity is checked at plan time and the gateway by
-// VerifyUnchangedSincePlan.
+// GatherUnfenceFacts reads only what reconcile.CheckReadyToUnfence and
+// reconcile.CheckSettled decide on: both clusters' topics and both copies of
+// the link. It runs on every poll before an unfence, so it skips the gateway
+// CR, groups, secrets and cluster IDs; identity is checked at plan time and
+// the gateway by VerifyUnchangedSincePlan.
 func GatherUnfenceFacts(ctx context.Context, p ReversibleProviders) (reconcile.ReversibleFacts, error) {
 	var f reconcile.ReversibleFacts
 	var err error
-	if f.SourceTopics, err = p.Source.ListTopics(ctx); err != nil {
+	if f.SourceTopics, err = tracedRead(ctx, "migplan.list_topics", reconcile.SideSource, p.Source.ListTopics); err != nil {
 		return f, fmt.Errorf("listing source topics: %w", err)
 	}
-	if f.TargetTopics, err = p.Target.ListTopics(ctx); err != nil {
+	if f.TargetTopics, err = tracedRead(ctx, "migplan.list_topics", reconcile.SideTarget, p.Target.ListTopics); err != nil {
 		return f, fmt.Errorf("listing target topics: %w", err)
 	}
-	if f.SourceLink, err = p.SourceLink.LinkCopy(ctx); err != nil {
+	if f.SourceLink, err = tracedRead(ctx, "migplan.read_link_copy", reconcile.SideSource, p.SourceLink.LinkCopy); err != nil {
 		return f, fmt.Errorf("reading the source copy of the cluster link: %w", err)
 	}
-	if f.TargetLink, err = p.TargetLink.LinkCopy(ctx); err != nil {
+	if f.TargetLink, err = tracedRead(ctx, "migplan.read_link_copy", reconcile.SideTarget, p.TargetLink.LinkCopy); err != nil {
 		return f, fmt.Errorf("reading the target copy of the cluster link: %w", err)
 	}
 	return f, nil
+}
+
+// tracedRead spans one of the unfence reads. They run on every poll while the route is fenced, so a slow one is
+// fenced time.
+func tracedRead[T any](ctx context.Context, name string, s reconcile.Side, read func(context.Context) (T, error)) (T, error) {
+	ctx, span := tracing.Start(ctx, tracerName, name, attribute.String("kcp.cluster", string(s)))
+	v, err := read(ctx)
+	tracing.End(span, err)
+	return v, err
 }
 
 // CheckReadyToUnfence gathers the unfence facts and decides whether the route
 // may be unfenced onto side onto. A read error is returned as an error, never
 // as a refusal; the caller keeps the fence on either.
 func CheckReadyToUnfence(ctx context.Context, in reconcile.ReversibleInput, p ReversibleProviders, onto reconcile.Side, topics []string) (reconcile.Report, error) {
-	ctx, span := tracing.Start(ctx, tracerName, "migplan.check_ready_to_unfence", attribute.String("kcp.unfence.onto", string(onto)))
+	report, _, err := checkUnfence(ctx, "migplan.check_ready_to_unfence", p, onto, topics,
+		func(f reconcile.ReversibleFacts) (reconcile.Report, []string) {
+			return reconcile.CheckReadyToUnfence(in, onto, f, topics), nil
+		})
+	return report, err
+}
+
+// CheckSettled gathers the unfence facts and runs reconcile.CheckSettled. A
+// read error is returned as an error, never as a refusal.
+func CheckSettled(ctx context.Context, in reconcile.ReversibleInput, p ReversibleProviders, onto reconcile.Side, topics []string) (reconcile.Report, []string, error) {
+	return checkUnfence(ctx, "migplan.check_settled", p, onto, topics,
+		func(f reconcile.ReversibleFacts) (reconcile.Report, []string) {
+			return reconcile.CheckSettled(in, onto, f, topics)
+		})
+}
+
+// CheckMirrorsActive gathers the unfence facts and runs
+// reconcile.CheckMirrorsActive. A read error is returned as an error, never as
+// a refusal.
+func CheckMirrorsActive(ctx context.Context, in reconcile.ReversibleInput, p ReversibleProviders, onto reconcile.Side, topics []string) (reconcile.Report, []string, error) {
+	return checkUnfence(ctx, "migplan.check_mirrors_active", p, onto, topics,
+		func(f reconcile.ReversibleFacts) (reconcile.Report, []string) {
+			return reconcile.CheckMirrorsActive(in, onto, f, topics)
+		})
+}
+
+// checkUnfence runs one poll of an unfence check inside a span that records, besides the reads, how many of the
+// topics sit in each mirror status on each copy of the link. Those counts, poll by poll, are how long each stage of a
+// reversal took.
+func checkUnfence(ctx context.Context, name string, p ReversibleProviders, onto reconcile.Side, topics []string,
+	decide func(reconcile.ReversibleFacts) (reconcile.Report, []string)) (reconcile.Report, []string, error) {
+	ctx, span := tracing.Start(ctx, tracerName, name, attribute.String("kcp.unfence.onto", string(onto)))
 	f, err := GatherUnfenceFacts(ctx, p)
-	tracing.End(span, err)
 	if err != nil {
-		return reconcile.Report{}, err
+		tracing.End(span, err)
+		return reconcile.Report{}, nil, err
 	}
-	return reconcile.CheckReadyToUnfence(in, onto, f, topics), nil
+	report, pending := decide(f)
+	attrs := append(rowStatusCounts(f, topics),
+		attribute.Int("kcp.topics", len(topics)),
+		attribute.Int("kcp.topics.pending", len(pending)),
+		attribute.Bool("kcp.refused", report.Refused()))
+	tracing.SetAttributes(ctx, attrs...)
+	tracing.End(span, nil)
+	return report, pending, nil
+}
+
+var rowStatusNames = map[reconcile.RowStatus]string{
+	reconcile.RowNone:               "none",
+	reconcile.RowActive:             "active",
+	reconcile.RowStopped:            "stopped",
+	reconcile.RowPendingSynchronize: "pending_synchronize",
+	reconcile.RowPendingMirror:      "pending_mirror",
+	reconcile.RowPendingStopped:     "pending_stopped",
+	reconcile.RowOther:              "other",
+}
+
+// rowStatusCounts is kcp.rows.<side>.<status> for every status at least one of the topics has on that side's copy.
+func rowStatusCounts(f reconcile.ReversibleFacts, topics []string) []attribute.KeyValue {
+	var attrs []attribute.KeyValue
+	for _, s := range []reconcile.Side{reconcile.SideSource, reconcile.SideTarget} {
+		counts := map[reconcile.RowStatus]int{}
+		rows := f.Link(s).Rows
+		for _, t := range topics {
+			counts[rows[t].Status]++
+		}
+		for status := reconcile.RowNone; status <= reconcile.RowOther; status++ {
+			if counts[status] > 0 {
+				attrs = append(attrs, attribute.Int(fmt.Sprintf("kcp.rows.%s.%s", s, rowStatusNames[status]), counts[status]))
+			}
+		}
+	}
+	return attrs
 }

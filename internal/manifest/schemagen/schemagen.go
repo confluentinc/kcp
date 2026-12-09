@@ -151,6 +151,11 @@ func GenerateGateway() ([]byte, error) {
 
 	cos := static.Properties["consumerOffsetSync"]
 	cos.Properties["baseline"].Enum = []any{manifest.OffsetSyncBaselineEnabled, manifest.OffsetSyncBaselineDisabled}
+	revCos := rev.Properties["consumerOffsetSync"]
+	revBaseline := revCos.Properties["baseline"]
+	for _, side := range []string{"source", "target"} {
+		revBaseline.Properties[side].Enum = []any{manifest.OffsetSyncBaselineEnabled, manifest.OffsetSyncBaselineDisabled}
+	}
 
 	// lagThreshold's zero value is a legitimate, fail-safe setting (strictest:
 	// zero lag before proceeding), so it is indistinguishable from "omitted" —
@@ -203,7 +208,7 @@ func GenerateGateway() ([]byte, error) {
 
 		static:                                   "Declares a static (all-at-once) migration: every selected topic cuts over together across a static route. The live route must be static. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion or reversibleStaticMigration is required.",
 		dynamic:                                  "Declares a dynamic (topic-based) migration: topics cut over incrementally across a dynamic route, promoting mirror topics at zero lag. The live route must be dynamic. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion or reversibleStaticMigration is required.",
-		rev:                                      "Declares a reversible static migration: topics and their clients move across a static route by reversing each mirror on a bidirectional cluster link instead of promoting it, so every topic stays mirrored back and the move can be undone. The live route must be static, and the cluster link must be bidirectional with consumer offset sync on and the single * LOCAL_MIRROR group filter on both copies. Not yet executable: kcp migration cutover execute --dry-run prints the plan. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion or reversibleStaticMigration is required.",
+		rev:                                      "Declares a reversible static migration: topics and their clients move across a static route by reversing each mirror on a bidirectional cluster link instead of promoting it, so every topic stays mirrored back and the move can be undone. The live route must be static, and the cluster link must be bidirectional, with consumer offset sync on and the single * LOCAL_MIRROR group filter on both copies unless consumerOffsetSync is set. A run waits for mirror lag, fences the route, reverses the selected mirror topics so they become writable on the writableOn cluster, then switches the route to that cluster and lifts the fence. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion or reversibleStaticMigration is required.",
 		rev.Properties["writableOn"]:             "The name of the route.streamingDomains entry whose cluster the selected topics must be writable on, and the route bound to, when the run ends. Set it to the other entry's name to flip back; nothing else changes.",
 		revRoute:                                 "Names the static route on the live Gateway CR to move, and which cluster each of its two streaming domains reaches.",
 		revRoute.Properties["name"]:              "The spec.routes[].name of the static route to fence and switch. Must exist in the initial CR, and carry no fence other than kcp's own.",
@@ -227,6 +232,10 @@ func GenerateGateway() ([]byte, error) {
 		d[item.Properties["topics"]] = "Topics to cut over, as a flat list of LITERAL names — not globs. Combined with topicPatterns: the union of the two is migrated. At least one of topics or topicPatterns is required. Each selected topic must exist on the source and be a mirror topic on the cluster link, or the run is refused."
 		d[item.Properties["topicPatterns"]] = "Topic selection as a list of anchored full-match regular expressions (RE2), matched against the topic names on the source cluster. Combined with topics: the union of the two is migrated. Use ['.*'] to select every source topic. At least one of topics or topicPatterns is required. Each selected topic must be a mirror topic on the cluster link, or the run is refused."
 	}
+	d[revCos] = "Makes kcp copy consumer offsets across the flip itself instead of the link: kcp turns consumer.offset.sync.enable off on both copies of the link right after the fence, copies the in-scope groups' committed offsets to the cluster being entered before reversing, and restores each copy to its declared baseline after the switch. Without it, the link copies offsets and both copies must have consumer offset sync on. Don't add or remove consumerOffsetSync while the route is fenced or topics are partly reversed: kcp keeps no record of which mode an earlier run used, and removing it after kcp paused sync leaves the run refused, with the route fenced, until sync is turned back on by hand. Before Confluent Platform 8.3, another cluster link on the same cluster with consumer offset sync on also writes offsets to this migration's mirror topics, whichever link owns them, and kcp does not pause it; turn that link's sync off for the cutover."
+	d[revBaseline] = "Each copy's consumer.offset.sync.enable BEFORE this migration started. kcp restores each copy to it at the end of a run, a rollback included."
+	d[revBaseline.Properties["source"]] = "spec.source's copy of the link: \"enabled\" or \"disabled\"."
+	d[revBaseline.Properties["target"]] = "spec.target's copy of the link: \"enabled\" or \"disabled\"."
 	d[cos] = "Pause the cluster link's consumer.offset.sync.enable around the cutover: disabled right after the fence, restored after the switch. Requires the link to currently have consumer.offset.sync.enable=true unless baseline says otherwise."
 	d[cos.Properties["pause"]] = "Disable the cluster link's consumer.offset.sync.enable during execute and restore it after switchover."
 	d[cos.Properties["baseline"]] = "The state of the cluster link's consumer.offset.sync.enable BEFORE this migration started (\"enabled\" or \"disabled\"). Required when pause is set; kcp restores sync to this value after the migration completes or fails."

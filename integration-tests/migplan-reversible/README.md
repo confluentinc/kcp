@@ -60,6 +60,16 @@ of the link.
 | `TestReversibleRefusesNonStarFilterLive` | a prefixed group filter on the source copy |
 | `TestReversibleRefusesActiveGroupOnEnteredSideLive` | `g-rev` has members directly on dest |
 | `TestReversibleRefusesOffLinkCommitsLive` | `g-offlink` commits on a source topic off the link |
+| `TestKcpManagedPauseAndRestoreLeaveTheLinkAsItWasLive` | kcp's own pause and restore on both copies: only `consumer.offset.sync.enable` changes, the stored filter survives byte for byte, and every link config ends as it started |
+| `TestKcpManagedSyncStopsWhilePausedAndResumesAfterRestoreLive` | while kcp has sync paused, a source commit never reaches dest; after the restore the link carries it |
+| `TestKcpManagedAdminCommitOnAPausedMirrorLive` | with sync paused, an admin commit on dest's mirror of `rev.a` is accepted, as copy_offsets needs |
+| `TestKcpManagedAcceptsSyncOffLive` | with `consumerOffsetSync` declared, a copy with sync off plans with a warning and an owed restore |
+| `TestKcpManagedRestoreOnlyLive` | both topics on `cc`, the source copy left paused: the plan is the restore alone |
+| `TestKcpManagedBadFilterWarnsOnlyBehindTheFenceLive` | a prefixed filter refuses a fresh run, but behind kcp's fence it is a warning |
+
+The `TestKcpManaged…` tests that watch offsets arrive turn off `rev-half`'s offset sync for their duration. Before
+CP 8.3 a link's offset sync writes to every mirror topic on its cluster, whichever link owns it, so on cp-server
+8.1.2 `rev-half` would keep syncing `rev.a`'s groups while kcp has `rev-link` paused.
 
 ## Running
 

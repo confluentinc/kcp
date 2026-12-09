@@ -280,7 +280,7 @@ func TestGroupFilterProblem(t *testing.T) {
 		{"not json", "not json", "is not valid JSON"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := groupFilterProblem(tc.raw)
+			got := GroupFilterProblem(tc.raw)
 			switch {
 			case tc.want == "" && got != "":
 				t.Errorf("want accepted, got %q", got)

@@ -533,6 +533,46 @@
               "type": "string",
               "description": "The name of the route.streamingDomains entry whose cluster the selected topics must be writable on, and the route bound to, when the run ends. Set it to the other entry's name to flip back; nothing else changes."
             },
+            "consumerOffsetSync": {
+              "type": [
+                "null",
+                "object"
+              ],
+              "properties": {
+                "baseline": {
+                  "type": "object",
+                  "properties": {
+                    "source": {
+                      "type": "string",
+                      "description": "spec.source's copy of the link: \"enabled\" or \"disabled\".",
+                      "enum": [
+                        "enabled",
+                        "disabled"
+                      ]
+                    },
+                    "target": {
+                      "type": "string",
+                      "description": "spec.target's copy of the link: \"enabled\" or \"disabled\".",
+                      "enum": [
+                        "enabled",
+                        "disabled"
+                      ]
+                    }
+                  },
+                  "description": "Each copy's consumer.offset.sync.enable BEFORE this migration started. kcp restores each copy to it at the end of a run, a rollback included.",
+                  "required": [
+                    "source",
+                    "target"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "description": "Makes kcp copy consumer offsets across the flip itself instead of the link: kcp turns consumer.offset.sync.enable off on both copies of the link right after the fence, copies the in-scope groups' committed offsets to the cluster being entered before reversing, and restores each copy to its declared baseline after the switch. Without it, the link copies offsets and both copies must have consumer offset sync on. Don't add or remove consumerOffsetSync while the route is fenced or topics are partly reversed: kcp keeps no record of which mode an earlier run used, and removing it after kcp paused sync leaves the run refused, with the route fenced, until sync is turned back on by hand. Before Confluent Platform 8.3, another cluster link on the same cluster with consumer offset sync on also writes offsets to this migration's mirror topics, whichever link owns them, and kcp does not pause it; turn that link's sync off for the cutover.",
+              "required": [
+                "baseline"
+              ],
+              "additionalProperties": false
+            },
             "topicGroup": {
               "type": [
                 "null",
@@ -581,6 +621,15 @@
             "policies": {
               "type": "object",
               "properties": {
+                "lagThreshold": {
+                  "type": "integer",
+                  "description": "Total topic replication lag threshold (sum of all partition lags) before proceeding with the migration."
+                },
+                "rolloutTimeout": {
+                  "type": "string",
+                  "description": "Maximum time to wait for the Confluent operator to report the gateway as Ready, and for the gateway pods it replaced to be gone, during fence and switchover, as a duration (e.g. 10m). 0 (the default) means no deadline — the wait runs until the operator converges or the user cancels, except that a replaced pod still listed more than 60s past its termination deadline fails the wait.",
+                  "pattern": "^[0-9]+(ns|us|ms|s|m|h)([0-9]+(ns|us|ms|s|m|h))*$"
+                },
                 "hotReloadTimeout": {
                   "type": "string",
                   "description": "Maximum time to wait for every gateway pod to report the new config revision when the gateway supports hot-reload, as a duration (e.g. 90s). Unlike rolloutTimeout this is never unbounded: a hot-reload moves no Kubernetes signal, so 0 (the default) uses the built-in 90s budget rather than waiting forever.",
@@ -595,7 +644,7 @@
               "additionalProperties": false
             }
           },
-          "description": "Declares a reversible static migration: topics and their clients move across a static route by reversing each mirror on a bidirectional cluster link instead of promoting it, so every topic stays mirrored back and the move can be undone. The live route must be static, and the cluster link must be bidirectional with consumer offset sync on and the single * LOCAL_MIRROR group filter on both copies. Not yet executable: kcp migration cutover execute --dry-run prints the plan. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion or reversibleStaticMigration is required.",
+          "description": "Declares a reversible static migration: topics and their clients move across a static route by reversing each mirror on a bidirectional cluster link instead of promoting it, so every topic stays mirrored back and the move can be undone. The live route must be static, and the cluster link must be bidirectional, with consumer offset sync on and the single * LOCAL_MIRROR group filter on both copies unless consumerOffsetSync is set. A run waits for mirror lag, fences the route, reverses the selected mirror topics so they become writable on the writableOn cluster, then switches the route to that cluster and lifts the fence. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion or reversibleStaticMigration is required.",
           "required": [
             "route",
             "writableOn",

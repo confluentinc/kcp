@@ -82,7 +82,7 @@ func RenderReport(w io.Writer, r reconcile.Report, v RenderView) {
 	// A gate that fails before topic evaluation leaves no topics to list. The
 	// pod check fails after topics are evaluated, so its refusal still shows
 	// them below.
-	topicsEvaluated := len(r.Migratable)+len(r.SwitchOnly)+len(r.AwaitStopped)+len(r.Unchanged)+len(r.FailFast) > 0
+	topicsEvaluated := len(r.Migratable)+len(r.SwitchOnly)+len(r.AwaitStopped)+len(r.MirrorSettling)+len(r.Unchanged)+len(r.FailFast) > 0
 	if failedGates > 0 && !topicsEvaluated {
 		// No topic lines to attach warnings to, but a refusal's warnings can
 		// matter most (e.g. a route kcp left fenced): print them all.
@@ -95,7 +95,7 @@ func RenderReport(w io.Writer, r reconcile.Report, v RenderView) {
 	}
 
 	// Topics — blocked first (what Omar must fix), then ready, then unchanged.
-	total := len(r.FailFast) + len(r.Migratable) + len(r.SwitchOnly) + len(r.AwaitStopped) + len(r.Unchanged)
+	total := len(r.FailFast) + len(r.Migratable) + len(r.SwitchOnly) + len(r.AwaitStopped) + len(r.MirrorSettling) + len(r.Unchanged)
 	switch {
 	case !conversion:
 		_, _ = fmt.Fprintln(w)
@@ -116,7 +116,7 @@ func RenderReport(w io.Writer, r reconcile.Report, v RenderView) {
 	}
 
 	width := 0
-	for _, group := range [][]reconcile.TopicVerdict{r.FailFast, r.Migratable, r.SwitchOnly, r.AwaitStopped, r.Unchanged} {
+	for _, group := range [][]reconcile.TopicVerdict{r.FailFast, r.Migratable, r.SwitchOnly, r.AwaitStopped, r.MirrorSettling, r.Unchanged} {
 		for _, tv := range group {
 			if len(tv.Topic) > width {
 				width = len(tv.Topic)
@@ -152,6 +152,9 @@ func RenderReport(w io.Writer, r reconcile.Report, v RenderView) {
 	for _, tv := range r.AwaitStopped {
 		renderTopic("~", yellow, awaitWord, tv, false)
 	}
+	for _, tv := range r.MirrorSettling {
+		renderTopic("~", yellow, "writable, mirror back settling", tv, false)
+	}
 	for _, tv := range r.Unchanged {
 		renderTopic("=", faint, unchangedWord, tv, false)
 	}
@@ -177,6 +180,9 @@ func RenderReport(w io.Writer, r reconcile.Report, v RenderView) {
 		if n := len(r.AwaitStopped); n > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", n, awaitWord))
 		}
+		if n := len(r.MirrorSettling); n > 0 {
+			parts = append(parts, fmt.Sprintf("%d mirror(s) back settling", n))
+		}
 		parts = append(parts, fmt.Sprintf("%d unchanged", nUnch))
 		if r.RestoreOffsetSync {
 			parts = append(parts, "offset-sync restore")
@@ -190,7 +196,7 @@ func RenderReport(w io.Writer, r reconcile.Report, v RenderView) {
 	switch {
 	case r.Refused():
 		outcome = red.Sprint("(refused — no artifacts)")
-	case nMig == 0 && len(r.SwitchOnly) == 0 && len(r.AwaitStopped) == 0 && !r.RestoreOffsetSync && !r.ConvertToStatic:
+	case nMig == 0 && len(r.SwitchOnly) == 0 && len(r.AwaitStopped) == 0 && len(r.MirrorSettling) == 0 && !r.RestoreOffsetSync && !r.ConvertToStatic:
 		outcome = faint.Sprint("(nothing to do)")
 	default:
 		note := v.ArtifactNote
@@ -210,6 +216,12 @@ func renderReversibleHeader(w io.Writer, bold *color.Color, v RenderView) {
 	r := v.Reversal
 	if r == nil {
 		_, _ = fmt.Fprintln(w, bold.Sprintf("Reversible migration plan · route %q → %s", v.Route, v.TargetDomain))
+		return
+	}
+	if r.SettlingOnly() {
+		_, _ = fmt.Fprintln(w, bold.Sprintf("Reversible migration plan · route %q: already on %s", v.Route, r.Sides.WritableDomain))
+		_, _ = fmt.Fprintf(w, "Already switched: clients write on %s. Only the wait for the mirrors back on %s is left; no gateway change\n",
+			r.Sides.WritableDomain, r.Sides.MirrorDomain)
 		return
 	}
 	bound := r.Sides.MirrorDomain
@@ -274,11 +286,12 @@ func warningsForTopic(topic string, warnings []string) []string {
 // unattachedWarnings returns warnings that reference none of the listed topics,
 // so nothing is silently dropped when a warning can't be attached to a line.
 func unattachedWarnings(r reconcile.Report) []string {
-	listed := make([]reconcile.TopicVerdict, 0, len(r.FailFast)+len(r.Migratable)+len(r.SwitchOnly)+len(r.AwaitStopped)+len(r.Unchanged))
+	listed := make([]reconcile.TopicVerdict, 0, len(r.FailFast)+len(r.Migratable)+len(r.SwitchOnly)+len(r.AwaitStopped)+len(r.MirrorSettling)+len(r.Unchanged))
 	listed = append(listed, r.FailFast...)
 	listed = append(listed, r.Migratable...)
 	listed = append(listed, r.SwitchOnly...)
 	listed = append(listed, r.AwaitStopped...)
+	listed = append(listed, r.MirrorSettling...)
 	listed = append(listed, r.Unchanged...)
 	var out []string
 	for _, wn := range r.Warnings {

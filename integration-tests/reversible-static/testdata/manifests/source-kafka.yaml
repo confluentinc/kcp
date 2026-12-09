@@ -1,0 +1,58 @@
+# The source broker for the reversible-static suite: the shared source-kafka.yaml
+# (integration-tests/idempotent-fsm/testdata/manifests) plus what a source that
+# hosts a copy of a bidirectional link and sits behind a swap-auth route needs.
+# setup.sh passes it to e2e_deploy_kafka through E2E_SOURCE_KAFKA_MANIFEST.
+#
+# - The cluster-link metadata topic at replication factor 1: a single broker
+#   cannot create it at the default 3, and the link hangs.
+# - password.encoder.secret: the source copy of the link stores the
+#   destination's SASL credential, which the broker encrypts with it.
+# - A SASL/PLAIN custom listener for the gateway: kcp requires the route to
+#   stage swap auth for both domains, and swap auth needs a SASL listener.
+#   Its users are the rs-source-gateway-credential secret setup.sh creates.
+#   kcp and the link still use the PLAINTEXT internal listener.
+apiVersion: platform.confluent.io/v1beta1
+kind: Kafka
+metadata:
+  name: source-kafka
+  namespace: confluent
+spec:
+  replicas: 1
+  image:
+    application: docker.io/confluentinc/cp-server:8.1.2
+    init: confluentinc/confluent-init-container:3.2.1
+  dataVolumeCapacity: 5Gi
+  podTemplate:
+    resources:
+      requests:
+        cpu: "200m"
+        memory: "1Gi"
+      limits:
+        cpu: "1"
+        memory: "2Gi"
+  listeners:
+    internal:
+      tls:
+        enabled: false
+    custom:
+      - name: gateway
+        port: 9204
+        authentication:
+          type: plain
+          jaasConfig:
+            secretRef: rs-source-gateway-credential
+        tls:
+          enabled: false
+  configOverrides:
+    server:
+      - cluster.link.metadata.topic.replication.factor=1
+      - confluent.cluster.link.metadata.topic.replication.factor=1
+      - confluent.telemetry.metrics.topic.replication.factor=1
+      - offsets.topic.replication.factor=1
+      - transaction.state.log.replication.factor=1
+      - min.insync.replicas=1
+      - password.encoder.secret=kcp-e2e-reversible-static-encoder
+  dependencies:
+    kRaftController:
+      clusterRef:
+        name: source-kraftcontroller
