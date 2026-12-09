@@ -100,8 +100,8 @@ type Dependencies struct {
 	// MirrorsActive is polled, unfenced, until the other side is an ACTIVE mirror of every topic.
 	MirrorsActive          SettledChecker
 	SourceLink, TargetLink LinkCopy
-	// SourceGroups and TargetGroups are each cluster's consumer-group reads and writes; required only when kcp
-	// copies offsets.
+	// SourceGroups and TargetGroups are each cluster's consumer-group reads and writes for copy_offsets; always
+	// required.
 	SourceGroups, TargetGroups GroupSide
 	// Out receives a verify_fence refusal, rendered as --dry-run renders a report; os.Stdout when nil.
 	Out io.Writer
