@@ -433,3 +433,9 @@ func TestGenerateGateway_ReversibleOffsetSyncSaysModeIsFixedForACutover(t *testi
 	require.NoError(t, err)
 	require.Contains(t, string(want), "Don't add or remove consumerOffsetSync while the route is fenced or topics are partly reversed")
 }
+
+func TestGenerateGateway_ReversibleOffsetSyncNamesOtherLinksBeforeCP83(t *testing.T) {
+	want, err := os.ReadFile("../gatewaymigration.schema.json")
+	require.NoError(t, err)
+	require.Contains(t, string(want), "Before Confluent Platform 8.3, another cluster link on the same cluster with consumer offset sync on also writes offsets to this migration's mirror topics")
+}
