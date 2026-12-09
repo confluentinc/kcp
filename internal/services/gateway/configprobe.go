@@ -81,6 +81,44 @@ type ProbeResult struct {
 	Err error
 }
 
+// configFetcher is one GET /config against one gateway pod.
+type configFetcher func(ctx context.Context, podName string) (ProbeResult, error)
+
+// newConfigProber is the podProber every gateway check uses: each fetch runs
+// under its own timeout, and probeVerdict turns that timeout into the pod being
+// unreachable, so only the caller's own context can end the check.
+func newConfigProber(timeout time.Duration, fetch configFetcher) podProber {
+	return func(parent context.Context, endpoint GatewayPodEndpoint) (ProbeResult, error) {
+		ctx, cancel := context.WithTimeout(parent, timeout)
+		defer cancel()
+		result, err := fetch(ctx, endpoint.Name)
+		return probeVerdict(parent, endpoint.Name, result, err)
+	}
+}
+
+// k8sConfigProber is newConfigProber over the API server's pods/proxy: the
+// prober the config wait, the pod-sync check and capability detection share.
+func k8sConfigProber(pods typedcorev1.PodInterface, port int, timeout time.Duration) podProber {
+	return newConfigProber(timeout, func(ctx context.Context, podName string) (ProbeResult, error) {
+		return probeGatewayConfig(ctx, pods, podName, port)
+	})
+}
+
+// probeVerdict keeps a per-pod probe problem a verdict rather than an error, in
+// every gateway check. probeGatewayConfig returns an error whenever its own
+// context is done, so a pod that accepts the proxied request but never answers
+// surfaces as the per-request deadline; with the caller's context still live,
+// that pod is unreachable. Only the parent context's end abandons the check.
+func probeVerdict(parent context.Context, podName string, result ProbeResult, err error) (ProbeResult, error) {
+	if err == nil {
+		return result, nil
+	}
+	if parentErr := parent.Err(); parentErr != nil {
+		return ProbeResult{}, parentErr
+	}
+	return ProbeResult{Addr: podName, Outcome: ProbeUnreachable, Err: err}, nil
+}
+
 // configEndpointResponse is the documented GET /config payload. Both fields are
 // pointers so a JSON null is distinguishable from an empty string.
 type configEndpointResponse struct {
@@ -94,10 +132,11 @@ type configEndpointResponse struct {
 // without needing a network route into the pod CIDR: the kube client already
 // authenticates to the API server, so nothing further needs to be reachable.
 //
-// The returned error is reserved for context cancellation — meaning abandon the
-// whole wait. Every per-pod condition, including a proxy failure, comes back as
-// a ProbeResult so a caller polling several pods can keep going and report
-// precisely which pod is in which state.
+// The returned error means ctx ended. Every other per-pod condition, including a
+// proxy failure, comes back as a ProbeResult so a caller polling several pods can
+// keep going and report precisely which pod is in which state.
+//
+// Call it only through k8sConfigProber (TestProbeGatewayConfigOnlyViaK8sConfigProber enforces this).
 func probeGatewayConfig(ctx context.Context, pods typedcorev1.PodInterface, podName string, port int) (ProbeResult, error) {
 	if err := ctx.Err(); err != nil {
 		return ProbeResult{}, err

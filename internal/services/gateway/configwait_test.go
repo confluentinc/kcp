@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 )
 
 const (
@@ -444,4 +445,81 @@ func TestWaitForGatewayConfigID_OverdueTerminatingPodFailsFast(t *testing.T) {
 	assert.True(t, errors.Is(err, ErrReplacedPodOverdue))
 	assert.Contains(t, err.Error(), "node-b")
 	assert.Less(t, time.Since(start), time.Second)
+}
+
+// timeoutFetch builds a configFetcher keyed by pod name. A pod listed in
+// hangCalls blocks until its request context ends for that many calls (-1:
+// every call), then answers want. onFetch, when set, runs before each fetch.
+type timeoutFetch struct {
+	mu        sync.Mutex
+	want      string
+	hangCalls map[string]int
+	calls     map[string]int
+	onFetch   func(podName string)
+}
+
+func (f *timeoutFetch) fetch(ctx context.Context, podName string) (ProbeResult, error) {
+	f.mu.Lock()
+	f.calls[podName]++
+	n := f.calls[podName]
+	hang := f.hangCalls[podName]
+	onFetch := f.onFetch
+	f.mu.Unlock()
+	if onFetch != nil {
+		onFetch(podName)
+	}
+	if hang < 0 || n <= hang {
+		<-ctx.Done()
+		return ProbeResult{}, ctx.Err()
+	}
+	return ProbeResult{Addr: podName, Outcome: ProbeApplied, ConfigID: f.want}, nil
+}
+
+func (f *timeoutFetch) callCount(podName string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls[podName]
+}
+
+func TestWaitForGatewayConfigID_ProbeTimeout(t *testing.T) {
+	const ns, gw, want = "confluent", "test-gateway", "kcp-new"
+	twoPods := func() kubernetes.Interface {
+		return newFakeClientset(
+			completeGatewayDeployment(gw, ns, 2),
+			gatewayPodWithIP("gw-1", ns, gw, "uid-1", "10.0.1.1", true),
+			gatewayPodWithIP("gw-2", ns, gw, "uid-2", "10.0.1.2", true),
+		)
+	}
+	opts := ConfigWaitOptions{ConfigID: want, PollInterval: testPollInterval, HotReloadTimeout: testWaitTimeout}
+
+	t.Run("a single timed-out probe does not end the wait", func(t *testing.T) {
+		f := &timeoutFetch{want: want, hangCalls: map[string]int{"gw-1": 1}, calls: map[string]int{}}
+		err := waitForGatewayConfigID(context.Background(), twoPods(), newConfigProber(20*time.Millisecond, f.fetch), ns, gw, opts)
+		require.NoError(t, err)
+		assert.GreaterOrEqual(t, f.callCount("gw-1"), 2, "the timed-out pod must be probed again")
+	})
+
+	t.Run("a pod that always times out still hits the wait deadline", func(t *testing.T) {
+		f := &timeoutFetch{want: want, hangCalls: map[string]int{"gw-1": -1}, calls: map[string]int{}}
+		err := waitForGatewayConfigID(context.Background(), twoPods(), newConfigProber(20*time.Millisecond, f.fetch), ns, gw, opts)
+		require.Error(t, err)
+		assert.False(t, errors.Is(err, context.DeadlineExceeded), "the wait's own deadline, not a probe's, must end it: %v", err)
+		assert.Contains(t, err.Error(), "timed out after")
+	})
+
+	t.Run("parent cancelled mid-probe abandons the wait", func(t *testing.T) {
+		parent, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		f := &timeoutFetch{want: want, hangCalls: map[string]int{"gw-1": -1}, calls: map[string]int{},
+			onFetch: func(pod string) {
+				if pod == "gw-1" {
+					cancel()
+				}
+			}}
+		start := time.Now()
+		err := waitForGatewayConfigID(parent, twoPods(), newConfigProber(time.Second, f.fetch), ns, gw, opts)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, context.Canceled)
+		assert.Less(t, time.Since(start), testWaitTimeout)
+	})
 }

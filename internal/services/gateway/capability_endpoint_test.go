@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/runtime"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/kubernetes"
 )
 
 // Gate 3 of the capability ladder: do the running pods actually serve
@@ -161,5 +163,32 @@ func TestDetectCapability_ConfigEndpointGate(t *testing.T) {
 		assert.Equal(t, VerifyRollout, got.Mode)
 		assert.Equal(t, advisoryHotReloadDisabled, got.Advisory)
 		assert.Zero(t, probed)
+	})
+}
+
+func TestConfigEndpointServed_ProbeTimeout(t *testing.T) {
+	const ns, gw = "confluent", "test-gateway"
+	twoPods := func() kubernetes.Interface {
+		return newFakeClientset(
+			gatewayPodWithIP("gw-1", ns, gw, "uid-1", "10.0.1.1", true),
+			gatewayPodWithIP("gw-2", ns, gw, "uid-2", "10.0.1.2", true),
+		)
+	}
+
+	t.Run("every ready pod timing out is an error naming pods/proxy", func(t *testing.T) {
+		f := &timeoutFetch{want: "rev-1", hangCalls: map[string]int{"gw-1": -1, "gw-2": -1}, calls: map[string]int{}}
+		served, err := configEndpointServed(context.Background(), twoPods(), newConfigProber(20*time.Millisecond, f.fetch), ns, gw)
+		require.Error(t, err)
+		assert.False(t, served)
+		assert.Contains(t, err.Error(), "could not reach the config endpoint on any of the 2 ready gateway pods")
+		assert.Contains(t, err.Error(), "pods/proxy")
+		assert.ErrorIs(t, err, context.DeadlineExceeded)
+	})
+
+	t.Run("one pod timing out while another answers is served", func(t *testing.T) {
+		f := &timeoutFetch{want: "rev-1", hangCalls: map[string]int{"gw-1": -1}, calls: map[string]int{}}
+		served, err := configEndpointServed(context.Background(), twoPods(), newConfigProber(20*time.Millisecond, f.fetch), ns, gw)
+		require.NoError(t, err)
+		assert.True(t, served)
 	})
 }

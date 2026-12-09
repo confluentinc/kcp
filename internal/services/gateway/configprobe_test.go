@@ -271,3 +271,81 @@ func TestProbeGatewayConfig_PortZeroDefaultsToTheDocumentedPort(t *testing.T) {
 	assert.Equal(t, "gw-1:9180", got.Addr)
 	assert.Equal(t, ProbeApplied, got.Outcome)
 }
+
+// hangingProxyResponse is a pod whose proxied /config request is accepted but
+// never answered: it blocks until the request's context ends.
+type hangingProxyResponse struct{}
+
+func (hangingProxyResponse) DoRaw(ctx context.Context) ([]byte, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (hangingProxyResponse) Stream(ctx context.Context) (io.ReadCloser, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// proxyPodsWith builds a fake clientset's Pods(ns) whose every ProxyGet
+// answers with resp.
+func proxyPodsWith(ns string, resp restclient.ResponseWrapper) typedcorev1.PodInterface {
+	cs := newFakeClientset().(*kubernetesfake.Clientset)
+	cs.PrependProxyReactor("pods", func(ktesting.Action) (bool, restclient.ResponseWrapper, error) {
+		return true, resp, nil
+	})
+	return cs.CoreV1().Pods(ns)
+}
+
+func TestK8sConfigProber(t *testing.T) {
+	const ns = "confluent"
+	pod := GatewayPodEndpoint{Name: "gw-1", Ready: true}
+
+	t.Run("a hung pod is unreachable, not an error", func(t *testing.T) {
+		prober := k8sConfigProber(proxyPodsWith(ns, hangingProxyResponse{}), 9180, 20*time.Millisecond)
+		got, err := prober(context.Background(), pod)
+		require.NoError(t, err)
+		assert.Equal(t, ProbeUnreachable, got.Outcome)
+		assert.Equal(t, "gw-1", got.Addr)
+		assert.ErrorIs(t, got.Err, context.DeadlineExceeded)
+	})
+
+	t.Run("a cancelled parent passes its error through", func(t *testing.T) {
+		prober := k8sConfigProber(proxyPodsWith(ns, hangingProxyResponse{}), 9180, time.Second)
+		parent, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := prober(parent, pod)
+		assert.ErrorIs(t, err, context.Canceled)
+	})
+
+	t.Run("an answer is returned as applied", func(t *testing.T) {
+		prober := k8sConfigProber(proxyPodsWith(ns, fakeProxyResponse{body: []byte(`{"configId":"kcp-a"}`)}), 9180, time.Second)
+		got, err := prober(context.Background(), pod)
+		require.NoError(t, err)
+		assert.Equal(t, ProbeApplied, got.Outcome)
+		assert.Equal(t, "kcp-a", got.ConfigID)
+	})
+}
+
+func TestProbeVerdict(t *testing.T) {
+	t.Run("a probe that times out with a live parent is unreachable", func(t *testing.T) {
+		got, err := probeVerdict(context.Background(), "gw-1", ProbeResult{}, context.DeadlineExceeded)
+		require.NoError(t, err)
+		assert.Equal(t, ProbeUnreachable, got.Outcome)
+		assert.Equal(t, "gw-1", got.Addr)
+		assert.ErrorIs(t, got.Err, context.DeadlineExceeded)
+	})
+
+	t.Run("a cancelled parent's error passes through", func(t *testing.T) {
+		parent, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := probeVerdict(parent, "gw-1", ProbeResult{}, context.Canceled)
+		assert.ErrorIs(t, err, context.Canceled)
+	})
+
+	t.Run("a probe without error is returned unchanged", func(t *testing.T) {
+		want := ProbeResult{Addr: "gw-1:9180", Outcome: ProbeApplied, ConfigID: "kcp-a"}
+		got, err := probeVerdict(context.Background(), "gw-1", want, nil)
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+	})
+}

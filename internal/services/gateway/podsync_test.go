@@ -443,27 +443,3 @@ status:
 		require.Error(t, err)
 	})
 }
-
-func TestPodSyncProbeResult(t *testing.T) {
-	t.Run("a probe that times out with a live parent is unreachable", func(t *testing.T) {
-		got, err := podSyncProbeResult(context.Background(), "gw-1", ProbeResult{}, context.DeadlineExceeded)
-		require.NoError(t, err)
-		assert.Equal(t, ProbeUnreachable, got.Outcome)
-		assert.Equal(t, "gw-1", got.Addr)
-		assert.ErrorIs(t, got.Err, context.DeadlineExceeded)
-	})
-
-	t.Run("a cancelled parent's error passes through", func(t *testing.T) {
-		parent, cancel := context.WithCancel(context.Background())
-		cancel()
-		_, err := podSyncProbeResult(parent, "gw-1", ProbeResult{}, context.Canceled)
-		assert.ErrorIs(t, err, context.Canceled)
-	})
-
-	t.Run("a probe without error is returned unchanged", func(t *testing.T) {
-		want := ProbeResult{Addr: "gw-1:9180", Outcome: ProbeApplied, ConfigID: "kcp-a"}
-		got, err := podSyncProbeResult(context.Background(), "gw-1", want, nil)
-		require.NoError(t, err)
-		assert.Equal(t, want, got)
-	})
-}
