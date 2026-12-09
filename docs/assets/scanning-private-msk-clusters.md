@@ -109,7 +109,7 @@ The permissions below are in addition to those `kcp scan clusters` needs. Your c
 }
 ```
 
-`sts:GetSessionToken` is only used with long-lived access keys. `iam:CreateRole` and `iam:TagRole` are only used when the `kcp-lambda-scanner` role does not exist yet. kcp also attaches the policy to an existing role, which repairs a role that an earlier failed scan left without it. If you are not allowed to attach it, kcp uses the existing role as-is, so an administrator can create it in advance and grant you only `iam:GetRole` and `iam:PassRole` on it. To create it, an administrator runs:
+`sts:GetSessionToken` is only used with long-lived access keys. `iam:CreateRole` and `iam:TagRole` are only used when the `kcp-lambda-scanner` role does not exist yet. kcp also attaches the policy to an existing role, which repairs a role that an earlier failed scan left without it. If you are not allowed to attach it, kcp uses the existing role as-is without checking it, so it must already have that policy. An administrator can create it in advance and grant you only `iam:GetRole` and `iam:PassRole` on it. To create it, an administrator runs:
 
 ```shell
 aws iam create-role --role-name kcp-lambda-scanner \
@@ -134,6 +134,7 @@ kcp rejects these before it creates anything:
 
 - `--via-lambda` with `--source-type apache-kafka`.
 - TLS client-certificate authentication. The certificate files cannot be sent to the function. Enable another authentication method for the cluster in `msk-credentials.yaml`.
+- A `ca_cert` on the cluster's authentication method, for the same reason. Remove it for a `--via-lambda` scan.
 - `--metrics`.
 - The `--skip-*` flags. The function always runs a full scan.
 - `--lambda-subnet-ids` or `--lambda-security-group-ids` with more than one `--cluster-arn`.
@@ -159,7 +160,7 @@ kcp keeps the `kcp-lambda-scanner` role on purpose. Lambda releases a function's
 
 The role has only the `AWSLambdaENIManagementAccess` managed policy. It has no data access, and no CloudWatch log group is created.
 
-To remove it after you have finished scanning, wait at least 20 minutes after the last scan, then run:
+The role is shared by every `--via-lambda` scan in the AWS account, in every region. To remove it once nobody in the account is scanning, wait at least 20 minutes after the last scan, then run:
 
 ```shell
 aws iam detach-role-policy --role-name kcp-lambda-scanner \
