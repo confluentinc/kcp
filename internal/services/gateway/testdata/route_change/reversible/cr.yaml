@@ -1,0 +1,32 @@
+apiVersion: gateway.confluent.io/v1
+kind: Gateway
+metadata:
+  name: migplan-reversible-bound-cp
+spec:
+  routes:
+  - mode: static
+    name: migration-route
+    security:
+      cluster:
+        cc:
+          authentication:
+            secretRef: cc-redundant-auth
+          secretStore: vault
+        cp:
+          authentication:
+            secretRef: cp-redundant-auth
+          secretStore: vault
+    streamingDomain:
+      bootstrapServerId: CP
+      name: cp
+  streamingDomains:
+  - kafkaCluster:
+      bootstrapServers:
+      - endpoint: localhost:19192
+        id: CP
+    name: cp
+  - kafkaCluster:
+      bootstrapServers:
+      - endpoint: localhost:29192
+        id: CC
+    name: cc
