@@ -51,8 +51,7 @@ manifest, kcp's raw output per run and the client logs.
 | Test | What it proves |
 |---|---|
 | `TestReversible_Baseline` | A flip to the destination, a nothing-to-do re-run that leaves the CR generation unchanged, a flip back; offsets follow each flip |
-| `TestResume_After/<stop>` | Interrupted after `lags_ok`, `fence_verified`, `reverse_accepted`, `settled` or `switched`, the run leaves the expected world and a re-run finishes |
-| `TestFailAt/<step>` | A failure before the line (`verify_fence`, the fence step of a re-run) removes the fence; past it (`await_settled`, `switch`) keeps it; a re-run finishes |
+| `TestStopAndRerun/<row>` | One row per live state a stopped run leaves: a failure before the line (`copy_offsets`, the fence step of a re-run) removes the fence and restores offset sync; an abrupt exit after `fence_verified`, a failure past the line (`await_settled`) or a failed `switch` keeps the fence with sync paused; a failed `restore_offset_sync` leaves the route switched. A re-run sends only the reversals still owed and finishes with the link as it started |
 | `TestBackOut_AfterSettled` | `writableOn` set back after `settled` reverses every topic home |
 | `TestBackOut_RightAfterReverseAccepted` | A back-out while the reversal is in flight is refused with the fence kept; once it settles it succeeds |
 | `TestBackOut_FailureKeepsFence` | A back-out failing at `verify_fence` keeps the fence |
@@ -60,7 +59,6 @@ manifest, kcp's raw output per run and the client logs.
 | `TestHeld_CRChangedBeforeReverseStopsWithNoWrite` | A CR change while held after `fence_verified` stops the run with no gateway write |
 | `TestContinuousClients_RoundTrip` | Producers and a consumer group through the gateway across a flip and back miss nothing and write after each switch, and the link ends as it started |
 | `TestSyncPaused_Baseline` | With `consumerOffsetSync` declared, offsets committed while kcp holds sync paused (which only kcp can carry) land exactly on the side entered, each way; sync carries offsets again after the restore; both copies' link configs end as they started |
-| `TestSyncPaused_FailAt/<step>` | A rollback (`verify_fence`, `copy_offsets`) also restores sync; a kept fence (`await_settled`, `switch`) leaves it paused for the re-run; a failed `restore_offset_sync` leaves the route switched and says so; a re-run finishes with the link as it started |
 | `TestSyncPaused_DeclaredDisabledStaysOff` | A copy declared `disabled` is never turned on |
 | `TestSyncOff_ContinuousClients_RoundTrip` | The round trip above with offset sync off on both copies and no baseline declared: kcp copies the offsets and never changes the link's config |
 

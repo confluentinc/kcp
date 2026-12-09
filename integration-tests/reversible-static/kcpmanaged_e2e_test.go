@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/confluentinc/kcp/integration-tests/e2ekit"
 	"github.com/confluentinc/kcp/internal/manifest"
 	"github.com/confluentinc/kcp/internal/services/migration/rs"
 	"github.com/stretchr/testify/require"
@@ -82,56 +81,6 @@ func TestSyncPaused_Baseline(t *testing.T) {
 	e.requireWorld(t, ctx, world{sourceSide, false, sourceSide})
 	e.requireSeedOffsets(t, sourceSide, back)
 	e.requireLinkAsBefore(t, before, "after the flip back")
-}
-
-// TestSyncPaused_FailAt fails one step of a run toward the destination with
-// offset sync paused. A rollback (before the line) also restores offset sync;
-// a kept fence (past the line, or a failed switch) keeps it paused for the
-// re-run; a failed restore leaves the route switched and says so. A plain
-// re-run then finishes, with the offsets carried and the link as it started.
-func TestSyncPaused_FailAt(t *testing.T) {
-	for _, c := range []struct {
-		name   string
-		step   string
-		after  world
-		paused bool // offset sync is left paused for the re-run
-		says   string
-	}{
-		{"verify-fence", rs.EventVerifyFence, world{sourceSide, false, sourceSide}, false, ""},
-		{"copy-offsets", rs.EventCopyOffsets, world{sourceSide, false, sourceSide}, false, ""},
-		{"await-settled", rs.EventAwaitSettled, world{sourceSide, true, reversing}, true, ""},
-		{"switch", rs.EventSwitch, world{sourceSide, true, writableOnDest}, true, "Switch failed — keeping the fence"},
-		{"restore-offset-sync", rs.EventRestoreOffsetSync, world{destSide, false, writableOnDest}, true, ""},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			e := newEnv(t)
-			ctx := context.Background()
-			e.reset(t, ctx)
-			before := e.snapshotLink(t)
-			seeds := e.seedGroups(t, sourceSide, e.defaultSeeds("kcp-fail-"+c.name, 0)...)
-			mani, id := e.writeManifestWith(t, "kcp-fail-at-"+c.name, e.domains.Dest, bothEnabled)
-
-			out, err := e.Execute(t, "kcp-run-1-fails.log", mani, e2ekit.FailAt(c.step), nil)
-			requireFailedAt(t, out, err, c.step)
-			if c.says != "" {
-				require.Contains(t, out, c.says)
-			}
-			if c.step == rs.EventRestoreOffsetSync {
-				require.Contains(t, out, rs.OffsetSyncRestoreWarning(e.domains.Dest))
-			}
-			e.requireWorld(t, ctx, c.after)
-			if c.paused {
-				e.requirePaused(t, before)
-			} else {
-				e.requireLinkAsBefore(t, before, "after the rollback")
-			}
-
-			out, err = e.Execute(t, "kcp-run-2-rerun.log", mani, nil, nil)
-			migration.RequireCompleted(t, out, err, id)
-			e.requireEndState(t, ctx, seeds)
-			e.requireLinkAsBefore(t, before, "after the re-run")
-		})
-	}
 }
 
 // TestSyncPaused_DeclaredDisabledStaysOff: the source copy starts with offset
