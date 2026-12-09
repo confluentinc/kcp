@@ -50,7 +50,7 @@ func convertFixtureWith(t *testing.T, extra string) fixture {
 func convertPlanResult() *migplan.Result {
 	return &migplan.Result{
 		Route:             "migration-route",
-		Mode:              "convert",
+		Mode:              "convert-to-static",
 		GatewayYAML:       dynamicRouteGatewayYAML,
 		FenceYAML:         dynamicRollbackFenceYAML + "  fencing:\n    - topicPatterns: [\".*\"]\n      blocked: true\n",
 		SwitchoverYAML:    "route:\n  name: migration-route\n  endpoint: kafka-gw.example.com:9092\n  streamingDomain:\n    name: confluent-cloud\n    bootstrapServerId: sasl-plain\n",

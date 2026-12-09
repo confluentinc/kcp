@@ -254,7 +254,7 @@ func reconcileStatic(in ReconcileInput, gw *GatewayConfig, sourceTopics, targetT
 // route: TypeStatic runs reconcileStatic, TypeDynamic reconcileDynamic, and each
 // strategy's own preconditions refuse a route whose mode disagrees with the
 // declaration. A conversion type is not a topic migration: Reconcile refuses it
-// (Mode "convert") and the caller must use ReconcileConvert instead. An empty or
+// (Mode "convert-to-static") and the caller must use ReconcileConvert instead. An empty or
 // unrecognized type is refused, never defaulted into a strategy.
 func Reconcile(in ReconcileInput, gw *GatewayConfig, sourceTopics, targetTopics []string,
 	mirrors map[string]MirrorState, offsetSyncEnabled bool, ids ClusterIDs, missingSecrets []string, secretCheckSkipped string) *Plan {
@@ -265,7 +265,7 @@ func Reconcile(in ReconcileInput, gw *GatewayConfig, sourceTopics, targetTopics 
 	case TypeDynamic:
 		return applyGatewaySync(reconcileDynamic(in, gw, sourceTopics, targetTopics, mirrors, offsetSyncEnabled, ids), gw)
 	case TypeDynamicToStatic:
-		return &Plan{Mode: ModeConvert, Report: Report{Preconditions: []PreconditionResult{fail(
+		return &Plan{Mode: ModeConvertToStatic, Report: Report{Preconditions: []PreconditionResult{fail(
 			"conversion reconciled by ReconcileConvert",
 			"the declared type is a dynamic-to-static conversion, so this run must be reconciled by ReconcileConvert, not the topic-migration strategies")}}}
 	default:

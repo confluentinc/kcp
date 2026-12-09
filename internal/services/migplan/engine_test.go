@@ -513,7 +513,7 @@ func TestEngineRun_ConversionUsesBothGroupListers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plan.Mode != "convert" {
+	if plan.Mode != "convert-to-static" {
 		t.Fatalf("Mode = %q, want convert", plan.Mode)
 	}
 	if !plan.Report.Refused() {

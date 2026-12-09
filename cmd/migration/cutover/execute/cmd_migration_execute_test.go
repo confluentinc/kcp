@@ -125,7 +125,7 @@ func fixtureForMode(t *testing.T, mode string) fixture {
 	switch mode {
 	case "dynamic":
 		return dynamicFixture(t)
-	case "convert":
+	case "convert-to-static":
 		return convertFixture(t)
 	}
 	return newFixture(t, nil)
@@ -823,7 +823,7 @@ func TestExecutePlan_ConversionRunsTheConvertBranch(t *testing.T) {
 // A completed conversion re-runs as nothing to do, reported in conversion terms.
 func TestExecutePlan_ConversionNothingToDo(t *testing.T) {
 	var builds serviceBuilds
-	res := &migplan.Result{Route: "migration-route", Mode: "convert", NothingToDo: true}
+	res := &migplan.Result{Route: "migration-route", Mode: "convert-to-static", NothingToDo: true}
 
 	out, err := runExecutePlan(t, convertFixture(t), res, countingDeps(stubDeps(nil, nil), &builds))
 
