@@ -82,7 +82,7 @@ func (ks *KafkaService) ScanKafkaResources(clusterType kafkatypes.ClusterType) (
 			// Degrade, don't abort: leave Acls nil (null = not scanned) so it is
 			// distinguishable from an empty list (cluster has no ACLs).
 			slog.Warn("not authorized to describe ACLs; recording acls as not scanned (null). Grant DESCRIBE on the CLUSTER resource to the scanning principal", "error", err)
-		case isKafkaErrorCode(err):
+		case errors.Is(err, client.ErrDescribeAclsRejected):
 			// Any other error code the broker returned for DescribeAcls. sarama used to drop
 			// these and report no ACLs; record "not scanned" rather than fail the cluster scan.
 			slog.Warn("broker could not describe ACLs; recording acls as not scanned (null)", "error", err)
@@ -242,11 +242,4 @@ func (ks *KafkaService) scanConsumerGroups() (*types.ConsumerGroups, error) {
 	}
 	slog.Info("found consumer groups", "count", len(groups.Details))
 	return groups, nil
-}
-
-// isKafkaErrorCode reports whether err carries an error code returned by the broker (as opposed
-// to a connection or client error).
-func isKafkaErrorCode(err error) bool {
-	var kerr sarama.KError
-	return errors.As(err, &kerr)
 }

@@ -168,7 +168,7 @@ Where a command needs a password, this page writes it as an environment variable
 
     See [Metrics collection](apache-kafka-configuration/metrics-collection.md) for the metrics recorded and how rates are calculated.
 
-Use `--skip-topics`, `--skip-acls` or `--skip-consumer-groups` to leave any of those out. In `kcp-state.json`, `acls: []` means the scan ran and the cluster has no ACLs, while `acls: null` means ACLs were not scanned (`--skip-acls`, MSK Serverless, or the principal is not authorized to describe ACLs). Reading a consumer group's type needs brokers on Kafka 3.8 or newer; see the [command reference](command-reference/scan/clusters.md) for what is recorded for each group type.
+Use `--skip-topics`, `--skip-acls` or `--skip-consumer-groups` to leave any of those out. In `kcp-state.json`, `acls: []` means the scan ran and the cluster has no ACLs, while `acls: null` means ACLs were not scanned (`--skip-acls`, MSK Serverless, the principal is not authorized to describe ACLs, or the broker returned an error). State files written by older kcp releases also store "no ACLs" as `null`. Reading a consumer group's type needs brokers on Kafka 3.8 or newer; see the [command reference](command-reference/scan/clusters.md) for what is recorded for each group type.
 
 ### 3.2 Optional: client activity (MSK only)
 

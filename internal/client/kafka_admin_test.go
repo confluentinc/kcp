@@ -1377,6 +1377,7 @@ func TestKafkaAdminClient_ListAcls_SurfacesResponseError(t *testing.T) {
 			if tt.wantErr != nil {
 				require.Error(t, err)
 				assert.ErrorIs(t, err, tt.wantErr)
+				assert.ErrorIs(t, err, ErrDescribeAclsRejected, "a response error code is marked")
 				return
 			}
 			require.NoError(t, err)

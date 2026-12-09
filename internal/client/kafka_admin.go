@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -553,6 +554,10 @@ func (k *KafkaAdminClient) getClusterIDFromBroker(broker *sarama.Broker) (string
 	return *metadata.ClusterID, nil
 }
 
+// ErrDescribeAclsRejected marks an error code the broker returned in the DescribeAcls response
+// (as opposed to a connection, auth or client-side error).
+var ErrDescribeAclsRejected = errors.New("broker rejected DescribeAcls")
+
 func (k *KafkaAdminClient) ListAcls() ([]sarama.ResourceAcls, error) {
 	aclFilter := sarama.AclFilter{
 		// nil means any resource name, principal, or host.
@@ -591,9 +596,9 @@ func (k *KafkaAdminClient) ListAcls() ([]sarama.ResourceAcls, error) {
 	}
 	if rsp.Err != sarama.ErrNoError {
 		if rsp.ErrMsg != nil && *rsp.ErrMsg != "" {
-			return nil, fmt.Errorf("failed to list ACLs: %w: %s", rsp.Err, *rsp.ErrMsg)
+			return nil, fmt.Errorf("failed to list ACLs: %w: %w: %s", ErrDescribeAclsRejected, rsp.Err, *rsp.ErrMsg)
 		}
-		return nil, fmt.Errorf("failed to list ACLs: %w", rsp.Err)
+		return nil, fmt.Errorf("failed to list ACLs: %w: %w", ErrDescribeAclsRejected, rsp.Err)
 	}
 
 	result := make([]sarama.ResourceAcls, 0, len(rsp.ResourceAcls))

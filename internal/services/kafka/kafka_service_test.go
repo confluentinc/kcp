@@ -566,10 +566,17 @@ func TestKafkaService_ScanKafkaResources_AclsEmptyVsUnscanned(t *testing.T) {
 
 	t.Run("other broker error code records null and keeps scanning", func(t *testing.T) {
 		res, err := scan(newMock(func() ([]sarama.ResourceAcls, error) {
-			return nil, fmt.Errorf("failed to list ACLs: %w", sarama.ErrUnknown)
+			return nil, fmt.Errorf("failed to list ACLs: %w: %w", client.ErrDescribeAclsRejected, sarama.ErrUnknown)
 		}))
 		assert.NoError(t, err)
 		assert.Nil(t, res.Acls)
+	})
+
+	t.Run("client-side kafka error (not from the response) fails the scan", func(t *testing.T) {
+		_, err := scan(newMock(func() ([]sarama.ResourceAcls, error) {
+			return nil, fmt.Errorf("failed to list ACLs: %w", sarama.ErrSASLAuthenticationFailed)
+		}))
+		assert.Error(t, err)
 	})
 
 	t.Run("connection error fails the scan", func(t *testing.T) {
