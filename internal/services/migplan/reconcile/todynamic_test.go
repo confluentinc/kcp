@@ -343,6 +343,16 @@ func TestReconcileStaticToDynamic_Refusals(t *testing.T) {
 		if route := switchedRoute(t, plan.Artifacts.SwitchoverRules); route["mode"] != "dynamic" {
 			t.Fatalf("converted mode = %v, want dynamic", route["mode"])
 		}
+		// The restore half puts back exactly the start route: no mode key added.
+		want := s2dRouteOf(t, loadS2DDoc(t))
+		delete(want, "mode")
+		restore := switchedRoute(t, plan.Artifacts.RestoreRoute)
+		if _, ok := restore["mode"]; ok {
+			t.Fatalf("restore route gained a mode key: %v", restore["mode"])
+		}
+		if !reflect.DeepEqual(restore, want) {
+			t.Fatalf("restore route =\n%v\nwant the no-mode start route\n%v", restore, want)
+		}
 	})
 
 	t.Run("skipped secret check is advisory", func(t *testing.T) {

@@ -135,6 +135,6 @@ func (a *S2DActions) restoreStaticRoute(ctx context.Context, config *migrun.Migr
 		Change:        restoreChange(config),
 		RestoresStart: true,
 		What:          "static route gateway CR",
-		Applied:       "Static route restored",
+		Applied:       "Static route applied",
 	}).Err
 }

@@ -159,8 +159,9 @@ func TestExecute_UnconfirmedConvertRestoresStaticRoute(t *testing.T) {
 	stepFailure := fmt.Errorf("failed during %s: %w", stepFor(t, EventConvert).Description, unwrapToStep(t, err))
 	out := run.out.String()
 	assert.Contains(t, out, gateway.ConvertUnconfirmedWarning(stepFailure))
-	assert.Contains(t, out, "Static route restored")
+	assert.Contains(t, out, "Static route applied")
 	assert.Contains(t, out, "Static route restored — traffic unchanged, every topic still on the source")
+	assert.Equal(t, 1, strings.Count(out, "Static route restored"), "a successful restore says it was restored once, on confirmation")
 	assert.Equal(t, 1, strings.Count(out, "operator never reconciled"), "the step failure is printed once, in the warning")
 	assert.NotContains(t, out, "Route conversion complete!")
 }

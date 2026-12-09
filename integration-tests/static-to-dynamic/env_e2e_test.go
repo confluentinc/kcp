@@ -46,7 +46,7 @@ const (
 	completedLine     = "Route conversion completed: %s"
 	nothingToDoSuffix = " — nothing to do: the route is already dynamic on its source domain"
 	feasibleFooter    = "Plan: route to dynamic on its source  (plan ready)"
-	planHeader        = "Conversion plan · route %q → dynamic on %s"
+	planHeader        = "Conversion plan · route %q → dynamic on its source (adds %s)"
 	dryRunDone        = "dry-run complete: reconcile plan produced for %s"
 	refusedLine       = "reconcile plan refused"
 	// The fixed tail of gateway.ConvertUnconfirmedWarning for a convert that
