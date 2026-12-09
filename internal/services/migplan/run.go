@@ -335,7 +335,7 @@ func buildSecretExistenceChecker(g *manifest.GatewayMigration, svc *gateway.K8sS
 func buildReconcileInput(g *manifest.GatewayMigration) (reconcile.ReconcileInput, error) {
 	t := g.Spec.MigrationType()
 	if t == "" {
-		return reconcile.ReconcileInput{}, fmt.Errorf("spec: exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion is required")
+		return reconcile.ReconcileInput{}, fmt.Errorf("spec: exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion, staticToDynamicConversion is required")
 	}
 	section := "spec." + t.SectionKey()
 	r := g.Spec.DeclaredRoute()
@@ -358,6 +358,9 @@ func buildReconcileInput(g *manifest.GatewayMigration) (reconcile.ReconcileInput
 	switch t {
 	case manifest.MigrationTypeDynamicToStatic:
 		in.Type = reconcile.TypeDynamicToStatic
+		return in, nil
+	case manifest.MigrationTypeStaticToDynamic:
+		in.Type = reconcile.TypeStaticToDynamic
 		return in, nil
 	case manifest.MigrationTypeStatic:
 		in.Type = reconcile.TypeStatic

@@ -20,6 +20,7 @@ func TestMigrationType_DeclaredSection(t *testing.T) {
 		{"static", staticMigrationBlock, MigrationTypeStatic, "staticMigration"},
 		{"dynamic", dynamicMigrationBlock, MigrationTypeDynamic, "dynamicMigration"},
 		{"conversion", conversionBlock, MigrationTypeDynamicToStatic, "dynamicToStaticConversion"},
+		{"s2d conversion", s2dConversionBlock, MigrationTypeStaticToDynamic, "staticToDynamicConversion"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -37,7 +38,7 @@ func TestMigrationType_DeclaredSection(t *testing.T) {
 func TestMigrationType_NoSectionRejected(t *testing.T) {
 	g := parseGateway(t, gatewayDocBase)
 	assert.Equal(t, MigrationType(""), g.Spec.MigrationType())
-	requireErrContains(t, g.Validate(), "exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion is required")
+	requireErrContains(t, g.Validate(), "exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion, staticToDynamicConversion is required")
 	requireErrContains(t, g.Validate(), "found: none")
 }
 
@@ -55,6 +56,8 @@ func TestSection_WrongSectionFieldsAreParseErrors(t *testing.T) {
 		"commits window under staticMigration":      gatewayDocBase + staticMigrationBlock + "    policies:\n      detectUnroutedCommitsDuration: 30s\n",
 		"drain under dynamicMigration":              gatewayDocBase + dynamicMigrationBlock + "    policies:\n      consumerOffsetSyncDrainDuration: 15s\n",
 		"promoteBatchSize under the conversion":     gatewayDocBase + conversionBlock + "    policies:\n      promoteBatchSize: 5\n",
+		"topicGroup under the s2d conversion":       gatewayDocBase + s2dConversionBlock + topicGroupEntryBlock,
+		"commits window under the s2d conversion":   gatewayDocBase + s2dConversionBlock + "    policies:\n      detectUnroutedCommitsDuration: 30s\n",
 	}
 	for name, doc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -69,6 +72,7 @@ func TestSection_RouteRefMustNotBeBlank(t *testing.T) {
 		{"static", staticMigrationBlock, "staticMigration"},
 		{"dynamic", dynamicMigrationBlock, "dynamicMigration"},
 		{"conversion", conversionBlock, "dynamicToStaticConversion"},
+		{"s2d conversion", s2dConversionBlock, "staticToDynamicConversion"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			g := parseGateway(t, gatewayDocBase+strings.Replace(c.block, "      name: migration-route\n", "      name: \"\"\n", 1))
@@ -160,6 +164,14 @@ func TestPolicies_DecodeFromYAMLPerSection(t *testing.T) {
 		assert.Equal(t, 7, g.Spec.DynamicMigration.Policies.PromoteBatchSize)
 		assert.Equal(t, 10*time.Second, g.Spec.DynamicMigration.Policies.DetectUnroutedProducersDuration)
 	})
+	t.Run("s2d conversion", func(t *testing.T) {
+		g := parseGateway(t, gatewayDocBase+s2dConversionBlock+"    policies:\n      rolloutTimeout: 5m\n      hotReloadTimeout: 45s\n      gatewayConfigPort: 9181\n")
+		require.Empty(t, g.Validate())
+		p := g.Spec.StaticToDynamicConversion.Policies
+		assert.Equal(t, 5*time.Minute, p.RolloutTimeout)
+		assert.Equal(t, 45*time.Second, p.HotReloadTimeout)
+		assert.Equal(t, 9181, p.GatewayConfigPort)
+	})
 	t.Run("conversion", func(t *testing.T) {
 		g := parseGateway(t, gatewayDocBase+conversionBlock+"    policies:\n      rolloutTimeout: 5m\n      detectUnroutedCommitsDuration: 45s\n      offsetSyncConcurrency: 3\n")
 		require.Empty(t, g.Validate())
@@ -201,6 +213,9 @@ func TestPolicies_Validate(t *testing.T) {
 		{"d2s commits below minimum", DynamicToStaticPolicies{DetectUnroutedCommitsDuration: 9 * time.Second}.Validate("p"), "p.detectUnroutedCommitsDuration"},
 		{"d2s commits negative", DynamicToStaticPolicies{DetectUnroutedCommitsDuration: -time.Second}.Validate("p"), "p.detectUnroutedCommitsDuration"},
 		{"d2s concurrency positive", DynamicToStaticPolicies{OffsetSyncConcurrency: 16}.Validate("p"), ""},
+		{"s2d valid", StaticToDynamicPolicies{RolloutTimeout: time.Minute}.Validate("p"), ""},
+		{"s2d rollout negative", StaticToDynamicPolicies{RolloutTimeout: -time.Second}.Validate("p"), "p.rolloutTimeout"},
+		{"s2d hot reload negative", StaticToDynamicPolicies{CommonPolicies: CommonPolicies{HotReloadTimeout: -time.Second}}.Validate("p"), "p.hotReloadTimeout"},
 		{"d2s concurrency negative", DynamicToStaticPolicies{OffsetSyncConcurrency: -1}.Validate("p"), "p.offsetSyncConcurrency"},
 	}
 	for _, c := range cases {
@@ -229,6 +244,7 @@ func TestPolicyLogArgs_CoverEveryField(t *testing.T) {
 		"static":  StaticPolicies{},
 		"dynamic": DynamicPolicies{},
 		"d2s":     DynamicToStaticPolicies{},
+		"s2d":     StaticToDynamicPolicies{},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var args []any
@@ -238,6 +254,8 @@ func TestPolicyLogArgs_CoverEveryField(t *testing.T) {
 			case DynamicPolicies:
 				args = p.LogArgs()
 			case DynamicToStaticPolicies:
+				args = p.LogArgs()
+			case StaticToDynamicPolicies:
 				args = p.LogArgs()
 			}
 			keys := map[string]bool{}
@@ -296,7 +314,7 @@ func TestParse_LegacyShapeGetsATargetedHint(t *testing.T) {
 			require.Error(t, err)
 			require.Nil(t, g, "an old-shape manifest must not be inferred into a new one")
 			assert.Contains(t, err.Error(), "the manifest shape changed")
-			assert.Contains(t, err.Error(), "staticMigration, dynamicMigration, dynamicToStaticConversion")
+			assert.Contains(t, err.Error(), "staticMigration, dynamicMigration, dynamicToStaticConversion, staticToDynamicConversion")
 		})
 	}
 
@@ -312,6 +330,7 @@ func TestDeclaredCommonPolicies(t *testing.T) {
 		{"static", staticMigrationBlock},
 		{"dynamic", dynamicMigrationBlock},
 		{"conversion", conversionBlock},
+		{"s2d conversion", s2dConversionBlock},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

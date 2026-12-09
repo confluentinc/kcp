@@ -121,10 +121,10 @@ func TestGenerateGateway_Enums(t *testing.T) {
 	require.Equal(t, []any{"confluent-cloud", "confluent-platform"}, tgtType["enum"])
 }
 
-func sections(t *testing.T) (spec, static, dynamic, conv map[string]any) {
+func sections(t *testing.T) (spec, static, dynamic, conv, s2d map[string]any) {
 	t.Helper()
 	spec = props(t, props(t, gatewayMap(t))["spec"].(map[string]any))
-	return spec, spec["staticMigration"].(map[string]any), spec["dynamicMigration"].(map[string]any), spec["dynamicToStaticConversion"].(map[string]any)
+	return spec, spec["staticMigration"].(map[string]any), spec["dynamicMigration"].(map[string]any), spec["dynamicToStaticConversion"].(map[string]any), spec["staticToDynamicConversion"].(map[string]any)
 }
 
 func requiredOf(schema map[string]any) []any {
@@ -135,13 +135,13 @@ func requiredOf(schema map[string]any) []any {
 func TestGenerateGateway_SpecDeclaresExactlyOneSection(t *testing.T) {
 	p := props(t, gatewayMap(t))["spec"].(map[string]any)
 	oneOf, ok := p["oneOf"].([]any)
-	require.True(t, ok, "spec must carry a oneOf: exactly one of the three migration sections")
-	require.Len(t, oneOf, 3)
+	require.True(t, ok, "spec must carry a oneOf: exactly one of the four migration sections")
+	require.Len(t, oneOf, 4)
 	var got []string
 	for _, b := range oneOf {
 		got = append(got, b.(map[string]any)["required"].([]any)[0].(string))
 	}
-	require.ElementsMatch(t, []string{"staticMigration", "dynamicMigration", "dynamicToStaticConversion"}, got)
+	require.ElementsMatch(t, []string{"staticMigration", "dynamicMigration", "dynamicToStaticConversion", "staticToDynamicConversion"}, got)
 	spec := props(t, p)
 	for _, k := range []string{"route", "defaultPolicies"} {
 		require.NotContains(t, spec, k, "spec.%s is retired — see the three migration sections", k)
@@ -152,8 +152,8 @@ func TestGenerateGateway_SpecDeclaresExactlyOneSection(t *testing.T) {
 }
 
 func TestGenerateGateway_SectionsAreObjectsWithTheirOwnFields(t *testing.T) {
-	_, static, dynamic, conv := sections(t)
-	for name, sec := range map[string]map[string]any{"static": static, "dynamic": dynamic, "conv": conv} {
+	_, static, dynamic, conv, s2d := sections(t)
+	for name, sec := range map[string]map[string]any{"static": static, "dynamic": dynamic, "conv": conv, "s2d": s2d} {
 		require.Equal(t, "object", sec["type"], "%s must be a plain object, not nullable", name)
 		route := props(t, sec)["route"].(map[string]any)
 		require.ElementsMatch(t, []any{"name", "targetStreamingDomain"}, requiredOf(route))
@@ -163,7 +163,9 @@ func TestGenerateGateway_SectionsAreObjectsWithTheirOwnFields(t *testing.T) {
 	require.ElementsMatch(t, []any{"route", "topicGroup"}, requiredOf(static))
 	require.ElementsMatch(t, []any{"route", "topicGroup"}, requiredOf(dynamic))
 	require.ElementsMatch(t, []any{"route"}, requiredOf(conv))
+	require.ElementsMatch(t, []any{"route"}, requiredOf(s2d))
 	require.NotContains(t, props(t, conv), "topicGroup", "a conversion selects no topics")
+	require.NotContains(t, props(t, s2d), "topicGroup", "a conversion selects no topics")
 	require.Contains(t, props(t, static), "consumerOffsetSync")
 	require.NotContains(t, props(t, dynamic), "consumerOffsetSync")
 
@@ -177,7 +179,7 @@ func TestGenerateGateway_SectionsAreObjectsWithTheirOwnFields(t *testing.T) {
 }
 
 func TestGenerateGateway_OffsetSyncBaselineEnum(t *testing.T) {
-	_, static, _, _ := sections(t)
+	_, static, _, _, _ := sections(t)
 	cos := props(t, props(t, static)["consumerOffsetSync"].(map[string]any))
 	require.Equal(t, []any{"enabled", "disabled"}, cos["baseline"].(map[string]any)["enum"])
 }
@@ -185,13 +187,14 @@ func TestGenerateGateway_OffsetSyncBaselineEnum(t *testing.T) {
 // Review Focus: every policies block carries its section's fields — including the
 // inlined common fields, which the reflector must promote.
 func TestGenerateGateway_PoliciesPerSection(t *testing.T) {
-	_, static, dynamic, conv := sections(t)
+	_, static, dynamic, conv, s2d := sections(t)
 	want := map[string][]string{
 		"static":  {"lagThreshold", "promoteBatchSize", "rolloutTimeout", "detectUnroutedProducersDuration", "consumerOffsetSyncDrainDuration", "hotReloadTimeout", "gatewayConfigPort"},
 		"dynamic": {"lagThreshold", "promoteBatchSize", "rolloutTimeout", "detectUnroutedProducersDuration", "hotReloadTimeout", "gatewayConfigPort"},
 		"conv":    {"rolloutTimeout", "detectUnroutedCommitsDuration", "offsetSyncConcurrency", "hotReloadTimeout", "gatewayConfigPort"},
+		"s2d":     {"rolloutTimeout", "hotReloadTimeout", "gatewayConfigPort"},
 	}
-	for name, sec := range map[string]map[string]any{"static": static, "dynamic": dynamic, "conv": conv} {
+	for name, sec := range map[string]map[string]any{"static": static, "dynamic": dynamic, "conv": conv, "s2d": s2d} {
 		policy := props(t, props(t, sec)["policies"].(map[string]any))
 		var got []string
 		for k := range policy {
@@ -212,7 +215,7 @@ func TestGenerateGateway_PoliciesPerSection(t *testing.T) {
 // inlined common fields) so a newly added Duration field that GenerateGateway
 // forgets to patch fails here.
 func TestGenerateGateway_DurationsAreStringsNotIntegers(t *testing.T) {
-	_, static, dynamic, conv := sections(t)
+	_, static, dynamic, conv, s2d := sections(t)
 	durationType := reflect.TypeOf(time.Duration(0))
 	check := func(name string, sec map[string]any, v any) {
 		policy := props(t, props(t, sec)["policies"].(map[string]any))
@@ -242,6 +245,7 @@ func TestGenerateGateway_DurationsAreStringsNotIntegers(t *testing.T) {
 	check("static", static, manifest.StaticPolicies{})
 	check("dynamic", dynamic, manifest.DynamicPolicies{})
 	check("conv", conv, manifest.DynamicToStaticPolicies{})
+	check("s2d", s2d, manifest.StaticToDynamicPolicies{})
 	require.Equal(t, "integer", props(t, props(t, static)["policies"].(map[string]any))["lagThreshold"].(map[string]any)["type"])
 }
 
@@ -325,7 +329,7 @@ func TestGenerateGateway_RequiredSets(t *testing.T) {
 }
 
 func TestGenerateGateway_PortsRetiredFlagGuidance(t *testing.T) {
-	spec, static, dynamic, _ := sections(t)
+	spec, static, dynamic, _, _ := sections(t)
 	policy := props(t, props(t, static)["policies"].(map[string]any))
 	require.Contains(t, policy["detectUnroutedProducersDuration"].(map[string]any)["description"], "minimum 10s")
 	require.Contains(t, policy["promoteBatchSize"].(map[string]any)["description"], "0")
