@@ -125,6 +125,11 @@ func TrimState(state *types.State, clusterArn string) (*types.State, error) {
 	// FindCluster validated the ARN. The entry is named from it, not from cluster.Region: the
 	// handler looks the cluster up under the ARN's region.
 	region, _ := RegionFromArn(clusterArn)
+	// The Lambda runs in the cluster's VPC, so it uses the private endpoints: clear the public
+	// ones, which the broker selection prefers and which need internet access from the subnets.
+	info := cluster.AWSClientInformation
+	b := &info.BootstrapBrokers
+	b.BootstrapBrokerStringPublicSaslIam, b.BootstrapBrokerStringPublicSaslScram, b.BootstrapBrokerStringPublicTls = nil, nil, nil
 	return &types.State{
 		SchemaVersion: migrate.CurrentSchemaVersion,
 		KcpBuildInfo:  state.KcpBuildInfo,
@@ -137,7 +142,7 @@ func TrimState(state *types.State, clusterArn string) (*types.State, error) {
 				Name:                 cluster.Name,
 				Arn:                  cluster.Arn,
 				Region:               cluster.Region,
-				AWSClientInformation: cluster.AWSClientInformation,
+				AWSClientInformation: info,
 			}}}},
 		},
 	}, nil

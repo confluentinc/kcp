@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
@@ -19,7 +20,8 @@ const (
 	// after the function is deleted, using this role, so deleting it strands them.
 	DefaultRoleName = "kcp-lambda-scanner"
 
-	// ENIManagementPolicyArn is the only policy attached to the role (VPC network interfaces).
+	// ENIManagementPolicyArn is the only policy attached to the role (VPC network interfaces), in
+	// the commercial partition; see eniPolicyArn for other partitions.
 	ENIManagementPolicyArn = "arn:aws:iam::aws:policy/service-role/AWSLambdaENIManagementAccess"
 
 	lambdaTrustPolicy = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}`
@@ -95,17 +97,27 @@ func (c *Client) EnsureRole(ctx context.Context, opts DeployOptions) (string, er
 		return "", fmt.Errorf("failed to get IAM role %s: %w", name, err)
 	}
 
+	policyArn := eniPolicyArn(roleArn)
 	if _, err := c.IAM.AttachRolePolicy(ctx, &iam.AttachRolePolicyInput{
 		RoleName:  aws.String(name),
-		PolicyArn: aws.String(ENIManagementPolicyArn),
+		PolicyArn: aws.String(policyArn),
 	}); err != nil {
 		if existed && isAccessDenied(err) {
 			slog.Debug("not allowed to attach the ENI management policy to the existing IAM role; using it as-is", "role", name, "error", err)
 			return roleArn, nil
 		}
-		return "", fmt.Errorf("failed to attach %s to IAM role %s: %w", ENIManagementPolicyArn, name, err)
+		return "", fmt.Errorf("failed to attach %s to IAM role %s: %w", policyArn, name, err)
 	}
 	return roleArn, nil
+}
+
+// eniPolicyArn returns ENIManagementPolicyArn in roleArn's partition (aws, aws-cn, aws-us-gov).
+func eniPolicyArn(roleArn string) string {
+	parts := strings.SplitN(roleArn, ":", 3)
+	if len(parts) < 3 || parts[0] != "arn" || parts[1] == "" {
+		return ENIManagementPolicyArn
+	}
+	return "arn:" + parts[1] + strings.TrimPrefix(ENIManagementPolicyArn, "arn:aws")
 }
 
 func isAccessDenied(err error) bool {

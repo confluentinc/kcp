@@ -99,7 +99,7 @@ func TestBuildEvent(t *testing.T) {
 	assert.Equal(t, arnA, st.MSKSources.Regions[0].Clusters[0].Arn)
 	// Only what the scan reads is sent: the previous scan results stay local.
 	sent := st.MSKSources.Regions[0].Clusters[0]
-	assert.Equal(t, testState().MSKSources.Regions[0].Clusters[0].AWSClientInformation, sent.AWSClientInformation)
+	assert.Equal(t, testState().MSKSources.Regions[0].Clusters[0].AWSClientInformation.ClusterNetworking, sent.AWSClientInformation.ClusterNetworking)
 	assert.Empty(t, sent.KafkaAdminClientInformation.ClusterID)
 	assert.Empty(t, sent.DiscoveredClients)
 }
@@ -111,6 +111,25 @@ func TestTrimState_RegionFromArn(t *testing.T) {
 	trimmed, err := TrimState(st, arnA)
 	require.NoError(t, err)
 	assert.Equal(t, "us-east-1", trimmed.MSKSources.Regions[0].Name)
+}
+
+// The Lambda runs in the VPC: only the private endpoints are sent, the local state keeps both.
+func TestTrimState_PrivateEndpointsOnly(t *testing.T) {
+	st := testState()
+	b := &st.MSKSources.Regions[0].Clusters[0].AWSClientInformation.BootstrapBrokers
+	b.BootstrapBrokerStringSaslIam = aws.String("b-1.private:9098")
+	b.BootstrapBrokerStringPublicSaslIam = aws.String("b-1.public:9198")
+	b.BootstrapBrokerStringPublicSaslScram = aws.String("b-1.public:9196")
+	b.BootstrapBrokerStringPublicTls = aws.String("b-1.public:9194")
+	trimmed, err := TrimState(st, arnA)
+	require.NoError(t, err)
+	info := trimmed.MSKSources.Regions[0].Clusters[0].AWSClientInformation
+	got, err := info.GetBootstrapBrokersForAuthType(types.AuthTypeIAM)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"b-1.private:9098"}, got)
+	assert.Nil(t, info.BootstrapBrokers.BootstrapBrokerStringPublicSaslScram)
+	assert.Nil(t, info.BootstrapBrokers.BootstrapBrokerStringPublicTls)
+	assert.Equal(t, "b-1.public:9198", aws.ToString(b.BootstrapBrokerStringPublicSaslIam), "local state unchanged")
 }
 
 func TestBuildEvent_RequiresTemporaryCredentials(t *testing.T) {

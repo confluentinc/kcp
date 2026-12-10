@@ -96,3 +96,12 @@ func TestEnsureRole_Errors(t *testing.T) {
 	_, err = (&Client{IAM: &fakeIAM{getErr: &iamtypes.NoSuchEntityException{}, attachErr: &smithy.GenericAPIError{Code: "AccessDenied"}}}).EnsureRole(context.Background(), DeployOptions{})
 	require.ErrorContains(t, err, "failed to attach")
 }
+
+// The policy is attached in the role's partition (GovCloud, China).
+func TestEnsureRole_PolicyInRolePartition(t *testing.T) {
+	f := &fakeIAM{roleArn: "arn:aws-us-gov:iam::1:role/kcp-lambda-scanner"}
+	_, err := (&Client{IAM: f}).EnsureRole(context.Background(), DeployOptions{})
+	require.NoError(t, err)
+	require.Len(t, f.attachIn, 1)
+	assert.Equal(t, "arn:aws-us-gov:iam::aws:policy/service-role/AWSLambdaENIManagementAccess", aws.ToString(f.attachIn[0].PolicyArn))
+}
