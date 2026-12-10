@@ -169,6 +169,20 @@ func TestScan_Success(t *testing.T) {
 	assert.Equal(t, []string{"sg-a"}, f.deployOpts[0].SecurityGroupIDs)
 }
 
+// The local entry's AWS data is kept: the Lambda's copy has no public endpoints.
+func TestScan_KeepsLocalPublicEndpoints(t *testing.T) {
+	st := testState()
+	st.MSKSources.Regions[0].Clusters[0].AWSClientInformation.BootstrapBrokers.BootstrapBrokerStringPublicSaslIam = aws.String("b-1.public:9198")
+	f := &fakeScanner{}
+	f.invoke = scanReturning(t, 0, "orders")
+	s, _ := newSource(f, arnA)
+	res, err := s.Scan(context.Background(), sources.ScanOptions{State: st})
+	require.NoError(t, err)
+	info, ok := res.Clusters[0].SourceSpecificData.(types.AWSClientInformation)
+	require.True(t, ok)
+	assert.Equal(t, "b-1.public:9198", aws.ToString(info.BootstrapBrokers.BootstrapBrokerStringPublicSaslIam))
+}
+
 // The role is shared by every scan: only the function carries the cluster ARN tag.
 func TestScan_RoleNotTaggedWithCluster(t *testing.T) {
 	f := &fakeScanner{}

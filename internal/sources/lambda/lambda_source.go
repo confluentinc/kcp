@@ -269,7 +269,7 @@ func (s *Source) scanCluster(ctx context.Context, state *types.State, t target) 
 		return nil, err
 	}
 	writeLog(fn.Name, arn, res)
-	return s.clusterResult(arn, cluster.Name, res)
+	return s.clusterResult(arn, cluster, res)
 }
 
 // network returns the function's subnets and security groups: the flags, else the state, else
@@ -298,7 +298,7 @@ func (s *Source) network(ctx context.Context, region string, cluster *types.Disc
 	return subnets, sgs, nil
 }
 
-func (s *Source) clusterResult(arn, name string, res *lambdascan.Result) (*sources.ClusterScanResult, error) {
+func (s *Source) clusterResult(arn string, cluster *types.DiscoveredCluster, res *lambdascan.Result) (*sources.ClusterScanResult, error) {
 	if res.Error != "" {
 		slog.Warn("Lambda reported a problem", "cluster", arn, "error", res.Error)
 	}
@@ -340,9 +340,10 @@ func (s *Source) clusterResult(arn, name string, res *lambdascan.Result) (*sourc
 	}
 	s.say("   scan-clusters finished in %s\n", (time.Duration(step.DurationMs) * time.Millisecond).Round(time.Second))
 	return &sources.ClusterScanResult{
-		Identifier:         sources.ClusterIdentifier{Name: name, UniqueID: arn},
-		KafkaAdminInfo:     &info,
-		SourceSpecificData: scanned.AWSClientInformation,
+		Identifier:     sources.ClusterIdentifier{Name: cluster.Name, UniqueID: arn},
+		KafkaAdminInfo: &info,
+		// The local entry, like a local MSK scan: the Lambda's copy was trimmed (no public endpoints).
+		SourceSpecificData: cluster.AWSClientInformation,
 	}, nil
 }
 
