@@ -340,7 +340,8 @@ func validateLambdaFlags(cmd *cobra.Command, lambdaOnlyOnCLI []string) error {
 		if _, err := lambdascan.RegionFromArn(arn); err != nil {
 			return err
 		}
-		// The execution role's managed policy ARN is in the aws partition.
+		// The documented IAM policy (ENI policy ARN, placeholder ARNs) is for the aws partition, and
+		// other partitions are untested.
 		if !strings.HasPrefix(arn, "arn:aws:kafka:") {
 			return fmt.Errorf("--via-lambda supports clusters in the aws partition only: %s", arn)
 		}
