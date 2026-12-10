@@ -47,7 +47,7 @@ The function code is the `kcp-lambda-scanner.zip` asset of the kcp release that 
 
 The function runs in the subnets and security groups you choose. They must allow traffic to the MSK brokers. The scan reads the broker addresses from the state file and signs MSK IAM authentication inside the function, so it makes no AWS API calls from inside the VPC: no NAT gateway or VPC endpoint is needed. The machine you run kcp on needs to reach GitHub to download the release zip, unless you pass `--lambda-zip`.
 
-By default kcp uses the cluster's own subnets and security groups, taken from the state file or from `kafka:DescribeClusterV2`. The brokers' security group must then allow traffic from itself on the broker port for your authentication method (9098 for IAM, 9096 for SASL/SCRAM, 9094 for unauthenticated TLS, 9092 for plaintext). If it does not, use the overrides below.
+By default kcp uses the cluster's own subnets and security groups, taken from the state file or from `kafka:DescribeClusterV2`. The brokers' security group must then allow traffic from itself on the broker port for your authentication method (9098 for IAM, 9096 for SASL/SCRAM, 9094 for unauthenticated TLS, 9092 for plaintext). If it does not, use the overrides below. The function always connects to the private broker endpoints, even when public access is turned on.
 
 A function can only be in one VPC, so pass `--lambda-subnet-ids` and `--lambda-security-group-ids` together, from the same VPC. If you pass only one, kcp fills the other with the cluster's own, so that only works when your subnets or security groups are in the cluster's VPC. The overrides apply to a single `--cluster-arn`: scan clusters that need them one per run. For an MSK Serverless cluster with more than one VPC configuration, kcp uses the first one and prints which subnets and security groups it chose. To use another, pass `--lambda-subnet-ids` and `--lambda-security-group-ids`.
 
@@ -76,10 +76,20 @@ The permissions below are in addition to those `kcp scan clusters` needs. Your c
         "iam:GetRole",
         "iam:CreateRole",
         "iam:TagRole",
-        "iam:AttachRolePolicy",
         "iam:PassRole"
       ],
       "Resource": "arn:aws:iam::<AWS ACCOUNT ID>:role/kcp-lambda-scanner"
+    },
+    {
+      "Sid": "LambdaScanAttachENIPolicy",
+      "Effect": "Allow",
+      "Action": "iam:AttachRolePolicy",
+      "Resource": "arn:aws:iam::<AWS ACCOUNT ID>:role/kcp-lambda-scanner",
+      "Condition": {
+        "ArnEquals": {
+          "iam:PolicyARN": "arn:aws:iam::aws:policy/service-role/AWSLambdaENIManagementAccess"
+        }
+      }
     },
     {
       "Sid": "LambdaScanFunction",
