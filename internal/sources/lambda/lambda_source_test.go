@@ -275,6 +275,23 @@ func TestScan_NetworkResolvedBeforeCreatingAnything(t *testing.T) {
 	assert.Empty(t, f.calls, "the second cluster's network fails before the first is deployed")
 }
 
+// A flag covers what the state lacks: no kafka:DescribeClusterV2 call (the caller may not have it).
+func TestNetwork_NoLookupWhenFlagCoversGap(t *testing.T) {
+	st := testState()
+	c := &st.MSKSources.Regions[0].Clusters[0]
+	c.AWSClientInformation.ClusterNetworking.SecurityGroups = nil
+	s, _ := newSource(&fakeScanner{}, arnA)
+	s.opts.SecurityGroupIDs = []string{"sg-flag"}
+	s.opts.LookupNetwork = func(context.Context, string, string) ([]string, []string, error) {
+		t.Fatal("unexpected DescribeClusterV2 lookup")
+		return nil, nil, nil
+	}
+	subnets, sgs, err := s.network(context.Background(), "us-east-1", c)
+	require.NoError(t, err)
+	assert.Equal(t, c.AWSClientInformation.ClusterNetworking.SubnetIds, subnets)
+	assert.Equal(t, []string{"sg-flag"}, sgs)
+}
+
 func TestScan_FailedStepCleansUpAndErrors(t *testing.T) {
 	f := &fakeScanner{}
 	f.invoke = scanReturning(t, 1, "x")

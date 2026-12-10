@@ -35,13 +35,25 @@ Additionally required for `--via-lambda`. The caller's credentials create the fu
       "Sid": "LambdaScanExecutionRole",
       "Effect": "Allow",
       "Action": [
-        "iam:AttachRolePolicy",
         "iam:CreateRole",
         "iam:GetRole",
         "iam:PassRole",
         "iam:TagRole"
       ],
       "Resource": "arn:aws:iam::<AWS ACCOUNT ID>:role/kcp-lambda-scanner"
+    },
+    {
+      "Sid": "LambdaScanAttachENIPolicy",
+      "Effect": "Allow",
+      "Action": [
+        "iam:AttachRolePolicy"
+      ],
+      "Resource": "arn:aws:iam::<AWS ACCOUNT ID>:role/kcp-lambda-scanner",
+      "Condition": {
+        "ArnEquals": {
+          "iam:PolicyARN": "arn:aws:iam::aws:policy/service-role/AWSLambdaENIManagementAccess"
+        }
+      }
     },
     {
       "Sid": "LambdaScanFunction",

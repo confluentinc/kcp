@@ -80,10 +80,15 @@ func scanClustersIAMAnnotation() string {
 					"iam:GetRole",
 					"iam:CreateRole",
 					"iam:TagRole",
-					"iam:AttachRolePolicy",
 					"iam:PassRole",
 				},
 				Resources: []string{"arn:aws:iam::<AWS ACCOUNT ID>:role/" + lambdascan.DefaultRoleName},
+			},
+			{
+				Sid:       "LambdaScanAttachENIPolicy",
+				Actions:   []string{"iam:AttachRolePolicy"},
+				Resources: []string{"arn:aws:iam::<AWS ACCOUNT ID>:role/" + lambdascan.DefaultRoleName},
+				Condition: map[string]map[string]string{"ArnEquals": {"iam:PolicyARN": lambdascan.ENIManagementPolicyArn}},
 			},
 			{
 				Sid: "LambdaScanFunction",

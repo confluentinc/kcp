@@ -100,6 +100,10 @@ type Statement struct {
 	// "Resource": "*". If a single element, renders as a bare string. If
 	// two or more, renders as a JSON array in the given order.
 	Resources []string
+
+	// Condition is an optional IAM condition block, e.g.
+	// {"ArnEquals": {"iam:PolicyARN": "arn:..."}}. Omitted when nil.
+	Condition map[string]map[string]string
 }
 
 // RenderSingle renders the body of a cobra aws_iam_permissions annotation
@@ -143,10 +147,11 @@ func RenderStatements(intro string, statements []Statement) string {
 // can copy-paste the JSON block.
 func policyBlock(statements []Statement) string {
 	type jsonStatement struct {
-		Sid      string   `json:"Sid,omitempty"`
-		Effect   string   `json:"Effect"`
-		Action   []string `json:"Action"`
-		Resource any      `json:"Resource"`
+		Sid       string                       `json:"Sid,omitempty"`
+		Effect    string                       `json:"Effect"`
+		Action    []string                     `json:"Action"`
+		Resource  any                          `json:"Resource"`
+		Condition map[string]map[string]string `json:"Condition,omitempty"`
 	}
 	type policy struct {
 		Version   string          `json:"Version"`
@@ -155,10 +160,11 @@ func policyBlock(statements []Statement) string {
 	js := make([]jsonStatement, 0, len(statements))
 	for _, s := range statements {
 		js = append(js, jsonStatement{
-			Sid:      s.Sid,
-			Effect:   "Allow",
-			Action:   sortedUnique(s.Actions),
-			Resource: resourceField(s.Resources),
+			Sid:       s.Sid,
+			Effect:    "Allow",
+			Action:    sortedUnique(s.Actions),
+			Resource:  resourceField(s.Resources),
+			Condition: s.Condition,
 		})
 	}
 

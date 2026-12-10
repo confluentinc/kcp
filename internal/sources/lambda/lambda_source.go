@@ -278,7 +278,8 @@ func (s *Source) network(ctx context.Context, region string, cluster *types.Disc
 	subnets, sgs := s.opts.SubnetIDs, s.opts.SecurityGroupIDs
 	if len(subnets) == 0 || len(sgs) == 0 {
 		own, ownSGs := lambdascan.ClusterNetwork(cluster)
-		if len(own) == 0 || len(ownSGs) == 0 {
+		// Look up only when a value no flag supplies is also missing from the state.
+		if (len(subnets) == 0 && len(own) == 0) || (len(sgs) == 0 && len(ownSGs) == 0) {
 			var err error
 			if own, ownSGs, err = s.opts.LookupNetwork(ctx, region, cluster.Arn); err != nil {
 				return nil, nil, err
