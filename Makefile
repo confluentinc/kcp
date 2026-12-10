@@ -44,7 +44,7 @@ build-windows: ## Build for Windows amd64
 
 build-all: build-frontend build-linux build-linux-arm64 build-darwin build-darwin-arm64 build-windows ## Build for all platforms
 
-LAMBDA_ZIP := dist/kcp-lambda-scanner-linux-arm64.zip
+LAMBDA_ZIP := dist/kcp-lambda-scanner.zip
 LAMBDA_BUILD_DIR := dist/lambda-scanner
 
 build-lambda-scanner: build-frontend ## Build the Lambda scanner zip (bootstrap + kcp, linux/arm64) in dist/
