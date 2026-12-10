@@ -45,7 +45,7 @@ The function code is the `kcp-lambda-scanner.zip` asset of the kcp release that 
 
 ## Network requirements
 
-The function runs in the subnets and security groups you choose. The brokers' security group must allow inbound traffic from the function's security group (or subnets) on the broker port. The scan reads the broker addresses from the state file and signs MSK IAM authentication inside the function, so it makes no AWS API calls from inside the VPC: no NAT gateway or VPC endpoint is needed. The machine you run kcp on needs to reach GitHub to download the release zip, unless you pass `--lambda-zip`.
+The function runs in the subnets and security groups you choose. The brokers' security group must allow inbound traffic from the function's security group (or subnets) on the broker port, and the function's security group must allow outbound traffic to the brokers. The scan reads the broker addresses from the state file and signs MSK IAM authentication inside the function, so it makes no AWS API calls from inside the VPC: no NAT gateway or VPC endpoint is needed. The machine you run kcp on needs to reach GitHub to download the release zip, unless you pass `--lambda-zip`.
 
 By default kcp uses the cluster's own subnets and security groups, taken from the state file or from `kafka:DescribeClusterV2`. The brokers' security group must then allow inbound traffic from itself (and outbound to itself, if its egress is restricted) on the broker port for your authentication method (9098 for IAM, 9096 for SASL/SCRAM, 9094 for unauthenticated TLS, 9092 for plaintext). If it does not, use the overrides below. Lambda does not support VPC functions in a few Availability Zones (for example `use1-az3`). If a cluster subnet is in one, pass `--lambda-subnet-ids`. The function always connects to the private broker endpoints, even when public access is turned on.
 
@@ -136,7 +136,7 @@ Only the scanned clusters are updated in `kcp-state.json`. Other clusters are le
 
 ## Logs
 
-The function's `kcp.log` is appended to your local `kcp.log`, and each line is tagged `source=lambda`. Warnings from the scan are also printed to the terminal, as in a local scan, including when the scan succeeds. The returned log is capped at 1 MiB (gzipped and base64-encoded). When it is larger, the newest lines are kept. If the whole response would exceed Lambda's 6 MB limit, the log is left out first, then the per-step log tails. kcp then says so in its output.
+The function's `kcp.log` is appended to your local `kcp.log`, and each line is tagged `source=lambda`. Warnings from the scan are also printed to the terminal, as in a local scan, including when the scan succeeds. The returned log is capped at 1 MiB (gzipped and base64-encoded). When it is larger, the newest lines are kept. If the whole response would exceed Lambda's 6 MB limit, the log is left out first, then the per-step log tails and warnings. kcp then says so in its output.
 
 ## Limits and unsupported cases
 
