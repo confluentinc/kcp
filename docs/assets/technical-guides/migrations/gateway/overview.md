@@ -99,7 +99,7 @@ After every topic on the cluster link has been migrated, the route is still dyna
 **Things to know**
 
 - A conversion selects no topics. The cluster link is its scope: every mirror topic on it must already be promoted, with the same name and partition count on both clusters.
-- It briefly fences every topic on the route. kcp watches committed offsets on the source for a window (30 seconds by default) to catch consumers that bypass the Gateway, and fails if it sees any.
+- It briefly fences every topic on the route. If you set `detectUnroutedCommitsDuration` (off by default, minimum `10s`), kcp watches committed offsets on the source for that window to catch consumers that bypass the Gateway, and fails if it sees any.
 - Consumers rejoin their group on the destination after the switch and resume from the copied offset. They might re-read a small amount of data. Nothing is skipped.
 - The switch is the point of no return. A failure before it removes the fence and leaves the route as it was.
 - Conversion is refused for a cluster link that uses `cluster.link.prefix`, and for consumer groups that commit offsets on topics outside the link.

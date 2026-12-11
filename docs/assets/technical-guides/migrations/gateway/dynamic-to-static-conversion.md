@@ -64,7 +64,7 @@ This guide walks through the prerequisites, the migration manifest, and a conver
 kcp keeps no state between runs. Each run reconciles the manifest against the live Gateway, both clusters, and the cluster link, and continues from wherever they already are. For a conversion the stages are:
 
 1. **Fence.** kcp adds a fence that blocks every topic on the route (`topicPatterns: ['.*']`, `blocked: true`) at the head of the route's `rules.fencing`, and waits for every Gateway pod to apply it. Clients get errors they can retry, and they buffer in the meantime.
-2. **Verify.** On data read after the fence, kcp re-runs the checks that decide whether the route can be converted, confirms its own fence is still on the route, and re-runs the credential, cluster link, and consumer group checks. It then takes two snapshots of every source group's committed offsets, [`detectUnroutedCommitsDuration`](../../../migration-assets/cutover/policies.md#policies-detectunroutedcommitsduration) apart. If any offset changed, a client is committing to the source directly, and kcp aborts and unfences the route.
+2. **Verify.** On data read after the fence, kcp re-runs the checks that decide whether the route can be converted, confirms its own fence is still on the route, and re-runs the credential, cluster link, and consumer group checks. If [`detectUnroutedCommitsDuration`](../../../migration-assets/cutover/policies.md#policies-detectunroutedcommitsduration) is set, it then takes two snapshots of every source group's committed offsets that far apart. If any offset changed, a client is committing to the source directly, and kcp aborts and unfences the route.
 3. **Sync offsets.** kcp writes each in-scope group's committed offsets, with their metadata, to the destination. It refuses the whole sync if an offset is past its destination partition's high-water mark.
 4. **Switch.** kcp replaces the dynamic route with a static route bound to the destination, with no `rules` (so no fence). `security` and the rest of the route are kept. This is the point of no return.
 
@@ -76,7 +76,7 @@ A failure before the switch removes the fence and leaves the route as it was. Of
 
 ## What clients see
 
-- **A pause.** Every topic on the route is blocked from the fence to the switch: about `detectUnroutedCommitsDuration` (30 seconds by default) plus two Gateway reloads. Producers retry. Consumers fetch nothing and can't commit.
+- **A pause.** Every topic on the route is blocked from the fence to the switch: about `detectUnroutedCommitsDuration` (if set) plus two Gateway reloads. Producers retry. Consumers fetch nothing and can't commit.
 - **A rejoin, and possibly a re-read.** After the switch, the consumers' group coordinator is on the destination. Each consumer's first commit or heartbeat there fails, because the destination doesn't know its member, so it rejoins its group and resumes from the copied offset. It might read again what it fetched between the switch and that first failed commit or heartbeat, and what it consumed just before the fence but couldn't commit. For a consumer that commits after every batch, that is up to one poll (`max.poll.records`). For one that auto-commits, it is up to the backlog the fence built. This is expected at-least-once behavior. Nothing is skipped.
 
 ## Set up
@@ -133,7 +133,7 @@ spec:
       targetStreamingDomain: confluent-cloud # one of the two domains the route binds
     # No topicGroup: a conversion covers every mirror topic on the link.
     policies:
-      detectUnroutedCommitsDuration: 30s # 0s uses the built-in 30s; never skipped; minimum 10s
+      detectUnroutedCommitsDuration: 30s # 0s or omitted skips the check; minimum 10s when set
       offsetSyncConcurrency: 0 # workers reading and writing offsets; 0 uses the built-in 8
       rolloutTimeout: 10m
       hotReloadTimeout: 90s

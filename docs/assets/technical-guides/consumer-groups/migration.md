@@ -139,7 +139,7 @@ For the full scope and every check kcp makes, see [Convert a dynamic route to st
 
 - **Scope.** The cluster link. A group whose committed offsets are all on link topics is copied.
 - **Refusals.** A group with a committed offset on a topic that isn't on the link, and an in-scope group with members on the destination. See [Refusals](../migrations/gateway/dynamic-to-static-conversion.md#refusals).
-- **Direct commits.** kcp takes two snapshots of every source group's committed offsets, [`detectUnroutedCommitsDuration`](../../migration-assets/cutover/policies.md#policies-detectunroutedcommitsduration) apart. If any changed, a consumer commits to the source directly, and kcp unfences the route and stops. You can't turn off this check.
+- **Direct commits.** kcp takes two snapshots of every source group's committed offsets, [`detectUnroutedCommitsDuration`](../../migration-assets/cutover/policies.md#policies-detectunroutedcommitsduration) apart. If any changed, a consumer commits to the source directly, and kcp unfences the route and stops. The check is off by default. Set `detectUnroutedCommitsDuration` to `10s` or more to turn it on; when it's off, kcp syncs the first snapshot.
 - **Offset sync.** kcp refuses if the offsets in the sync are past a destination partition's high-water mark. You don't turn link offset sync back on for a conversion.
 - **Permissions.** kcp's destination credential needs `READ` on every group and topic to write their offsets. See [Permissions](../migrations/gateway/permissions.md#destination-kafka-cluster).
 
