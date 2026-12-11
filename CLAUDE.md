@@ -47,6 +47,10 @@ make clean              # remove build artifacts
 
 Pages under `docs/assets/` are the customer-facing docs site (MkDocs). Before writing or editing one, or the Cobra help text in `cmd/` that generates `docs/assets/command-reference/`, read and follow `docs/style-guide.md`. Run `make docs-build` (strict: fails on broken links and anchors) before committing doc changes.
 
+## Comments
+
+Comments, test names and docs state what the code does **now**, never the history of how it got there ("used to", "no longer", "renamed from"); history belongs in commit messages and PR descriptions. Default to no comments, and keep any WHY to one short line. Full rules: `.claude/rules/code-comments.md`; to prune existing comments, use the `comment-review` skill.
+
 ## Architecture
 
 The CLI follows a hierarchical Cobra command structure: `discover`, `scan`, `report`, `iac`, `migration`, `ui`, `update`, `version`. Run `kcp --help` for the full tree. Direct-API resource migration lives under `kcp migration resources` (`create`, `validate`).
