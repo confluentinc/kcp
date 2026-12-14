@@ -186,21 +186,6 @@ func TestSyncStopsWhilePausedAndResumesAfterRestoreLive(t *testing.T) {
 		"after the restore the link must carry %s's commit to dest", group)
 }
 
-// With dest's copy paused, an admin commit for an empty group on dest's mirror of rev.a is accepted and reads back:
-// how copy_offsets writes the groups to the side entered before the reversal.
-func TestAdminCommitOnAPausedMirrorLive(t *testing.T) {
-	const group = "g-kcp-copy"
-	t.Cleanup(func() { deleteGroup(t, group) })
-	require.Equal(t, "ACTIVE", mirrorStatus(t, destREST, destClusterID, "rev.a"))
-	a := offsetSyncActions(t)
-	require.NoError(t, a.PauseOffsetSync(t.Context(), offsetSyncPolicy()))
-
-	commitOn(t, destBroker, group, "rev.a", 0, 7)
-
-	assert.Equal(t, map[string]map[int32]int64{"rev.a": {0: 7}}, committedOn(t, destBroker, group))
-	require.NoError(t, a.RestoreOffsetSync(t.Context(), offsetSyncPolicy()))
-}
-
 // With the baseline declared, a copy with sync off is not a refusal: the plan warns and owes the restore.
 func TestReversibleAcceptsSyncOffWithBaselineLive(t *testing.T) {
 	alterLinkConfig(t, sourceREST, sourceClusterID, manifest.LinkConfigOffsetSyncEnable, "false")

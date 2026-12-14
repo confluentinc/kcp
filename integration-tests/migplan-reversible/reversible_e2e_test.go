@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const groupFilterCheck = "consumer offset group filter is the single * LOCAL_MIRROR entry on every copy declared enabled"
+const groupFilterCheck = "consumer offset group filter is the single * LOCAL_MIRROR entry on every copy that syncs offsets during the run"
 
 func requirePlan(t *testing.T, res *migplan.Result) *reconcile.Reversal {
 	t.Helper()
@@ -177,12 +177,21 @@ func TestReversibleRefusesHalfCreatedLinkLive(t *testing.T) {
 	requireRefusedWith(t, res, "was never created on the source cluster")
 }
 
-func TestReversibleRefusesOffsetSyncOnWithoutBaselineLive(t *testing.T) {
+// Without pause, sync stays on through the run: setup.sh's * filter on both copies is a plan.
+func TestReversibleAcceptsOffsetSyncOnWithoutPauseLive(t *testing.T) {
 	g := loadManifest(t, func(g *manifest.GatewayMigration) { g.Spec.ReversibleStaticMigration.ConsumerOffsetSync = nil })
 	res, _ := reconcileWith(t, g, "testdata/gateway-bound-cp.yaml")
-	for _, want := range []string{"source copy", "target copy", "consumerOffsetSync.baseline"} {
-		requireRefusedWith(t, res, want)
-	}
+	requirePlan(t, res)
+	assert.False(t, res.RestoreOffsetSync)
+}
+
+// Without pause the filter is judged on the live copies that sync: a non-* filter on the source copy refuses.
+func TestReversibleRefusesBadFilterWithoutPauseLive(t *testing.T) {
+	alterLinkConfig(t, sourceREST, sourceClusterID, manifest.LinkConfigOffsetGroupFilters,
+		`{"groupFilters":[{"name":"g-","patternType":"PREFIXED","filterType":"INCLUDE","topicTypes":["LOCAL_MIRROR"]}]}`)
+	g := loadManifest(t, func(g *manifest.GatewayMigration) { g.Spec.ReversibleStaticMigration.ConsumerOffsetSync = nil })
+	res, _ := reconcileWith(t, g, "testdata/gateway-bound-cp.yaml")
+	requireRefusedWith(t, res, "only the * filter")
 }
 
 func TestReversibleRefusesNonStarFilterLive(t *testing.T) {
