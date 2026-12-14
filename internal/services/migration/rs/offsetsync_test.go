@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/confluentinc/kcp/internal/services/migplan"
 	"github.com/confluentinc/kcp/internal/services/migplan/reconcile"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -198,4 +199,70 @@ func TestRestoreOffsetSyncAfterRollback_ReadsBackAndWarnsOnABadFilter(t *testing
 	out := r.out.String()
 	assert.Contains(t, out, "the source cluster (src-id)'s copy of the link has consumer.offset.sync.enable=true, but its consumer.offset.group.filters is empty")
 	assert.NotContains(t, out, "set consumer.offset.sync.enable back by hand", "stale reads settle within the confirm wait")
+}
+
+func TestPauseOffsetSync_Drain(t *testing.T) {
+	both := &reconcile.OffsetSyncBaseline{Source: true, Target: true}
+	paused := []string{"alter:source:" + syncKey + "=false", "alter:target:" + syncKey + "=false"}
+	for _, tc := range []struct {
+		name       string
+		baseline   *reconcile.OffsetSyncBaseline
+		drain      time.Duration
+		res        func(*world) *migplan.Result
+		cancelled  bool
+		minElapsed time.Duration
+		maxElapsed time.Duration
+		wantAlters []string
+		wantOut    string
+		wantErr    error
+	}{
+		{name: "zero drain pauses at once", baseline: both, maxElapsed: time.Second, wantAlters: paused},
+		{name: "drain waits, then pauses", baseline: both, drain: 40 * time.Millisecond, minElapsed: 40 * time.Millisecond,
+			wantAlters: paused, wantOut: "Draining consumer offset sync for 40ms before pausing..."},
+		{name: "cancelled drain leaves sync on", baseline: both, drain: time.Hour, cancelled: true, maxElapsed: time.Second,
+			wantErr: context.Canceled},
+		{name: "back-out skips the wait", baseline: both, drain: time.Hour, res: backOutToSource, maxElapsed: time.Second,
+			wantAlters: paused, wantOut: "A back-out keeps the clients on the cluster that holds their groups — no offset-sync drain"},
+		{name: "no pause ignores the drain", drain: time.Hour, maxElapsed: time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld()
+			w.offsetSync = tc.baseline
+			w.source.Configs, w.target.Configs = syncConfigs(true), syncConfigs(true)
+			res := planFixture()
+			if tc.res != nil {
+				res = tc.res(w)
+			}
+			r := newRun(t, w, w.gateway())
+			r.at(t, res)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.cancelled {
+				cancel()
+			}
+			p := offsetSyncPolicy()
+			p.ConsumerOffsetSyncDrainDuration = tc.drain
+
+			start := time.Now()
+			err := r.a.PauseOffsetSync(ctx, p)
+			elapsed := time.Since(start)
+
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tc.wantAlters, w.log.Filter("alter:"))
+			assert.GreaterOrEqual(t, elapsed, tc.minElapsed)
+			if tc.maxElapsed > 0 {
+				assert.Less(t, elapsed, tc.maxElapsed)
+			}
+			if tc.wantOut != "" {
+				assert.Contains(t, r.out.String(), tc.wantOut)
+			}
+			if tc.baseline == nil {
+				assert.Empty(t, w.log.Filter("configs:", "alter:"))
+			}
+		})
+	}
 }

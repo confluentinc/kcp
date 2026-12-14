@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/confluentinc/kcp/internal/services/migplan"
 	"github.com/confluentinc/kcp/internal/services/migplan/reconcile"
@@ -184,4 +185,38 @@ func TestHandleStepFailure_UnconfirmedFenceRemovalRestoresSync(t *testing.T) {
 	unfence := indexOf(t, log, "patch:route")
 	assert.Less(t, unfence, indexOf(t, log, "alter:source:"+syncKey+"=true"))
 	assert.Less(t, unfence, indexOf(t, log, "alter:target:"+syncKey+"=true"))
+}
+
+func TestExecute_DrainCancelledLeavesSyncOn(t *testing.T) {
+	res := planFixture()
+	w, run := pausingRun(t, res)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		cancel()
+	}()
+
+	err := run.orch.Execute(ctx, res, Policy{PollInterval: time.Millisecond, ConsumerOffsetSyncDrainDuration: time.Hour})
+
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Empty(t, w.log.Filter("alter:"), "the drain was cut short before the pause")
+	assert.Equal(t, StateFenced, run.state())
+	assert.Equal(t, []string{"patch:fence"}, w.log.Filter("patch:"), "a cancelled run keeps the fence for the re-run")
+	assert.Contains(t, run.out.String(), cancelledKeepsFence)
+}
+
+func TestExecute_Pausing_RerunWithSyncAlreadyOffWaitsAndCarriesNothing(t *testing.T) {
+	w := pausing()
+	res := fencedAtStart(w)
+	w.source.Configs, w.target.Configs = syncConfigs(false), syncConfigs(false)
+	run := newRun(t, w, w.gateway())
+
+	start := time.Now()
+	require.NoError(t, run.orch.Execute(context.Background(), res, Policy{PollInterval: time.Millisecond, ConsumerOffsetSyncDrainDuration: 20 * time.Millisecond}))
+
+	assert.GreaterOrEqual(t, time.Since(start), 20*time.Millisecond)
+	assert.Equal(t, StateMirrored, run.state())
+	assert.Equal(t, []string{"alter:source:" + syncKey + "=true", "alter:target:" + syncKey + "=true"}, w.log.Filter("alter:"),
+		"nothing to pause; both restored at the end")
 }

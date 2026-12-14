@@ -25,11 +25,14 @@ const defaultPollInterval = 2 * time.Second
 // about a minute), and bounded so that a link that cannot mirror back does not leave kcp waiting forever.
 const defaultMirrorWatchTimeout = 10 * time.Minute
 
-// Policy is the reversible migration's execute-time policies. LagThreshold comes from the manifest. The rest are
-// timings no manifest policy sets, which tests and the live suites shorten; 0 means the built-in default.
+// Policy is the reversible migration's execute-time policies. LagThreshold and ConsumerOffsetSyncDrainDuration come
+// from the manifest. The rest are timings no manifest policy sets, which tests and the live suites shorten; 0 means the built-in default.
 type Policy struct {
 	// LagThreshold is the most a topic's mirror lag, summed over its partitions, may be before the fence.
 	LagThreshold int
+	// ConsumerOffsetSyncDrainDuration is how long pause_offset_sync leaves the link's offset sync on after the fence
+	// before pausing it; 0 means no wait.
+	ConsumerOffsetSyncDrainDuration time.Duration
 
 	// PollInterval is the interval between every poll the run makes; 0 means defaultPollInterval.
 	PollInterval time.Duration
