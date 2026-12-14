@@ -3,6 +3,7 @@ package rs
 import (
 	"context"
 	"errors"
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -192,10 +193,7 @@ func TestExecute_DrainCancelledLeavesSyncOn(t *testing.T) {
 	w, run := pausingRun(t, res)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go func() {
-		time.Sleep(100 * time.Millisecond)
-		cancel()
-	}()
+	run.a.reporter.out = cancelOn{w: run.out, line: "Draining consumer offset sync", cancel: cancel}
 
 	err := run.orch.Execute(ctx, res, Policy{PollInterval: time.Millisecond, ConsumerOffsetSyncDrainDuration: time.Hour})
 
@@ -204,6 +202,20 @@ func TestExecute_DrainCancelledLeavesSyncOn(t *testing.T) {
 	assert.Equal(t, StateFenced, run.state())
 	assert.Equal(t, []string{"patch:fence"}, w.log.Filter("patch:"), "a cancelled run keeps the fence for the re-run")
 	assert.Contains(t, run.out.String(), cancelledKeepsFence)
+}
+
+// cancelOn cancels the run as the reporter announces line, so the cancel lands inside the step that prints it.
+type cancelOn struct {
+	w      io.Writer
+	line   string
+	cancel context.CancelFunc
+}
+
+func (c cancelOn) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), c.line) {
+		c.cancel()
+	}
+	return c.w.Write(p)
 }
 
 func TestExecute_Pausing_RerunWithSyncAlreadyOffWaitsAndCarriesNothing(t *testing.T) {

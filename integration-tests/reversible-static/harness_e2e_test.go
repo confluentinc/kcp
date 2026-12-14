@@ -347,9 +347,29 @@ func (e *env) seedGroups(t *testing.T, side string, seeds ...seed) []seed {
 		require.NoErrorf(t, gc.CommitGroupOffsets(t.Context(), s.group, s.offsets), "seed group %s on the %s", s.group, side)
 	}
 	// The link carries offsets, and kcp pauses its sync at the fence with no
-	// drain, so a seed must be synced before a run starts.
-	time.Sleep(2 * offsetSyncInterval)
+	// drain, so a seed must reach the other side before a run starts.
+	other := destSide
+	if side == destSide {
+		other = sourceSide
+	}
+	for _, s := range seeds {
+		want := s.committed()
+		require.Eventuallyf(t, func() bool { return fmt.Sprint(e.groupOffsets(t, other, s.group)) == fmt.Sprint(want) },
+			6*offsetSyncInterval, time.Second, "the link must carry seed %s from the %s to the %s", s.group, side, other)
+	}
 	return seeds
+}
+
+// committed is the seed's offsets as groupOffsets reads them back.
+func (s seed) committed() map[string]map[int32]int64 {
+	want := map[string]map[int32]int64{}
+	for topic, parts := range s.offsets {
+		want[topic] = map[int32]int64{}
+		for p, c := range parts {
+			want[topic][p] = c.Offset
+		}
+	}
+	return want
 }
 
 // defaultSeeds are two groups on link topics: one on rs-topic-001's three
@@ -390,14 +410,7 @@ func (e *env) groupOffsets(t *testing.T, side, group string) map[string]map[int3
 func (e *env) requireSeedOffsets(t *testing.T, side string, seeds []seed) {
 	t.Helper()
 	for _, s := range seeds {
-		want := map[string]map[int32]int64{}
-		for topic, parts := range s.offsets {
-			want[topic] = map[int32]int64{}
-			for p, c := range parts {
-				want[topic][p] = c.Offset
-			}
-		}
-		require.Equalf(t, want, e.groupOffsets(t, side, s.group), "%s's committed offsets on the %s", s.group, side)
+		require.Equalf(t, s.committed(), e.groupOffsets(t, side, s.group), "%s's committed offsets on the %s", s.group, side)
 	}
 }
 

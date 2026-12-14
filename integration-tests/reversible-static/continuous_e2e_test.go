@@ -13,6 +13,7 @@ import (
 
 	"github.com/confluentinc/kcp/integration-tests/e2ekit"
 	routeconversion "github.com/confluentinc/kcp/integration-tests/route-conversion"
+	"github.com/confluentinc/kcp/internal/manifest"
 	"github.com/stretchr/testify/require"
 )
 
@@ -98,6 +99,13 @@ func (e *env) runFlip(t *testing.T, ctx context.Context, name, to string, decl *
 	w := e.startFlipWatcher(ctx, domain)
 	out, err := e.Execute(t, "kcp-run-"+name+".log", mani, nil, nil, continuousLagThreshold...)
 	migration.RequireCompleted(t, out, err, id)
+	if decl == nil || !decl.pause {
+		require.Contains(t, out, "Offset-sync pause not requested — nothing to pause")
+		require.NotContains(t, out, manifest.LinkConfigOffsetSyncEnable+" set to", "without pause kcp must not write the link's offset sync")
+		require.NotContains(t, out, manifest.LinkConfigOffsetSyncEnable+" set back to", "without pause kcp must not write the link's offset sync")
+	} else {
+		require.Contains(t, out, manifest.LinkConfigOffsetSyncEnable+" set to false on")
+	}
 	require.Eventually(t, func() bool { return w.windows().SwitchDoneMs > 0 }, switchSeenBy, 500*time.Millisecond,
 		"the watcher must see the route static on %s and unfenced", domain)
 	win := w.stop()
