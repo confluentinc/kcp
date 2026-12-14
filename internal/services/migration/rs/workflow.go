@@ -25,14 +25,11 @@ const defaultPollInterval = 2 * time.Second
 // about a minute), and bounded so that a link that cannot mirror back does not leave kcp waiting forever.
 const defaultMirrorWatchTimeout = 10 * time.Minute
 
-// Policy is the reversible migration's execute-time policies. LagThreshold and Workers come from the manifest,
-// Workers already resolved to its default. The rest are timings no manifest policy sets, which tests and the
-// live suites shorten; 0 means the built-in default.
+// Policy is the reversible migration's execute-time policies. LagThreshold comes from the manifest. The rest are
+// timings no manifest policy sets, which tests and the live suites shorten; 0 means the built-in default.
 type Policy struct {
 	// LagThreshold is the most a topic's mirror lag, summed over its partitions, may be before the fence.
 	LagThreshold int
-	// Workers is the number of offset-fetch and offset-commit workers, each with its own client.
-	Workers int
 
 	// PollInterval is the interval between every poll the run makes; 0 means defaultPollInterval.
 	PollInterval time.Duration
@@ -41,9 +38,6 @@ type Policy struct {
 	// OffsetSyncConfirmTimeout bounds each read-back of consumer offset sync, after the pause and after the
 	// restore; 0 means defaultOffsetSyncConfirmTimeout.
 	OffsetSyncConfirmTimeout time.Duration
-	// OffsetCatchUpTimeout bounds the wait for the side entered to hold every committed offset kcp copies; 0 means
-	// defaultOffsetCatchUpTimeout.
-	OffsetCatchUpTimeout time.Duration
 }
 
 func (p Policy) interval() time.Duration {
@@ -100,9 +94,6 @@ type Dependencies struct {
 	// MirrorsActive is polled, unfenced, until the other side is an ACTIVE mirror of every topic.
 	MirrorsActive          SettledChecker
 	SourceLink, TargetLink LinkCopy
-	// SourceGroups and TargetGroups are each cluster's consumer-group reads and writes for copy_offsets; always
-	// required.
-	SourceGroups, TargetGroups GroupSide
 	// Out receives a verify_fence refusal, rendered as --dry-run renders a report; os.Stdout when nil.
 	Out io.Writer
 }
@@ -142,14 +133,6 @@ func (d Dependencies) missing() []string {
 			missing = append(missing, l.name+".Config")
 		}
 	}
-	for _, g := range []struct {
-		name string
-		side GroupSide
-	}{{"SourceGroups", d.SourceGroups}, {"TargetGroups", d.TargetGroups}} {
-		if g.side.Fetchers == nil || g.side.Committers == nil || g.side.Topics == nil || g.side.HighWaterMarks == nil {
-			missing = append(missing, g.name)
-		}
-	}
 	return missing
 }
 
@@ -167,9 +150,6 @@ type RSActions struct {
 	// reverseSubmitted is set before the first reverse-and-start request is sent, so a request whose answer
 	// is lost still counts.
 	reverseSubmitted bool
-
-	// copyGroups is the in-scope groups of verify_fence's fresh plan: the groups copy_offsets copies.
-	copyGroups []string
 }
 
 // NewRSActions creates the reversible migration's actions over gatewayTransitioner and deps. A nil deps.Out

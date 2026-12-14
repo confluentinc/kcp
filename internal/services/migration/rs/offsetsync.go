@@ -15,7 +15,6 @@ import (
 
 const (
 	defaultOffsetSyncConfirmTimeout = 10 * time.Second
-	defaultOffsetCatchUpTimeout     = 60 * time.Second
 
 	// linkConfigCallTimeout bounds one link-config read or write, retries included.
 	linkConfigCallTimeout = retry.Budget + 2*clusterlink.RequestTimeout
@@ -31,13 +30,6 @@ func (p Policy) offsetSyncConfirmTimeout() time.Duration {
 		return defaultOffsetSyncConfirmTimeout
 	}
 	return p.OffsetSyncConfirmTimeout
-}
-
-func (p Policy) offsetCatchUpTimeout() time.Duration {
-	if p.OffsetCatchUpTimeout <= 0 {
-		return defaultOffsetCatchUpTimeout
-	}
-	return p.OffsetCatchUpTimeout
 }
 
 // pausesOffsetSync reports whether the manifest declared the offset-sync baseline, which makes kcp pause the link

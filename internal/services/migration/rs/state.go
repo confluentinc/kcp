@@ -16,7 +16,6 @@ const (
 	StateFenced             = "fenced"
 	StateOffsetSyncPaused   = "offset_sync_paused"
 	StateFenceVerified      = "fence_verified"
-	StateOffsetsCopied      = "offsets_copied"
 	StateReversed           = "reversed"
 	StateSettled            = "settled"
 	StateSwitched           = "switched"
@@ -36,7 +35,6 @@ const (
 	// offset-sync baseline (spec.reversibleStaticMigration.consumerOffsetSync). EventRestoreOffsetSync runs unfenced,
 	// after the switch or straight after initialize on a rerun with only the restore or the mirrors back left.
 	EventPauseOffsetSync   = "pause_offset_sync"
-	EventCopyOffsets       = "copy_offsets"
 	EventRestoreOffsetSync = "restore_offset_sync"
 	// EventAwaitMirrors runs unfenced, after the switch or, when the route is already switched, straight after
 	// initialize: it waits, bounded, for the mirrors back to become ACTIVE. Clients are not affected by it.

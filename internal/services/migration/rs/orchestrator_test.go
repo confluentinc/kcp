@@ -432,7 +432,7 @@ func TestHandleStepFailure_PastTheLineKeepsFence(t *testing.T) {
 			edit: func(w *world, _ context.CancelFunc) {
 				w.target.Reverse = refusing("b", "mirror topic is not in a reversible state", -1)
 			},
-			wantSubmitted: true, wantState: StateOffsetsCopied,
+			wantSubmitted: true, wantState: StateFenceVerified,
 		},
 		{
 			name: "submitted: the answer to reverse-and-start is lost",
@@ -444,12 +444,12 @@ func TestHandleStepFailure_PastTheLineKeepsFence(t *testing.T) {
 					return nil, errors.New("connection reset by peer")
 				}
 			},
-			wantSubmitted: true, wantState: StateOffsetsCopied,
+			wantSubmitted: true, wantState: StateFenceVerified,
 		},
 		{
 			name:          "submitted: the reverse_accepted kill point",
 			env:           killpoint.AfterReverseAccepted,
-			wantSubmitted: true, wantState: StateOffsetsCopied,
+			wantSubmitted: true, wantState: StateFenceVerified,
 		},
 		{
 			name: "submitted: a settle read error",
@@ -691,7 +691,7 @@ func TestExecute_MissingDependenciesFailBeforeAnyStep(t *testing.T) {
 		err := o.Execute(context.Background(), planFixture(), testPolicy())
 
 		require.EqualError(t, err, "the reversible static migration is missing dependencies: "+
-			"Input.Route, Gather, ReadyToUnfence, Settled, MirrorsActive, SourceLink.Client, SourceLink.Config, TargetLink.Client, TargetLink.Config, SourceGroups, TargetGroups, GatewayService")
+			"Input.Route, Gather, ReadyToUnfence, Settled, MirrorsActive, SourceLink.Client, SourceLink.Config, TargetLink.Client, TargetLink.Config, GatewayService")
 		assert.Equal(t, StateUninitialized, o.fsm.Current())
 	})
 	t.Run("a link config without its link name", func(t *testing.T) {
@@ -731,8 +731,6 @@ func TestStoppedAt(t *testing.T) {
 		{StateOffsetSyncPaused, false, false, "fence applied, not verified"},
 		{StateFenceVerified, false, false, "fence applied, nothing reversed"},
 		{StateFenceVerified, false, true, "fence applied, reversal submitted, not finished"},
-		{StateOffsetsCopied, false, false, "fence applied, nothing reversed"},
-		{StateOffsetsCopied, false, true, "fence applied, reversal submitted, not finished"},
 		{StateReversed, false, true, "fence applied, reversal accepted, not settled"},
 		{StateSettled, false, true, "fence applied, topics reversed, route not switched"},
 		{StateSwitched, false, true, "route switched, mirrors back not confirmed"},

@@ -32,7 +32,7 @@ func TestTracing_StepSpansUnderTheRunSpan(t *testing.T) {
 	}
 	assert.Equal(t, []string{
 		"step.initialize", "step.wait_for_lags", "step.fence", "step.pause_offset_sync", "step.verify_fence",
-		"step.copy_offsets", "step.reverse", "step.await_settled", "step.switch", "step.restore_offset_sync",
+		"step.reverse", "step.await_settled", "step.switch", "step.restore_offset_sync",
 		"step.await_mirrors",
 	}, tracingtest.StepNames(tracingtest.Children(spans, runSpan)))
 	verify := tracingtest.Find(t, spans, "step.verify_fence")

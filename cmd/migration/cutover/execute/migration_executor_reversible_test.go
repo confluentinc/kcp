@@ -6,13 +6,11 @@ import (
 	"errors"
 	"os"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/confluentinc/kcp/internal/manifest"
 	"github.com/confluentinc/kcp/internal/services/clusterlink"
 	"github.com/confluentinc/kcp/internal/services/gateway"
-	"github.com/confluentinc/kcp/internal/services/groupoffsets"
 	"github.com/confluentinc/kcp/internal/services/migplan"
 	"github.com/confluentinc/kcp/internal/services/migplan/reconcile"
 	"github.com/confluentinc/kcp/internal/services/migration/migrun"
@@ -39,8 +37,6 @@ type reversibleWorld struct {
 	lag            int
 	fresh          *reconcile.Plan
 	builds, closes int
-	// sourceGroups replaces noGroupSide on the source when set.
-	sourceGroups *rs.GroupSide
 }
 
 func newReversibleWorld() *reversibleWorld {
@@ -62,10 +58,6 @@ func (w *reversibleWorld) services(g *manifest.GatewayMigration, _ *gateway.K8sS
 	link := func(l *rstest.Link, clusterID string) rs.LinkCopy {
 		return rs.LinkCopy{Client: l, Config: clusterlink.Config{RestEndpoint: "http://" + clusterID, ClusterID: clusterID, LinkName: in.LinkName}}
 	}
-	sourceGroups := noGroupSide()
-	if w.sourceGroups != nil {
-		sourceGroups = *w.sourceGroups
-	}
 	return reversibleServices{
 		deps: rs.Dependencies{
 			Input:  in,
@@ -79,34 +71,14 @@ func (w *reversibleWorld) services(g *manifest.GatewayMigration, _ *gateway.K8sS
 			MirrorsActive: func(context.Context, reconcile.Side, []string) (reconcile.Report, []string, error) {
 				return reconcile.Report{}, nil, nil
 			},
-			SourceLink:   link(w.source, in.SourceClusterID),
-			TargetLink:   link(w.target, in.TargetClusterID),
-			SourceGroups: sourceGroups,
-			TargetGroups: noGroupSide(),
+			SourceLink: link(w.source, in.SourceClusterID),
+			TargetLink: link(w.target, in.TargetClusterID),
 		},
 		close: func() error {
 			w.closes++
 			return nil
 		},
 	}, nil
-}
-
-var errNoGroupInScope = errors.New("no consumer group is in scope")
-
-// noGroupSide is a cluster's consumer groups that copy_offsets never reaches: the fresh plan names no in-scope group.
-func noGroupSide() rs.GroupSide {
-	return rs.GroupSide{
-		Fetchers:       func() (groupoffsets.GroupOffsetFetcher, func(), error) { return nil, nil, errNoGroupInScope },
-		Committers:     func() (groupoffsets.GroupCommitter, func(), error) { return nil, nil, errNoGroupInScope },
-		Topics:         func(context.Context) ([]string, error) { return nil, errNoGroupInScope },
-		HighWaterMarks: noMarks{},
-	}
-}
-
-type noMarks struct{}
-
-func (noMarks) GetMany(context.Context, []string) (map[string]map[int32]int64, error) {
-	return nil, errNoGroupInScope
 }
 
 func (w *reversibleWorld) deps() executorDependencies {
@@ -236,43 +208,6 @@ func TestRunReversibleBranch_WiresLagThreshold(t *testing.T) {
 	_, err := runReversibleBranchFor(t, ctx, g, w.deps())
 
 	require.NoError(t, err, "lag 5 is within a lagThreshold of 5, so the first poll passes")
-}
-
-type noOffsets struct{}
-
-func (noOffsets) CommittedOffsets(context.Context, string) (groupoffsets.Offsets, error) {
-	return nil, nil
-}
-
-func TestRunReversibleBranch_WiresOffsetSyncConcurrency(t *testing.T) {
-	groups := []string{"g1", "g2", "g3", "g4", "g5", "g6", "g7", "g8", "g9", "g10"}
-	for _, tc := range []struct {
-		name        string
-		concurrency int
-		want        int
-	}{
-		{"offsetSyncConcurrency from the manifest", 3, 3},
-		{"the built-in default when unset", 0, manifest.DefaultOffsetSyncConcurrency},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			g := loadReversible(t)
-			g.Spec.ReversibleStaticMigration.Policies.OffsetSyncConcurrency = tc.concurrency
-			w := newReversibleWorld()
-			w.fresh.Reversal.InScopeGroups = groups
-			var builds atomic.Int32
-			side := noGroupSide()
-			side.Fetchers = func() (groupoffsets.GroupOffsetFetcher, func(), error) {
-				builds.Add(1)
-				return noOffsets{}, nil, nil
-			}
-			w.sourceGroups = &side
-
-			_, err := runReversibleBranchFor(t, context.Background(), g, w.deps())
-
-			require.NoError(t, err)
-			assert.Equal(t, int32(tc.want), builds.Load(), "one fetcher per worker reading the bound side's %d groups", len(groups))
-		})
-	}
 }
 
 func TestRunReversibleBranch_BuildErrorNamesTheReversibleServices(t *testing.T) {

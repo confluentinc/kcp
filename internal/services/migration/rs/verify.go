@@ -76,7 +76,6 @@ func (a *RSActions) VerifyFence(ctx context.Context, config *migrun.MigrationCon
 		}
 	}
 
-	a.copyGroups = plan.Reversal.InScopeGroups
 	a.reporter.Success("Fence verified: the plan still holds")
 	return nil
 }

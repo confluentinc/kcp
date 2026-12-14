@@ -19,7 +19,7 @@ var baselines = map[string]reconcile.OffsetSyncBaseline{
 	"source disabled, target enabled": {Source: false, Target: true},
 }
 
-// requireOffsetSyncInvariant checks what a kcp-managed run leaves on the link, whatever it hit: kcp wrote only
+// requireOffsetSyncInvariant checks what a pausing run leaves on the link, whatever it hit: kcp wrote only
 // consumer.offset.sync.enable, the filters are untouched, and each copy holds its declared value, or kcp never wrote
 // it, unless the route still carries kcp's fence, the run said how to set it by hand, or the process died after the
 // switch (killedAfterSwitch). In those cases the next run's plan owes the restore: any copy off its declared value
@@ -49,20 +49,12 @@ func requireOffsetSyncInvariant(t *testing.T, w *world, run *testRun, baseline r
 	}
 }
 
-func kcpManagedRunWith(t *testing.T, baseline reconcile.OffsetSyncBaseline) (*world, *testRun) {
-	t.Helper()
-	res := planFixture()
-	w, run := kcpManagedRun(t, res)
-	run.a.deps.Input.OffsetSync = &baseline
-	return w, run
-}
-
-func TestExecute_KcpManaged_EveryFailureLeavesSyncAtBaselineOrSaysSo(t *testing.T) {
+func TestExecute_Pausing_EveryFailureLeavesSyncAtBaselineOrSaysSo(t *testing.T) {
 	for name, baseline := range baselines {
 		for _, step := range everyStep {
 			t.Run(name+"/fail at "+step, func(t *testing.T) {
 				t.Setenv(killpoint.FailEnvVar, step)
-				w, run := kcpManagedRunWith(t, baseline)
+				w, run := pausingRunWith(t, baseline)
 				require.Error(t, run.execute(context.Background(), planFixture()))
 				requireOffsetSyncInvariant(t, w, run, baseline, false)
 			})
@@ -70,13 +62,13 @@ func TestExecute_KcpManaged_EveryFailureLeavesSyncAtBaselineOrSaysSo(t *testing.
 		for _, state := range everyStateBeforeTheLast {
 			t.Run(name+"/cancel after "+state, func(t *testing.T) {
 				t.Setenv(killpoint.EnvVar, state)
-				w, run := kcpManagedRunWith(t, baseline)
+				w, run := pausingRunWith(t, baseline)
 				require.ErrorIs(t, run.execute(context.Background(), planFixture()), context.Canceled)
 				requireOffsetSyncInvariant(t, w, run, baseline, state == StateSwitched)
 			})
 		}
 		t.Run(name+"/completes", func(t *testing.T) {
-			w, run := kcpManagedRunWith(t, baseline)
+			w, run := pausingRunWith(t, baseline)
 			require.NoError(t, run.execute(context.Background(), planFixture()))
 			requireOffsetSyncInvariant(t, w, run, baseline, false)
 			assert.Equal(t, fmt.Sprint(baseline.Source), w.source.Configs[syncKey])
@@ -85,30 +77,30 @@ func TestExecute_KcpManaged_EveryFailureLeavesSyncAtBaselineOrSaysSo(t *testing.
 	}
 }
 
-func TestExecute_KcpManaged_DeclaredDisabledIsNeverTurnedOn(t *testing.T) {
+func TestExecute_Pausing_DeclaredDisabledIsNeverTurnedOn(t *testing.T) {
 	baseline := reconcile.OffsetSyncBaseline{Source: false, Target: true}
 	for _, step := range append([]string{""}, everyStep...) {
 		t.Run("fail at "+step, func(t *testing.T) {
 			if step != "" {
 				t.Setenv(killpoint.FailEnvVar, step)
 			}
-			w, run := kcpManagedRunWith(t, baseline)
+			w, run := pausingRunWith(t, baseline)
 			_ = run.execute(context.Background(), planFixture())
 			assert.NotContains(t, w.log.Filter("alter:"), "alter:source:"+syncKey+"=true")
 		})
 	}
 }
 
-func TestExecute_KcpManaged_PauseFailureRollsBackAndRestores(t *testing.T) {
+func TestExecute_Pausing_PauseFailureRollsBackAndRestores(t *testing.T) {
 	res := planFixture()
-	w, run := kcpManagedRun(t, res)
+	w, run := pausingRun(t, res)
 	w.target.AlterErrs = []error{errors.New("rest unavailable")}
 
 	err := run.execute(context.Background(), res)
 
 	require.ErrorContains(t, err, "setting "+syncKey+"=false on the target cluster (lkc-tgt)'s copy of the link")
 	assert.Equal(t, StateInitialized, run.state())
-	assert.Empty(t, w.log.Filter("reverse:", "commit:"))
+	assert.Empty(t, w.log.Filter("reverse:"))
 	log := w.log.Entries()
 	unfence := indexOf(t, log, "patch:route")
 	assert.Less(t, indexOf(t, log, "alter:source:"+syncKey+"=false"), unfence)
@@ -118,14 +110,14 @@ func TestExecute_KcpManaged_PauseFailureRollsBackAndRestores(t *testing.T) {
 	requireOffsetSyncInvariant(t, w, run, reconcile.OffsetSyncBaseline{Source: true, Target: true}, false)
 }
 
-func TestExecute_KcpManaged_PauseNeverConfirmedRollsBackAndRestores(t *testing.T) {
+func TestExecute_Pausing_PauseNeverConfirmedRollsBackAndRestores(t *testing.T) {
 	res := planFixture()
-	w, run := kcpManagedRun(t, res)
+	w, run := pausingRun(t, res)
 	w.target.StaleReads = 1 << 20
 
 	err := run.orch.Execute(context.Background(), res, Policy{PollInterval: time.Millisecond, OffsetSyncConfirmTimeout: 20 * time.Millisecond})
 
 	require.ErrorIs(t, err, ErrOffsetSyncNotPaused)
-	assert.Empty(t, w.log.Filter("reverse:", "commit:"))
+	assert.Empty(t, w.log.Filter("reverse:"))
 	requireOffsetSyncInvariant(t, w, run, reconcile.OffsetSyncBaseline{Source: true, Target: true}, false)
 }

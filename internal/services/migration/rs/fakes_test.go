@@ -27,13 +27,13 @@ func planFixture() *migplan.Result { return rstest.Plan("a", "b") }
 
 // everyStep is canonicalWorkflow's events, in order.
 var everyStep = []string{
-	EventInitialize, EventWaitForLags, EventFence, EventPauseOffsetSync, EventVerifyFence, EventCopyOffsets,
+	EventInitialize, EventWaitForLags, EventFence, EventPauseOffsetSync, EventVerifyFence,
 	EventReverse, EventAwaitSettled, EventSwitch, EventRestoreOffsetSync, EventAwaitMirrors,
 }
 
 // everyStateBeforeTheLast is every state a full run passes through before mirrored, in order.
 var everyStateBeforeTheLast = []string{
-	StateInitialized, StateLagsOK, StateFenced, StateOffsetSyncPaused, StateFenceVerified, StateOffsetsCopied,
+	StateInitialized, StateLagsOK, StateFenced, StateOffsetSyncPaused, StateFenceVerified,
 	StateReversed, StateSettled, StateSwitched, StateOffsetSyncRestored,
 }
 
@@ -50,10 +50,8 @@ type world struct {
 	mirrors        func(ctx context.Context, onto reconcile.Side, topics []string) (reconcile.Report, []string, error)
 	// rendered receives a verify_fence refusal.
 	rendered bytes.Buffer
-	// offsetSync is the input's declared baseline: kcp copies offsets when set.
+	// offsetSync is the input's declared baseline: kcp pauses the link's offset sync when set.
 	offsetSync *reconcile.OffsetSyncBaseline
-	// sourceGroups and targetGroups are each cluster's consumer groups.
-	sourceGroups, targetGroups *fakeGroups
 }
 
 // newWorld is a world planFixture runs through to the end in: a and b caught up on the target's copy, every
@@ -61,12 +59,10 @@ type world struct {
 func newWorld() *world {
 	log := &rstest.CallLog{}
 	return &world{
-		log:          log,
-		source:       &rstest.Link{Side: reconcile.SideSource, Log: log},
-		target:       &rstest.Link{Side: reconcile.SideTarget, Log: log, Lists: []rstest.ListResult{{Mirrors: rstest.MirrorsWithLag(0, "a", "b")}}},
-		plan:         rstest.Fresh(planFixture()),
-		sourceGroups: &fakeGroups{side: reconcile.SideSource, log: log, topics: []string{"a", "b"}},
-		targetGroups: &fakeGroups{side: reconcile.SideTarget, log: log, topics: []string{"a", "b"}},
+		log:    log,
+		source: &rstest.Link{Side: reconcile.SideSource, Log: log},
+		target: &rstest.Link{Side: reconcile.SideTarget, Log: log, Lists: []rstest.ListResult{{Mirrors: rstest.MirrorsWithLag(0, "a", "b")}}},
+		plan:   rstest.Fresh(planFixture()),
 	}
 }
 
@@ -115,11 +111,9 @@ func (w *world) deps() Dependencies {
 			}
 			return reconcile.Report{}, nil, nil
 		},
-		SourceLink:   LinkCopy{Client: w.source, Config: clusterlink.Config{RestEndpoint: "http://source", ClusterID: in.SourceClusterID, LinkName: in.LinkName}},
-		TargetLink:   LinkCopy{Client: w.target, Config: clusterlink.Config{RestEndpoint: "http://target", ClusterID: in.TargetClusterID, LinkName: in.LinkName}},
-		Out:          &w.rendered,
-		SourceGroups: w.sourceGroups.groupSide(),
-		TargetGroups: w.targetGroups.groupSide(),
+		SourceLink: LinkCopy{Client: w.source, Config: clusterlink.Config{RestEndpoint: "http://source", ClusterID: in.SourceClusterID, LinkName: in.LinkName}},
+		TargetLink: LinkCopy{Client: w.target, Config: clusterlink.Config{RestEndpoint: "http://target", ClusterID: in.TargetClusterID, LinkName: in.LinkName}},
+		Out:        &w.rendered,
 	}
 }
 

@@ -32,8 +32,7 @@ var canonicalWorkflow = []WorkflowStep{
 	{EventFence, "fencing route", StateLagsOK, StateFenced},
 	{EventPauseOffsetSync, "pausing consumer offset sync", StateFenced, StateOffsetSyncPaused},
 	{EventVerifyFence, "verifying fence", StateOffsetSyncPaused, StateFenceVerified},
-	{EventCopyOffsets, "copying consumer offsets", StateFenceVerified, StateOffsetsCopied},
-	{EventReverse, "reversing mirror topics", StateOffsetsCopied, StateReversed},
+	{EventReverse, "reversing mirror topics", StateFenceVerified, StateReversed},
 	{EventAwaitSettled, "waiting for the reversal to settle", StateReversed, StateSettled},
 	{EventSwitch, "switching route", StateSettled, StateSwitched},
 	{EventRestoreOffsetSync, restoreStepDescription, StateSwitched, StateOffsetSyncRestored},
@@ -92,7 +91,7 @@ func NewRSOrchestrator(config *migrun.MigrationConfig, actions *RSActions) *RSOr
 	}
 	events = append(events, fsm.EventDesc{
 		Name: EventAbortFence,
-		Src:  []string{StateFenced, StateOffsetSyncPaused, StateFenceVerified, StateOffsetsCopied},
+		Src:  []string{StateFenced, StateOffsetSyncPaused, StateFenceVerified},
 		Dst:  StateInitialized,
 	})
 
@@ -103,7 +102,6 @@ func NewRSOrchestrator(config *migrun.MigrationConfig, actions *RSActions) *RSOr
 		"before_" + EventFence:             o.onFence,
 		"before_" + EventVerifyFence:       o.onVerifyFence,
 		"before_" + EventPauseOffsetSync:   o.onPauseOffsetSync,
-		"before_" + EventCopyOffsets:       o.onCopyOffsets,
 		"before_" + EventRestoreOffsetSync: o.onRestoreOffsetSync,
 		"before_" + EventReverse:           o.onReverse,
 		"before_" + EventAwaitSettled:      o.onAwaitSettled,
@@ -385,7 +383,7 @@ func stoppedAt(state string, fencedAtStart, reverseSubmitted bool) string {
 		return "no fence applied"
 	case StateFenced, StateOffsetSyncPaused:
 		return "fence applied, not verified"
-	case StateFenceVerified, StateOffsetsCopied:
+	case StateFenceVerified:
 		if reverseSubmitted {
 			return "fence applied, reversal submitted, not finished"
 		}
@@ -467,12 +465,6 @@ func (o *RSOrchestrator) onVerifyFence(ctx context.Context, e *fsm.Event) {
 
 func (o *RSOrchestrator) onPauseOffsetSync(ctx context.Context, e *fsm.Event) {
 	if err := o.actions.PauseOffsetSync(ctx, execParamsFromEvent(e).policy); err != nil {
-		e.Cancel(err)
-	}
-}
-
-func (o *RSOrchestrator) onCopyOffsets(ctx context.Context, e *fsm.Event) {
-	if err := o.actions.CopyOffsets(ctx, o.config, execParamsFromEvent(e).policy); err != nil {
 		e.Cancel(err)
 	}
 }
