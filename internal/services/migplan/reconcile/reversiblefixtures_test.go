@@ -60,14 +60,13 @@ func healthyCopy(remote string, rows map[string]MirrorRow) LinkCopy {
 		rows = map[string]MirrorRow{}
 	}
 	return LinkCopy{
-		Found:             true,
-		LinkID:            "link-1",
-		RemoteClusterID:   remote,
-		LinkError:         "NO_ERROR",
-		Mode:              "BIDIRECTIONAL",
-		OffsetSyncEnabled: true,
-		GroupFilters:      starFilter,
-		Rows:              rows,
+		Found:           true,
+		LinkID:          "link-1",
+		RemoteClusterID: remote,
+		LinkError:       "NO_ERROR",
+		Mode:            "BIDIRECTIONAL",
+		GroupFilters:    starFilter,
+		Rows:            rows,
 	}
 }
 

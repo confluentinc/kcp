@@ -10,6 +10,9 @@ const (
 	FailFast
 	SwitchOnly   // resume: already promoted (STOPPED) but not yet switched → switch only
 	AwaitStopped // resume: promotion in flight (PENDING_STOPPED) → await STOPPED, then switch
+	// MirrorSettling (reversible only): writable where the unfenced route points, but the other side does not
+	// mirror it yet (PENDING_MIRROR) → no gateway change, only wait for the mirror to become ACTIVE.
+	MirrorSettling
 )
 
 func (v Verdict) String() string {
@@ -24,6 +27,8 @@ func (v Verdict) String() string {
 		return "switch-only"
 	case AwaitStopped:
 		return "await-stopped"
+	case MirrorSettling:
+		return "mirror-settling"
 	default:
 		return "unknown"
 	}
@@ -82,13 +87,19 @@ type PreconditionResult struct {
 }
 
 type Report struct {
-	Preconditions []PreconditionResult
-	Migratable    []TopicVerdict
-	Unchanged     []TopicVerdict
-	SwitchOnly    []TopicVerdict // resume: already promoted, needs switching only
-	AwaitStopped  []TopicVerdict // resume: promotion in flight, await STOPPED then switch
-	FailFast      []TopicVerdict
-	Warnings      []string
+	Preconditions  []PreconditionResult
+	Migratable     []TopicVerdict
+	Unchanged      []TopicVerdict
+	SwitchOnly     []TopicVerdict // resume: already promoted, needs switching only
+	AwaitStopped   []TopicVerdict // resume: promotion in flight, await STOPPED then switch
+	MirrorSettling []TopicVerdict // reversible: switched, the mirror back is not ACTIVE yet
+	FailFast       []TopicVerdict
+	Warnings       []string
+
+	// Stuck is set only by the reversible per-topic unfence checks (CheckSettled, CheckReadyToUnfence,
+	// CheckMirrorsActive): every refused topic the link is not moving toward the side checked, so waiting alone may
+	// not clear it.
+	Stuck []StuckTopic
 
 	// RestoreOffsetSync is true when this static run must set the link's
 	// consumer offset sync back to the manifest's baseline after the switch:

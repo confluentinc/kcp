@@ -42,6 +42,12 @@ spec:
         - name: cc
           clusterId: LKsbYRvfTM-TVXKjdjgdxA
     writableOn: cc
+    # setup.sh turns consumer offset sync on for both copies of rev-link.
+    consumerOffsetSync:
+      pause: true
+      baseline:
+        source: enabled
+        target: enabled
     topicGroup:
       - topics:
           - rev.a

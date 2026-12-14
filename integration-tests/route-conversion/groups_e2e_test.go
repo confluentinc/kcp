@@ -3,14 +3,12 @@
 package routeconversion
 
 import (
-	"crypto/tls"
-	"errors"
-	"sort"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/IBM/sarama"
+	"github.com/confluentinc/kcp/integration-tests/e2ekit"
 	"github.com/confluentinc/kcp/internal/client"
 	"github.com/stretchr/testify/require"
 )
@@ -30,46 +28,24 @@ func (c cluster) String() string {
 	return "destination"
 }
 
-func (e *env) bootstrap(c cluster) string {
+// kafka is c as the shared harness addresses it.
+func (e *env) kafka(c cluster) e2ekit.Cluster {
 	if c == sourceCluster {
-		return e.sourceBootstrap
+		return e2ekit.Cluster{Name: c.String(), Bootstrap: e.sourceBootstrap, ClientID: "kcp-route-conversion-e2e"}
 	}
-	return e.destBootstrap
+	return e2ekit.Cluster{Name: c.String(), Bootstrap: e.destBootstrap, SASLUser: e.saslUser, SASLPassword: e.saslPassword, ClientID: "kcp-route-conversion-e2e"}
 }
 
-// groupClient is kcp's own consumer-group client for c, closed when the test ends.
 func (e *env) groupClient(t *testing.T, c cluster) *client.ConsumerGroupClient {
 	t.Helper()
-	opt := client.WithUnauthenticatedPlaintextAuth()
-	if c == destCluster {
-		opt = client.WithSASLPlainAuth(e.saslUser, e.saslPassword, "", true)
-	}
-	gc, err := client.NewConsumerGroupClient([]string{e.bootstrap(c)}, "", opt)
-	require.NoErrorf(t, err, "connect a consumer-group client to the %s", c)
-	t.Cleanup(func() { _ = gc.Close() })
-	return gc
+	return e.kafka(c).GroupClient(t)
 }
 
-// admin is a plain sarama admin for what kcp's client doesn't do: delete groups,
-// read an offset's leader epoch, create a topic. Closed when the test ends.
+// admin is for what kcp's client doesn't do: delete groups, read an offset's
+// leader epoch, create a topic.
 func (e *env) admin(t *testing.T, c cluster) sarama.ClusterAdmin {
 	t.Helper()
-	cfg := sarama.NewConfig()
-	cfg.Version = sarama.V3_8_0_0
-	cfg.ClientID = "kcp-route-conversion-e2e"
-	if c == destCluster {
-		cfg.Net.SASL.Enable = true
-		cfg.Net.SASL.Mechanism = sarama.SASLTypePlaintext
-		cfg.Net.SASL.User = e.saslUser
-		cfg.Net.SASL.Password = e.saslPassword
-		cfg.Net.TLS.Enable = true
-		// The destination's certificate is signed by setup's throwaway CA.
-		cfg.Net.TLS.Config = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // test-only cluster
-	}
-	a, err := sarama.NewClusterAdmin([]string{e.bootstrap(c)}, cfg)
-	require.NoErrorf(t, err, "connect an admin client to the %s", c)
-	t.Cleanup(func() { _ = a.Close() })
-	return a
+	return e.kafka(c).Admin(t)
 }
 
 // offsets is one group's committed offsets: topic -> partition -> offset.
@@ -111,40 +87,13 @@ func (e *env) sourceOffsets(t *testing.T, group string) offsets {
 	t.Helper()
 	gc := e.groupClient(t, sourceCluster)
 	var got offsets
-	err := retryWhileCoordinatorLoads(func() error {
+	err := e2ekit.RetryWhileCoordinatorLoads(func() error {
 		var err error
 		got, err = gc.CommittedOffsets(t.Context(), group)
 		return err
 	})
 	require.NoErrorf(t, err, "read %s's offsets on the source", group)
 	return got
-}
-
-// coordinatorLoadWait bounds how long an offset read waits for a group
-// coordinator that is moving or still loading __consumer_offsets. A freshly
-// built cluster creates that topic on its first group request and answers
-// COORDINATOR_LOAD_IN_PROGRESS until it has loaded.
-const coordinatorLoadWait = 60 * time.Second
-
-// coordinatorLoading reports whether err only says the group coordinator is
-// not ready yet.
-func coordinatorLoading(err error) bool {
-	return errors.Is(err, sarama.ErrOffsetsLoadInProgress) ||
-		errors.Is(err, sarama.ErrNotCoordinatorForConsumer) ||
-		errors.Is(err, sarama.ErrConsumerCoordinatorNotAvailable)
-}
-
-// retryWhileCoordinatorLoads runs read until it succeeds, fails with any other
-// error, or coordinatorLoadWait passes; it returns the last error.
-func retryWhileCoordinatorLoads(read func() error) error {
-	deadline := time.Now().Add(coordinatorLoadWait)
-	for {
-		err := read()
-		if err == nil || !coordinatorLoading(err) || time.Now().After(deadline) {
-			return err
-		}
-		time.Sleep(2 * time.Second)
-	}
 }
 
 // destOffset is one destination commit as an OffsetFetch v7 returns it.
@@ -160,14 +109,14 @@ func (e *env) destOffsets(t *testing.T, group string) map[string]map[int32]destO
 	t.Helper()
 	admin := e.admin(t, destCluster)
 	var resp *sarama.OffsetFetchResponse
-	err := retryWhileCoordinatorLoads(func() error {
+	err := e2ekit.RetryWhileCoordinatorLoads(func() error {
 		var err error
 		if resp, err = admin.ListConsumerGroupOffsets(group, nil); err != nil {
 			return err
 		}
 		for _, parts := range resp.Blocks {
 			for _, b := range parts {
-				if coordinatorLoading(b.Err) {
+				if e2ekit.CoordinatorLoading(b.Err) {
 					return b.Err
 				}
 			}
@@ -220,58 +169,18 @@ func (e *env) requireNoDestOffsets(t *testing.T, seeds []seed, why string) {
 	}
 }
 
-// deleteAllGroups deletes every consumer group on c. A group whose members are
-// still leaving is retried until the deadline.
+// deleteAllGroups deletes every consumer group on c and asserts none is left.
 func (e *env) deleteAllGroups(t *testing.T, c cluster) {
 	t.Helper()
-	listing, err := e.groupClient(t, c).ListGroupsAllBrokers(t.Context())
-	require.NoErrorf(t, err, "list the %s's groups", c)
-	admin := e.admin(t, c)
-	deadline := time.Now().Add(90 * time.Second)
-	for _, l := range listing {
-		for {
-			err := admin.DeleteConsumerGroup(l.GroupID)
-			if err == nil || errors.Is(err, sarama.ErrGroupIDNotFound) {
-				break
-			}
-			if errors.Is(err, sarama.ErrNonEmptyGroup) && time.Now().Before(deadline) {
-				time.Sleep(2 * time.Second)
-				continue
-			}
-			require.NoErrorf(t, err, "delete group %s on the %s", l.GroupID, c)
-		}
-	}
-	after, err := e.groupClient(t, c).ListGroupsAllBrokers(t.Context())
-	require.NoError(t, err)
-	var left []string
-	for _, l := range after {
-		left = append(left, l.GroupID)
-	}
-	sort.Strings(left)
-	require.Emptyf(t, left, "every group on the %s must be gone", c)
+	e.kafka(c).DeleteAllGroups(t)
+	e.kafka(c).RequireNoGroups(t)
 }
 
 // waitGroupState waits until group on c has the given state (case-insensitive)
 // and at least members members.
 func (e *env) waitGroupState(t *testing.T, c cluster, group, state string, members int, timeout time.Duration) {
 	t.Helper()
-	gc := e.groupClient(t, c)
-	var lastErr error
-	deadline := time.Now().Add(timeout)
-	for {
-		ds, err := gc.DescribeGroups([]string{group})
-		switch {
-		case err != nil:
-			lastErr = err
-			t.Logf("poll (group %s): transient describe error, retrying: %v", group, err)
-		case len(ds) == 1 && strings.EqualFold(ds[0].State, state) && len(ds[0].Members) >= members:
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("group %s on the %s must reach %s with %d member(s) within %s; last read error: %v", group, c, state, members, timeout, lastErr)
-		}
-		time.Sleep(time.Second)
-	}
+	e.kafka(c).WaitGroupState(t, group, state, members, timeout)
 }
 
 // waitListedGroup waits until c's group listing (ListGroups, what kcp's

@@ -6,6 +6,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/confluentinc/kcp/integration-tests/e2ekit"
 	"github.com/confluentinc/kcp/internal/services/migration/d2s"
 	"github.com/confluentinc/kcp/internal/services/migration/killpoint"
 	"github.com/stretchr/testify/require"
@@ -35,7 +36,7 @@ func runUnfencingRollback(t *testing.T, name, step, reason string) {
 	mani, id := e.writeManifest(t, "rollback-"+name, minDetect)
 	e.snapshot(t, ctx, "before", "BEFORE (expect the post-TBM route)", seeds)
 
-	out, err := e.execute(t, "kcp-run-1-fails.log", mani, failAt(step), nil)
+	out, err := e.Execute(t, "kcp-run-1-fails.log", mani, e2ekit.FailAt(step), nil)
 	requireFailedAt(t, out, err, step)
 	require.Contains(t, out, reason)
 	require.Contains(t, out, gatewayUnfenced)
@@ -43,8 +44,8 @@ func runUnfencingRollback(t *testing.T, name, step, reason string) {
 	e.requirePostTBM(t, ctx, "after the rollback")
 	e.requireNoDestOffsets(t, seeds, "a rolled-back run")
 
-	out, err = e.execute(t, "kcp-run-2-rerun.log", mani, nil, nil)
-	requireCompleted(t, out, err, id)
+	out, err = e.Execute(t, "kcp-run-2-rerun.log", mani, nil, nil)
+	conversion.RequireCompleted(t, out, err, id)
 	e.requireConvertedRoute(t, ctx, security)
 	e.requireSynced(t, seeds)
 	t.Logf("\nRESULT: %s failed, the fence came off, and a plain re-run converted the route.", step)
@@ -68,7 +69,7 @@ func TestRollback_FailAtSwitchKeepsFence(t *testing.T) {
 	security := e.liveRoute(t, ctx)["security"]
 	mani, id := e.writeManifest(t, "rollback-switch", minDetect)
 
-	out, err := e.execute(t, "kcp-run-1-fails.log", mani, failAt(d2s.EventSwitch), nil)
+	out, err := e.Execute(t, "kcp-run-1-fails.log", mani, e2ekit.FailAt(d2s.EventSwitch), nil)
 	requireFailedAt(t, out, err, d2s.EventSwitch)
 	require.Contains(t, out, "Switch failed — keeping the fence: the static route never reached the Gateway CR")
 	require.NotContains(t, out, gatewayUnfenced)
@@ -76,8 +77,8 @@ func TestRollback_FailAtSwitchKeepsFence(t *testing.T) {
 	e.requireFenced(t, ctx, "a failed switch keeps the fence")
 	e.requireSynced(t, seeds)
 
-	out, err = e.execute(t, "kcp-run-2-rerun.log", mani, nil, nil)
-	requireCompleted(t, out, err, id)
+	out, err = e.Execute(t, "kcp-run-2-rerun.log", mani, nil, nil)
+	conversion.RequireCompleted(t, out, err, id)
 	e.requireConvertedRoute(t, ctx, security)
 	e.requireSynced(t, seeds)
 	t.Logf("\nRESULT: the failed switch kept the fence and a plain re-run finished the conversion.")
@@ -94,11 +95,11 @@ func TestRollback_FailAtFenceOnRerunRemovesEarlierFence(t *testing.T) {
 	security := e.liveRoute(t, ctx)["security"]
 	mani, id := e.writeManifest(t, "rollback-refence", minDetect)
 
-	out, err := e.execute(t, "kcp-run-1-interrupted.log", mani, cancelAfter(d2s.StateFenced), nil)
-	requireInterrupted(t, out, err)
+	out, err := e.Execute(t, "kcp-run-1-interrupted.log", mani, e2ekit.CancelAfter(d2s.StateFenced), nil)
+	e2ekit.RequireInterrupted(t, out, err)
 	e.requireFenced(t, ctx, "interrupted after the fence step")
 
-	out, err = e.execute(t, "kcp-run-2-fails.log", mani, failAt(d2s.EventFence), nil)
+	out, err = e.Execute(t, "kcp-run-2-fails.log", mani, e2ekit.FailAt(d2s.EventFence), nil)
 	requireFailedAt(t, out, err, d2s.EventFence)
 	require.Contains(t, out, "Fencing route failed — attempting to remove the fence")
 	require.Contains(t, out, gatewayUnfenced)
@@ -106,8 +107,8 @@ func TestRollback_FailAtFenceOnRerunRemovesEarlierFence(t *testing.T) {
 	e.requirePostTBM(t, ctx, "the earlier run's fence must be removed")
 	e.requireNoDestOffsets(t, seeds, "nothing was synced")
 
-	out, err = e.execute(t, "kcp-run-3-rerun.log", mani, nil, nil)
-	requireCompleted(t, out, err, id)
+	out, err = e.Execute(t, "kcp-run-3-rerun.log", mani, nil, nil)
+	conversion.RequireCompleted(t, out, err, id)
 	e.requireConvertedRoute(t, ctx, security)
 	e.requireSynced(t, seeds)
 	t.Logf("\nRESULT: a re-run failing at its fence step removed the earlier run's fence, and run 3 converted the route.")

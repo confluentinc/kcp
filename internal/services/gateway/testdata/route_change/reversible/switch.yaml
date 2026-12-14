@@ -1,0 +1,16 @@
+route:
+  mode: static
+  name: migration-route
+  security:
+    cluster:
+      cc:
+        authentication:
+          secretRef: cc-redundant-auth
+        secretStore: vault
+      cp:
+        authentication:
+          secretRef: cp-redundant-auth
+        secretStore: vault
+  streamingDomain:
+    bootstrapServerId: CC
+    name: cc
