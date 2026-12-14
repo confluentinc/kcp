@@ -171,55 +171,15 @@ DEST_CLUSTER_ID="$(k get kafka destination-kafka -o jsonpath='{.status.clusterID
 # --- Gateway (dynamic, hot reload, swap auth to the destination) ---
 e2e_stage_swap_auth_secrets
 echo "Rendering + applying the gateway CR (post-TBM route)..."
-GATEWAY_CR="${RENDERED_DIR}/gateway-route-conversion.yaml"
 LINK_TOPICS_FLOW="$(printf '%s, ' "${LINK_TOPICS[@]}")"; LINK_TOPICS_FLOW="${LINK_TOPICS_FLOW%, }"
-sed -e "s/__GATEWAY_NAME__/${GATEWAY_NAME}/g" \
-    -e "s/__REPLICAS__/${GATEWAY_REPLICAS}/g" \
-    -e "s|__GATEWAY_IMAGE__|${GATEWAY_IMAGE}|g" \
-    -e "s|__INIT_IMAGE__|${INIT_IMAGE}|g" \
-    -e "s/__ROUTE_NAME__/${ROUTE_NAME}/g" \
+e2e_deploy_gateway "${TEMPLATES_DIR}/gateway-route-conversion.yaml" \
     -e "s|__SOURCE_BOOTSTRAP__|${SOURCE_BOOTSTRAP}|g" \
     -e "s|__DEST_BOOTSTRAP__|${DEST_BOOTSTRAP}|g" \
-    -e "s/__LINK_TOPICS__/${LINK_TOPICS_FLOW}/g" \
-    "${TEMPLATES_DIR}/gateway-route-conversion.yaml" > "${GATEWAY_CR}"
-k apply -f "${GATEWAY_CR}"
-echo "Waiting for ${GATEWAY_REPLICAS} gateway pod(s) to be Ready..."
-wait_for_pods "app=${GATEWAY_NAME}"
-echo "Checking the gateway accepted the licence..."
-if k logs -l "app=${GATEWAY_NAME}" --tail=-1 2>/dev/null | grep -qi "Hot-reload feature is not enabled"; then
-  echo "FATAL: gateway reports 'Hot-reload feature is not enabled' — licence not accepted as Enterprise." >&2
-  exit 1
-fi
-echo "  ✓ no trial-mode hot-reload warning in gateway logs"
+    -e "s/__LINK_TOPICS__/${LINK_TOPICS_FLOW}/g"
 
-# --- Client truststore: trust the gateway's self-signed client-tls certificate ---
-echo "Building the client truststore from the gateway keystore..."
-TRUST_DIR="$(mktemp -d)"
-k get secret client-tls -o 'jsonpath={.data.keystore\.jks}' | base64 -d > "${TRUST_DIR}/keystore.jks"
-keytool -exportcert -alias gateway -keystore "${TRUST_DIR}/keystore.jks" -storepass changeit \
-  -rfc -file "${TRUST_DIR}/gateway.pem" >/dev/null 2>&1
-keytool -importcert -noprompt -alias gateway -file "${TRUST_DIR}/gateway.pem" \
-  -keystore "${TRUST_DIR}/truststore.jks" -storepass changeit -storetype JKS >/dev/null 2>&1
-apply_secret rc-gw-truststore --from-file=truststore.jks="${TRUST_DIR}/truststore.jks"
-rm -rf "${TRUST_DIR}"
-
-# --- Runner pod: hostAliases point the route's SNI names at the gateway Service ---
-GATEWAY_IP=""
-for _ in $(seq 1 60); do
-  GATEWAY_IP="$(k get svc "${GATEWAY_NAME}" -o jsonpath='{.spec.clusterIP}' 2>/dev/null || true)"
-  [ -n "${GATEWAY_IP}" ] && break
-  sleep 5
-done
-[ -n "${GATEWAY_IP}" ] || { echo "FATAL: gateway Service ${GATEWAY_NAME} has no ClusterIP" >&2; exit 1; }
-echo "Deploying the ${RUNNER} pod (gateway Service ${GATEWAY_IP})..."
-sed -e "s/__GATEWAY_IP__/${GATEWAY_IP}/g" "${TEMPLATES_DIR}/rc-runner.yaml" > "${RENDERED_DIR}/rc-runner.yaml"
-kubectl --context "${PROFILE}" apply -f "${RENDERED_DIR}/rc-runner.yaml"
-wait_for_pods "app=${RUNNER}"
-for tool in python3 curl kafka-console-producer kafka-get-offsets kafka-topics kafka-verifiable-producer kafka-verifiable-consumer; do
-  k exec "${RUNNER}" -- sh -c "command -v ${tool}" >/dev/null 2>&1 || {
-    echo "FATAL: ${tool} is not on the PATH of the ${RUNNER} image (cp-server:${CP_SERVER_TAG})" >&2; exit 1; }
-done
-echo "  ✓ ${RUNNER} has python3, curl and the Kafka client tools"
+e2e_create_gateway_truststore rc-gw-truststore
+e2e_deploy_runner "${TEMPLATES_DIR}/rc-runner.yaml" \
+  python3 curl kafka-console-producer kafka-get-offsets kafka-topics kafka-verifiable-producer kafka-verifiable-consumer
 
 # --- Records on every link topic, before promotion ---
 # Keyed records spread over every partition (murmur2 of k0..k299 is fixed, so the
@@ -230,13 +190,7 @@ for t in "${LINK_TOPICS[@]}"; do
     | k exec -i "${RUNNER}" -- kafka-console-producer --bootstrap-server "${SOURCE_BOOTSTRAP}" \
         --topic "${t}" --property parse.key=true --property key.separator=: >/dev/null
 done
-for t in "${LINK_TOPICS[@]}"; do
-  offsets="$(k exec "${RUNNER}" -- kafka-get-offsets --bootstrap-server "${SOURCE_BOOTSTRAP}" --topic "${t}" 2>/dev/null)"
-  echo "${offsets}" | awk -F: -v min="${MIN_PARTITION_RECORDS}" -v t="${t}" '
-    NF == 3 { n++; if ($3 < min) { print "FATAL: " t " partition " $2 " has only " $3 " records" > "/dev/stderr"; bad = 1 } }
-    END { if (n == 0) { print "FATAL: no offsets read for " t > "/dev/stderr"; bad = 1 } exit bad }'
-done
-echo "  ✓ every link-topic partition holds at least ${MIN_PARTITION_RECORDS} records"
+e2e_require_min_records "${SOURCE_BOOTSTRAP}" "${MIN_PARTITION_RECORDS}" "${LINK_TOPICS[@]}"
 
 # --- Block reconcile once mirrors are visible over REST (from migration/setup.sh) ---
 mirrors_url="${REST_ENDPOINT}/kafka/v3/clusters/${DEST_CLUSTER_ID}/links/${CLUSTER_LINK_NAME}/mirrors"
@@ -264,46 +218,16 @@ done
 [ "${stopped:-0}" -ge "${LINK_TOPIC_COUNT}" ] || { echo "FATAL: only ${stopped} of ${LINK_TOPIC_COUNT} mirrors reached STOPPED" >&2; exit 1; }
 echo "  ✓ every link mirror is STOPPED"
 
-# --- Prove clients can talk through the gateway (metadata call) ---
-echo "Listing topics through the gateway (${GATEWAY_BOOTSTRAP})..."
-k exec "${RUNNER}" -- sh -c 'printf "security.protocol=SSL\nssl.truststore.location=/etc/rc-gw-trust/truststore.jks\nssl.truststore.password=changeit\n" > /workspace/gw-client.properties'
-listed="$(k exec "${RUNNER}" -- kafka-topics --bootstrap-server "${GATEWAY_BOOTSTRAP}" \
-  --command-config /workspace/gw-client.properties --list 2>/dev/null || true)"
-echo "${listed}" | grep -qx "$(topic_name 1)" || {
-  echo "FATAL: a metadata call through the gateway did not list $(topic_name 1); got:" >&2
-  echo "${listed}" >&2
-  exit 1; }
-echo "  ✓ metadata through the gateway lists the link topics"
-
-# Credentials are files, not inline blocks; run.sh copies them into the runner.
-printf 'unauthenticated_plaintext: {}\n' > "${RENDERED_DIR}/source-creds.yaml"
-printf 'sasl_plain:\n  username: "%s"\n  password: "%s"\n  tls: true\ninsecure_skip_tls_verify: true\n' \
-  "${DEST_SASL_USER}" "${DEST_SASL_PASSWORD}" > "${RENDERED_DIR}/dest-kafka-creds.yaml"
-printf 'api_key: "%s"\napi_secret: "%s"\n' \
-  "${DEST_SASL_USER}" "${DEST_SASL_PASSWORD}" > "${RENDERED_DIR}/link-creds.yaml"
-chmod 600 "${RENDERED_DIR}"/*-creds.yaml
-
-# --- Write .env (no secrets: the SASL password lives only in the k8s Secret) ---
-{
-  echo "# Generated by setup.sh - do not edit. Contains no secrets."
-  echo "KCP_RC_KUBE_CONTEXT=${PROFILE}"
-  echo "KCP_RC_NAMESPACE=${NAMESPACE}"
-  echo "KCP_RC_RUNNER_POD=${RUNNER}"
-  echo "KCP_RC_GATEWAY_NAME=${GATEWAY_NAME}"
-  echo "KCP_RC_ROUTE_NAME=${ROUTE_NAME}"
-  echo "KCP_RC_SOURCE_DOMAIN=${SOURCE_DOMAIN}"
-  echo "KCP_RC_SOURCE_BOOTSTRAP_ID=${SOURCE_BOOTSTRAP_ID}"
-  echo "KCP_RC_DEST_DOMAIN=${DEST_DOMAIN}"
-  echo "KCP_RC_DEST_BOOTSTRAP_ID=${DEST_BOOTSTRAP_ID}"
-  echo "KCP_RC_SOURCE_BOOTSTRAP=${SOURCE_BOOTSTRAP}"
-  echo "KCP_RC_DEST_BOOTSTRAP=${DEST_BOOTSTRAP}"
-  echo "KCP_RC_GATEWAY_BOOTSTRAP=${GATEWAY_BOOTSTRAP}"
-  echo "KCP_RC_REST_ENDPOINT=${REST_ENDPOINT}"
-  echo "KCP_RC_DEST_CLUSTER_ID=${DEST_CLUSTER_ID}"
-  echo "KCP_RC_CLUSTER_LINK_NAME=${CLUSTER_LINK_NAME}"
-  echo "KCP_RC_TOPIC_PREFIX=${TOPIC_PREFIX}"
-  echo "KCP_RC_ORPHAN_TOPIC=${ORPHAN_TOPIC}"
-} > "${ENV_FILE}"
+e2e_check_gateway_metadata /etc/rc-gw-trust/truststore.jks "$(topic_name 1)"
+e2e_write_credential_files
+e2e_write_env_file KCP_RC \
+  "KUBE_CONTEXT=${PROFILE}" "NAMESPACE=${NAMESPACE}" "RUNNER_POD=${RUNNER}" \
+  "GATEWAY_NAME=${GATEWAY_NAME}" "ROUTE_NAME=${ROUTE_NAME}" \
+  "SOURCE_DOMAIN=${SOURCE_DOMAIN}" "SOURCE_BOOTSTRAP_ID=${SOURCE_BOOTSTRAP_ID}" \
+  "DEST_DOMAIN=${DEST_DOMAIN}" "DEST_BOOTSTRAP_ID=${DEST_BOOTSTRAP_ID}" \
+  "SOURCE_BOOTSTRAP=${SOURCE_BOOTSTRAP}" "DEST_BOOTSTRAP=${DEST_BOOTSTRAP}" "GATEWAY_BOOTSTRAP=${GATEWAY_BOOTSTRAP}" \
+  "REST_ENDPOINT=${REST_ENDPOINT}" "DEST_CLUSTER_ID=${DEST_CLUSTER_ID}" \
+  "CLUSTER_LINK_NAME=${CLUSTER_LINK_NAME}" "TOPIC_PREFIX=${TOPIC_PREFIX}" "ORPHAN_TOPIC=${ORPHAN_TOPIC}"
 
 echo ""
 echo "=== Setup complete ==="
