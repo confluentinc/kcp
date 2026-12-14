@@ -42,6 +42,12 @@ const EnvVar = "KCP_TEST_CANCEL_AFTER"
 // PENDING_STOPPED — the state a resume must handle without re-promoting.
 const AfterPromoteAccepted = "promote_accepted"
 
+// AfterReverseAccepted is an intra-step checkpoint (not an FSM state name): it
+// fires inside the reverse loop right after the first reverse-and-start request
+// that accepted any topic, before the reversal is confirmed settled, leaving
+// mirrors mid-reversal on both copies of the link.
+const AfterReverseAccepted = "reverse_accepted"
+
 // ShouldCancelAfter reports whether the run should cancel itself now that the
 // given checkpoint has been reached. It is true only when EnvVar is set to
 // exactly this checkpoint; unset or any other value is false.

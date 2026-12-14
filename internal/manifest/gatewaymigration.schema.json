@@ -27,11 +27,21 @@
           "properties": {
             "type": {
               "type": "string",
-              "description": "Source Kafka flavour. Gates authentication: iam is msk-only.",
+              "description": "Source Kafka flavour. Gates authentication: iam is msk-only. confluent-platform and confluent-cloud are for reversibleStaticMigration only.",
               "enum": [
                 "msk",
-                "apache-kafka"
+                "apache-kafka",
+                "confluent-platform",
+                "confluent-cloud"
               ]
+            },
+            "clusterId": {
+              "type": "string",
+              "description": "Source cluster ID, checked against the cluster kcp reads over the Kafka protocol and against the target copy of the cluster link. Required for reversibleStaticMigration, and refused with any other section."
+            },
+            "restEndpoint": {
+              "type": "string",
+              "description": "REST endpoint of the source cluster, used to read the source copy of a bidirectional cluster link. Required for reversibleStaticMigration, and refused with any other section."
             },
             "bootstrapServers": {
               "type": [
@@ -130,6 +140,10 @@
             "linkCredentials": {
               "type": "string",
               "description": "Path to the cluster-link REST credentials file (api_key/api_secret, basic, bearer, or mtls) that calls the destination Admin REST API to drive the link (status, list/promote mirror topics). Always required; it is never derived from the Kafka leg."
+            },
+            "sourceLinkCredentials": {
+              "type": "string",
+              "description": "Path to the REST credentials file (api_key/api_secret, basic, bearer, or mtls) for the source cluster's Admin REST API, which reads the source copy of a bidirectional cluster link. Required for reversibleStaticMigration, and refused with any other section; it is never derived from another field."
             }
           },
           "required": [
@@ -292,7 +306,7 @@
               "additionalProperties": false
             }
           },
-          "description": "Declares a static (all-at-once) migration: every selected topic cuts over together across a static route. The live route must be static. Exactly one of staticMigration, dynamicMigration or dynamicToStaticConversion is required.",
+          "description": "Declares a static (all-at-once) migration: every selected topic cuts over together across a static route. The live route must be static. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion or reversibleStaticMigration is required.",
           "required": [
             "route",
             "topicGroup"
@@ -404,7 +418,7 @@
               "additionalProperties": false
             }
           },
-          "description": "Declares a dynamic (topic-based) migration: topics cut over incrementally across a dynamic route, promoting mirror topics at zero lag. The live route must be dynamic. Exactly one of staticMigration, dynamicMigration or dynamicToStaticConversion is required.",
+          "description": "Declares a dynamic (topic-based) migration: topics cut over incrementally across a dynamic route, promoting mirror topics at zero lag. The live route must be dynamic. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion or reversibleStaticMigration is required.",
           "required": [
             "route",
             "topicGroup"
@@ -464,9 +478,190 @@
               "additionalProperties": false
             }
           },
-          "description": "Declares a dynamic-to-static route conversion: after every topic on the cluster link has been migrated, convert the dynamic route to a static route bound to route.targetStreamingDomain, carrying consumer-group offsets across. The cluster link is the scope, with no topic selection: every mirror topic on the link must be promoted and routed to the target, and every source consumer group must have committed only on link topics, or the run is refused. Exactly one of staticMigration, dynamicMigration or dynamicToStaticConversion is required.",
+          "description": "Declares a dynamic-to-static route conversion: after every topic on the cluster link has been migrated, convert the dynamic route to a static route bound to route.targetStreamingDomain, carrying consumer-group offsets across. The cluster link is the scope, with no topic selection: every mirror topic on the link must be promoted and routed to the target, and every source consumer group must have committed only on link topics, or the run is refused. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion or reversibleStaticMigration is required.",
           "required": [
             "route"
+          ],
+          "additionalProperties": false
+        },
+        "reversibleStaticMigration": {
+          "type": "object",
+          "properties": {
+            "route": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "The spec.routes[].name of the static route to fence and switch. Must exist in the initial CR, and carry no fence other than kcp's own."
+                },
+                "streamingDomains": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "description": "Name of a streaming domain declared in the initial CR's spec.streamingDomains. The route must carry pre-staged auth for it."
+                      },
+                      "clusterId": {
+                        "type": "string",
+                        "description": "The cluster this domain reaches: spec.source.clusterId or spec.target.clusterId."
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "clusterId"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "description": "Exactly two entries, in any order: each pins a streaming domain to the cluster it reaches. One entry's clusterId must be spec.source.clusterId and the other's spec.target.clusterId. kcp cannot verify the pairing against the Gateway CR, so it must be right; it never changes on a rollback.",
+                  "minItems": 2,
+                  "maxItems": 2
+                }
+              },
+              "description": "Names the static route on the live Gateway CR to move, and which cluster each of its two streaming domains reaches.",
+              "required": [
+                "name",
+                "streamingDomains"
+              ],
+              "additionalProperties": false
+            },
+            "writableOn": {
+              "type": "string",
+              "description": "The name of the route.streamingDomains entry whose cluster the selected topics must be writable on, and the route bound to, when the run ends. Set it to the other entry's name to flip back; nothing else changes."
+            },
+            "consumerOffsetSync": {
+              "type": [
+                "null",
+                "object"
+              ],
+              "properties": {
+                "pause": {
+                  "type": "boolean",
+                  "description": "Pause the link's consumer offset sync on both copies for the cutover and restore each to its baseline afterwards. Requires baseline."
+                },
+                "baseline": {
+                  "type": "object",
+                  "properties": {
+                    "source": {
+                      "type": "string",
+                      "description": "spec.source's copy of the link: \"enabled\" or \"disabled\".",
+                      "enum": [
+                        "enabled",
+                        "disabled"
+                      ]
+                    },
+                    "target": {
+                      "type": "string",
+                      "description": "spec.target's copy of the link: \"enabled\" or \"disabled\".",
+                      "enum": [
+                        "enabled",
+                        "disabled"
+                      ]
+                    }
+                  },
+                  "description": "Each copy's consumer.offset.sync.enable BEFORE this migration started. Required with pause. kcp restores each copy to it at the end of a run, a rollback included. A copy declared disabled carries no offsets into its cluster, so consumers there start from auto.offset.reset.",
+                  "required": [
+                    "source",
+                    "target"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "description": "Pauses the link's consumer offset sync for the cutover when pause is true: kcp turns consumer.offset.sync.enable off on both copies of the link right after the fence, after policies.consumerOffsetSyncDrainDuration, and restores each copy to its declared baseline after the switch, a rollback included. The link carries consumer offsets; kcp never writes them. With no drain, consumers may re-read records committed just before the fence. Without pause, kcp leaves the link's offset sync alone: if it is on, the reversal carries the offsets itself; if it is off, no offsets move. A copy that syncs during the run must carry the single * LOCAL_MIRROR group filter. Don't add, remove or change pause while the route is fenced or topics are partly reversed: kcp keeps no record of an earlier run's pause, and dropping pause after kcp paused sync leaves sync off on both copies when the run ends. Before Confluent Platform 8.3, another cluster link on the same cluster with consumer offset sync on also writes offsets to this migration's mirror topics, whichever link owns them, and kcp does not pause it; turn that link's sync off for the cutover.",
+              "additionalProperties": false
+            },
+            "topicGroup": {
+              "type": [
+                "null",
+                "array"
+              ],
+              "items": {
+                "type": "object",
+                "properties": {
+                  "topics": {
+                    "type": [
+                      "null",
+                      "array"
+                    ],
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Topics to cut over, as a flat list of LITERAL names — not globs. Combined with topicPatterns: the union of the two is migrated. At least one of topics or topicPatterns is required. Each selected topic must exist on the source and be a mirror topic on the cluster link, or the run is refused."
+                  },
+                  "topicPatterns": {
+                    "type": [
+                      "null",
+                      "array"
+                    ],
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Topic selection as a list of anchored full-match regular expressions (RE2), matched against the topic names on the source cluster. Combined with topics: the union of the two is migrated. Use ['.*'] to select every source topic. At least one of topics or topicPatterns is required. Each selected topic must be a mirror topic on the cluster link, or the run is refused."
+                  }
+                },
+                "additionalProperties": false,
+                "anyOf": [
+                  {
+                    "required": [
+                      "topics"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "topicPatterns"
+                    ]
+                  }
+                ]
+              },
+              "description": "The topic selection that moves on this route. Exactly one entry today. It must cover every mirror topic on the cluster link, on either cluster, or the run is refused."
+            },
+            "policies": {
+              "type": "object",
+              "properties": {
+                "lagThreshold": {
+                  "type": "integer",
+                  "description": "Total topic replication lag threshold (sum of all partition lags) before proceeding with the migration."
+                },
+                "rolloutTimeout": {
+                  "type": "string",
+                  "description": "Maximum time to wait for the Confluent operator to report the gateway as Ready, and for the gateway pods it replaced to be gone, during fence and switchover, as a duration (e.g. 10m). 0 (the default) means no deadline — the wait runs until the operator converges or the user cancels, except that a replaced pod still listed more than 60s past its termination deadline fails the wait.",
+                  "pattern": "^[0-9]+(ns|us|ms|s|m|h)([0-9]+(ns|us|ms|s|m|h))*$"
+                },
+                "offsetSyncConcurrency": {
+                  "type": "integer",
+                  "description": "Number of workers, each with its own broker connection, reading every consumer group's committed topics on both clusters when reconciling (also on --dry-run). 0 (the default) uses 8."
+                },
+                "consumerOffsetSyncDrainDuration": {
+                  "type": "string",
+                  "description": "How long to wait after fencing before disabling the cluster link's consumer.offset.sync.enable. The fence freezes source consumer offsets, so this drain lets the link propagate the final offsets to the destination, reducing (best-effort, not guaranteed) messages reprocessed after switchover. Has no effect unless consumerOffsetSync.pause is set. 0 (the default) disables the wait.",
+                  "pattern": "^[0-9]+(ns|us|ms|s|m|h)([0-9]+(ns|us|ms|s|m|h))*$"
+                },
+                "hotReloadTimeout": {
+                  "type": "string",
+                  "description": "Maximum time to wait for every gateway pod to report the new config revision when the gateway supports hot-reload, as a duration (e.g. 90s). Unlike rolloutTimeout this is never unbounded: a hot-reload moves no Kubernetes signal, so 0 (the default) uses the built-in 90s budget rather than waiting forever.",
+                  "pattern": "^[0-9]+(ns|us|ms|s|m|h)([0-9]+(ns|us|ms|s|m|h))*$"
+                },
+                "gatewayConfigPort": {
+                  "type": "integer",
+                  "description": "Port serving the gateway's /config endpoint, polled per pod to confirm a config revision was applied. 0 (the default) uses the gateway default (9180)."
+                }
+              },
+              "description": "Execute-time defaults, read fresh on every execute. Each can be overridden for a single run by the matching `kcp migration cutover execute` flag.",
+              "required": [
+                "lagThreshold"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "description": "Declares a reversible static migration: topics and their clients move across a static route by reversing each mirror on a bidirectional cluster link instead of promoting it, so every topic stays mirrored back and the move can be undone. The live route must be static, and the cluster link must be bidirectional, with consumer offset sync off on both copies unless consumerOffsetSync is set. A run waits for mirror lag, fences the route, copies the in-scope consumer groups' committed offsets to the writableOn cluster, reverses the selected mirror topics so they become writable there, then switches the route to that cluster and lifts the fence. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion or reversibleStaticMigration is required.",
+          "required": [
+            "route",
+            "writableOn",
+            "topicGroup"
           ],
           "additionalProperties": false
         }
@@ -492,6 +687,11 @@
         {
           "required": [
             "dynamicToStaticConversion"
+          ]
+        },
+        {
+          "required": [
+            "reversibleStaticMigration"
           ]
         }
       ]

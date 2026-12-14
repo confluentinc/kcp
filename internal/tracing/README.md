@@ -151,14 +151,19 @@ records kcp's error message, which may name topics, as the terminal output does.
 kcp migration cutover execute                       root span, one per command
 ├─ migplan.reconcile                        kcp.route.mode, kcp.refused, kcp.nothing_to_do, kcp.topics.migrate
 │  ├─ clusterlink.list_mirror_topics        (its link-status read)
-│  ├─ migplan.gather_facts                  route conversion only: the facts it shares with verify_fence
-│  ├─ groupoffsets.list_groups              route conversion only: the source groups
-│  └─ migplan.committed_topics              route conversion only: every source group's committed offsets; kcp.groups;
+│  ├─ migplan.gather_facts                  route conversion and reversible static: the facts it shares with
+│  │                                        verify_fence
+│  ├─ groupoffsets.list_groups              route conversion: the source groups; reversible static: one listing on
+│  │                                        each cluster, only one on a back-out, none when the route is not moving
+│  └─ migplan.committed_topics              route conversion: every source group's committed offsets; kcp.groups;
 │                                           one groupoffsets.open_client and one kafka.group_worker per worker
-│                                           (offsetSyncConcurrency, each with its own client)
+│                                           (offsetSyncConcurrency, each with its own client); reversible static:
+│                                           the committed offsets of the groups on the cluster the route is bound to
 ├─ migration.build_services                 client setup
-└─ migration.run                            kcp.strategy = aao | tbm | d2s, kcp.migration.id, the run's settings
-   │                                        (lag threshold, batch size, detection window, workers), plan counts
+└─ migration.run                            kcp.strategy = aao | tbm | d2s | reversible_static, kcp.migration.id, the
+   │                                        run's settings (lag threshold, batch size, detection window, workers),
+   │                                        plan counts; reversible static: kcp.topics.reverse,
+   │                                        kcp.backout
    ├─ migration.started                     ends as it starts, with migration.run's opening attributes: reaches the
    │                                        backend at once, so a run can be listed while migration.run is still open
    ├─ step.<event> …                        kcp.step.from / kcp.step.to; kcp.step.skipped + kcp.step.skip_reason on pass-throughs
@@ -173,6 +178,7 @@ kcp migration cutover execute                       root span, one per command
 | `aao` (static route) | initialize, wait_for_lags, fence, pause_offset_sync, verify_fence, promote, switch, restore_offset_sync |
 | `tbm` (dynamic route) | initialize, wait_for_lags, fence, verify_fence, promote, switch |
 | `d2s` (route conversion) | initialize, fence, verify_fence, sync_offsets, switch |
+| `reversible_static` (static route, bidirectional link) | initialize, wait_for_lags, fence, verify_fence, reverse, await_settled, switch, await_mirrors |
 
 ### Inside the steps
 
@@ -191,13 +197,22 @@ kcp migration cutover execute                       root span, one per command
 | `gateway.wait_old_pods_gone` | Child of `gateway.wait_pods`, and the cost of waiting for the replaced pods rather than only for the rollout: opens when the Deployment reports its rollout complete while captured pods remain, closes when they are gone; `kcp.gateway.pods.old_at_start`. Absent when they were already gone |
 | `gateway.wait_terminating_pods` | Child of `gateway.wait_config_applied` on a hot-reload gateway: opens when every other condition holds and a pod is still terminating, closes when none is; `kcp.gateway.pods.terminating_at_start`. Absent when nothing was draining |
 | every `gateway.*` verifier span | `kcp.gateway.step` = `fence`, `switchover`, `unfence` or `hot-reload check` |
-| `clusterlink.*` | `promote_mirror_topics` (`kcp.batch.size`), `list_mirror_topics` (`kcp.mirrors`) |
-| `step.wait_for_lags` | `kcp.polls`, `kcp.topics_behind` |
+| `clusterlink.*` | `promote_mirror_topics` (`kcp.batch.size`), `reverse_and_start_mirror_topics` (`kcp.topics`, `kcp.validate_only`), `list_mirror_topics` (`kcp.mirrors`) |
+| `step.wait_for_lags` | `kcp.polls`, `kcp.topics_behind`; reversible static: `kcp.polls`, one `clusterlink.list_mirror_topics` on the copy being made writable per poll, `wait.lag_poll` between them; `kcp.step.skip_reason = nothing_to_reverse` when nothing is left to reverse |
 | `step.promote` | `kcp.polls`, `kcp.batches`, `kcp.promote_errors`; one `clusterlink.promote_mirror_topics` per batch; `wait.promote_poll` between polls |
 | `wait.offset_sync_drain` | Static pause_offset_sync drain |
 | `wait.retry_backoff` | Between two attempts of a call that failed on a connection error (see Retries) |
+| `step.reverse` | Reversible static: one `clusterlink.reverse_and_start_mirror_topics` per request, and one `clusterlink.list_mirror_topics` re-read of that copy after any per-topic refusal; `wait.reverse_poll` before refused topics are sent again; `kcp.step.skip_reason = nothing_to_reverse` when nothing is left to reverse |
+| `step.await_settled` | Reversible static: one `migplan.check_settled` per poll, `wait.settle_poll` between them; `kcp.step.skip_reason = nothing_reversing` when nothing is reversing |
+| `rs.gather_plan` | Reversible static verify_fence: re-gathering every fact behind the fence (`migplan.gather_facts`) and re-planning |
+| `rs.validate_reverse` | Reversible static verify_fence: a validate-only `clusterlink.reverse_and_start_mirror_topics` for the topics to reverse; absent when there are none |
+| `step.await_mirrors` | Reversible static, after the switch and unfenced, so none of it is client downtime: one `migplan.check_mirrors_active` per poll, `wait.mirror_poll` between them |
+| `migplan.check_ready_to_unfence` | Reversible static: reads both clusters' topics and both copies of the link before every unfence (the switch's included); `kcp.unfence.onto` (`source` or `target`) |
+| `migplan.check_settled` | Reversible static: the same reads, deciding whether the topics reversed so far are writable on the side entered; `kcp.unfence.onto` |
+| `migplan.check_mirrors_active` | Reversible static await_mirrors: the same reads, deciding whether the side left is an ACTIVE mirror of every topic; `kcp.unfence.onto` |
+| the three checks above | Each poll's children are `migplan.list_topics` ×2 and `migplan.read_link_copy` ×2 (`kcp.cluster` = `source` or `target`; the copy read contains `clusterlink.list_mirror_topics`). Attributes: `kcp.topics` (topics checked), `kcp.topics.pending` (still waited on; 0 for check_ready_to_unfence), `kcp.refused`, and `kcp.rows.<side>.<status>`: how many of the topics have each mirror status on that side's copy (`active`, `stopped`, `pending_synchronize`, `pending_mirror`, `pending_stopped`, `none`, `other`), present only when non-zero. Read poll by poll, the counts time each stage of a reversal |
 | `d2s.gather_facts` | Dynamic-to-static verify_fence: re-gathering the facts and re-checking the route and credentials |
-| `groupoffsets.list_groups` | A consumer-group listing in verify_fence; `kcp.cluster` (`source` or `destination`), `kcp.groups` |
+| `groupoffsets.list_groups` | A consumer-group listing in the plan read and in verify_fence; `kcp.cluster` (`source` or `destination`; reversible static: `source` or `target`), `kcp.groups`. Reversible static lists each cluster's groups, only the one cluster's on a back-out, and none when the route is not moving |
 | `groupoffsets.snapshot` | `kcp.groups`, `kcp.groups.with_commits`, `kcp.workers`; one `groupoffsets.open_client` and one `kafka.group_worker` per worker |
 | `groupoffsets.open_client` | One worker's client build, including its full metadata fetch and any retries; `kcp.worker`. A phase builds its workers one after another before handing out any group, so its connection cost is the sum of its `open_client` spans |
 | `d2s.check_link_scope` | The link and group checks; `kcp.groups.in_scope` once the group rule passes (also on a later split-brain refusal) |

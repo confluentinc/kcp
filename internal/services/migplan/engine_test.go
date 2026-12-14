@@ -159,6 +159,50 @@ func TestEngineRun_CarriesGatewayGeneration(t *testing.T) {
 	}
 }
 
+// TestEngineRun_LinkModeAndErrorReachTheChecks feeds link.mode and link_error
+// through the engine for each existing type: a bidirectional link refuses all
+// three, and a broken link refuses while a mirror still has to be promoted.
+func TestEngineRun_LinkModeAndErrorReachTheChecks(t *testing.T) {
+	active := map[string]reconcile.MirrorState{"orders": reconcile.MirrorActive}
+	topicEngine := func(gw *reconcile.GatewayConfig, ls *LinkStatus) *ReconciliationEngine {
+		return NewReconciliationEngine(&fakeGateway{gw: gw}, &fakeLister{topics: []string{"orders"}},
+			&fakeLister{topics: []string{"orders"}}, &fakeLink{ls: ls}, &fakeSecretChecker{})
+	}
+	convertWith := func(edit func(*LinkStatus)) *ReconciliationEngine {
+		e := convertEngine(&fakeGroupLister{}, &fakeGroupLister{})
+		edit(e.link.(*fakeLink).ls)
+		return e
+	}
+	dynIn := reconcile.ReconcileInput{Topics: []string{"orders"}, Route: "migration-route", TargetDomain: "cc", Type: reconcile.TypeDynamic}
+	staticIn := dynIn
+	staticIn.Type = reconcile.TypeStatic
+
+	for _, tc := range []struct {
+		name  string
+		eng   *ReconciliationEngine
+		in    reconcile.ReconcileInput
+		check string
+	}{
+		{"dynamic, bidirectional", topicEngine(dynGatewayConfig(), &LinkStatus{Mirrors: active, Mode: "BIDIRECTIONAL"}), dynIn, reconcile.LinkOneWayCheckName},
+		{"static, bidirectional", topicEngine(staticGatewayConfig(), &LinkStatus{Mirrors: active, Mode: "BIDIRECTIONAL"}), staticIn, reconcile.LinkOneWayCheckName},
+		{"convert, bidirectional", convertWith(func(ls *LinkStatus) { ls.Mode = "BIDIRECTIONAL" }), convertIn, reconcile.LinkOneWayCheckName},
+		{"dynamic, broken", topicEngine(dynGatewayConfig(), &LinkStatus{Mirrors: active, Error: "AUTHENTICATION_ERROR"}), dynIn, reconcile.LinkHealthyCheckName},
+		{"static, broken", topicEngine(staticGatewayConfig(), &LinkStatus{Mirrors: active, Error: "AUTHENTICATION_ERROR"}), staticIn, reconcile.LinkHealthyCheckName},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan, err := tc.eng.Run(context.Background(), tc.in)
+			require.NoError(t, err)
+			var failed []string
+			for _, pc := range plan.Report.Preconditions {
+				if !pc.OK {
+					failed = append(failed, pc.Name)
+				}
+			}
+			assert.Equal(t, []string{tc.check}, failed)
+		})
+	}
+}
+
 func TestEngineRunHappyPath(t *testing.T) {
 	eng := NewReconciliationEngine(
 		&fakeGateway{gw: dynGatewayConfig()},
