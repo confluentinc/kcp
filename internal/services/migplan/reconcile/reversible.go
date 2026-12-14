@@ -129,7 +129,6 @@ func reconcileReversible(in ReversibleInput, f ReversibleFacts) *Plan {
 			AwaitStopped:      awaitStopped,
 			SwitchOnly:        switchOnly,
 			MirrorSettling:    settling,
-			InScopeGroups:     groups.InScope,
 			RestoreOffsetSync: restore,
 		},
 	}

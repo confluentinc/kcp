@@ -161,8 +161,7 @@ type Sides struct {
 // wait for AwaitStopped to settle there, and switch the route with SwitchOnly
 // already writable. MirrorSettling is set only when the route is already
 // unfenced on the writable side: those topics need no gateway change, only the
-// wait for their mirror back to become ACTIVE. InScopeGroups are the groups to
-// re-check before reversing. Every list is sorted.
+// wait for their mirror back to become ACTIVE. Every list is sorted.
 type Reversal struct {
 	Sides          Sides
 	ReverseOn      Side
@@ -170,10 +169,9 @@ type Reversal struct {
 	AwaitStopped   []string
 	SwitchOnly     []string
 	MirrorSettling []string
-	InScopeGroups  []string
 	// RestoreOffsetSync is every copy of the link whose live
 	// consumer.offset.sync.enable differs from its declared baseline, source
-	// first; only a declared baseline sets it.
+	// first; only consumerOffsetSync.pause sets it.
 	RestoreOffsetSync []Side
 }
 

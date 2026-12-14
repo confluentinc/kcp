@@ -44,7 +44,7 @@ of the link.
 
 | Test | Covers |
 | ---- | ------ |
-| `TestReversiblePlanTowardTargetLive` | the never-reversed link: the real `*` group filter passes, `g-rev` is in scope |
+| `TestReversiblePlanTowardTargetLive` | the never-reversed link: the real `*` group filter passes |
 | `TestReversibleStopPointsLive` | the plan at every point a run can stop: forward toward `cc` (not started; fenced with nothing, `rev.a` in flight, `rev.a` or both reversed; finished) and backing out to `cp` (fenced with nothing reversed; `rev.a` in flight refuses; `rev.a` or both reversed; a back-out stopped after `rev.a` went back) |
 | `TestReversibleReadyToUnfenceLive` | the unfence check onto each side: never reversed, mid-reversal, both reversed |
 | `TestReversiblePlanTowardSourceLive` | both reversed, route on `cc`, `writableOn: cp`: reverse both on the source copy |
@@ -57,7 +57,7 @@ of the link.
 | `TestReversibleRefusesWrongSourceClusterLive` | `spec.source.bootstrapServers` reaches dest, not the pinned source cluster |
 | `TestReversibleRefusesHalfCreatedLinkLive` | `rev-half` was never created on the source cluster |
 | `TestReversibleRefusesBrokenLinkLive` | the target copy's `bootstrap.servers` can't resolve, so it reports a `link_error` |
-| `TestReversibleAcceptsOffsetSyncOnWithoutPauseLive` | no `consumerOffsetSync` declared, sync on with the `*` filter on both copies: plans, sync stays on through the run |
+| `TestReversibleAcceptsOffsetSyncOnWithoutPauseLive` | no `consumerOffsetSync` declared, sync on with the `*` filter on both copies: plans, with no restore owed |
 | `TestReversibleRefusesBadFilterWithoutPauseLive` | no `consumerOffsetSync` declared, a prefixed filter on the source copy, which syncs live: refused |
 | `TestReversibleRefusesNonStarFilterLive` | a prefixed group filter on the source copy |
 | `TestReversibleRefusesActiveGroupOnEnteredSideLive` | `g-rev` has members directly on dest |

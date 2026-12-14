@@ -41,13 +41,13 @@ func selecting(topics ...string) func(*manifest.GatewayMigration) {
 	}
 }
 
-// The link as setup.sh leaves it, never reversed, with the route on cp: g-rev is
-// in scope, and the group filter cp-server returns passes the semantic
-// comparison. The plan itself is TestReversibleStopPointsLive's "not started".
+// The link as setup.sh leaves it, never reversed, with the route on cp: the
+// group filter cp-server returns passes the semantic comparison. The plan
+// itself is TestReversibleStopPointsLive's "not started"; that g-rev is in
+// scope shows in TestReversibleRefusesActiveGroupOnEnteredSideLive.
 func TestReversiblePlanTowardTargetLive(t *testing.T) {
 	res, _ := reconcileWith(t, loadManifest(t, nil), "testdata/gateway-bound-cp.yaml")
-	rev := requirePlan(t, res)
-	assert.Contains(t, rev.InScopeGroups, "g-rev")
+	requirePlan(t, res)
 	for _, p := range res.Report.Preconditions {
 		if p.Name == groupFilterCheck {
 			assert.True(t, p.OK, "the * filter as cp-server returns it: %s", p.Detail)
