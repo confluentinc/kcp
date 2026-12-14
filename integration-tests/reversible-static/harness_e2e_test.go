@@ -346,6 +346,9 @@ func (e *env) seedGroups(t *testing.T, side string, seeds ...seed) []seed {
 	for _, s := range seeds {
 		require.NoErrorf(t, gc.CommitGroupOffsets(t.Context(), s.group, s.offsets), "seed group %s on the %s", s.group, side)
 	}
+	// The link carries offsets, and kcp pauses its sync at the fence with no
+	// drain, so a seed must be synced before a run starts.
+	time.Sleep(2 * offsetSyncInterval)
 	return seeds
 }
 
@@ -399,9 +402,9 @@ func (e *env) requireSeedOffsets(t *testing.T, side string, seeds []seed) {
 }
 
 // requireOffsetsCarried asserts each seed's committed offsets on the side
-// entered equal its offsets on the side left. kcp copies them before the
-// reversal; the check still waits up to a few sync intervals, because a
-// restored sync can briefly move them.
+// entered equal its offsets on the side left. The link carried them before
+// the fence (seedGroups waits for that); the check still waits up to a few
+// sync intervals, because a restored sync can briefly move them.
 func (e *env) requireOffsetsCarried(t *testing.T, entered, left string, seeds []seed) {
 	t.Helper()
 	for _, s := range seeds {

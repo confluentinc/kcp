@@ -155,19 +155,24 @@ func (e *env) kafka(side string) e2ekit.Cluster {
 // writableOn set, and returns its path and migration id ("rs-<name>").
 func (e *env) writeManifest(t *testing.T, name, writableOn string) (path, id string) {
 	t.Helper()
-	return e.writeManifestWith(t, name, writableOn, bothEnabled)
+	return e.writeManifestWith(t, name, writableOn, pausedBothEnabled)
 }
 
-// offsetSyncBaseline is spec.reversibleStaticMigration.consumerOffsetSync's
-// baseline: "enabled" or "disabled" per copy. Declaring it makes kcp pause the
-// link's offset sync for the cutover; kcp copies the offsets either way.
-type offsetSyncBaseline struct{ source, target string }
+// offsetSyncDecl is spec.reversibleStaticMigration.consumerOffsetSync (pause,
+// and the baseline "enabled" or "disabled" per copy) and
+// policies.consumerOffsetSyncDrainDuration. With pause kcp turns the link's
+// offset sync off for the cutover; the link carries the offsets either way.
+type offsetSyncDecl struct {
+	pause          bool
+	source, target string
+	drain          time.Duration
+}
 
-var bothEnabled = &offsetSyncBaseline{"enabled", "enabled"}
+var pausedBothEnabled = &offsetSyncDecl{pause: true, source: "enabled", target: "enabled"}
 
-// writeManifestWith is writeManifest with baseline declared, or none when it
-// is nil.
-func (e *env) writeManifestWith(t *testing.T, name, writableOn string, baseline *offsetSyncBaseline) (path, id string) {
+// writeManifestWith is writeManifest with decl declared, or no
+// consumerOffsetSync when it is nil.
+func (e *env) writeManifestWith(t *testing.T, name, writableOn string, decl *offsetSyncDecl) (path, id string) {
 	t.Helper()
 	id = "rs-" + name
 	topics := make([]string, 0, e.topicCount)
@@ -217,8 +222,11 @@ spec:
 		e.Namespace, e.GatewayName,
 		e.RouteName, e.domains.Source, e.sourceClusterID, e.domains.Dest, e.destClusterID,
 		writableOn, strings.Join(topics, ", "))
-	if baseline != nil {
-		manifest += fmt.Sprintf("    consumerOffsetSync:\n      baseline:\n        source: %s\n        target: %s\n", baseline.source, baseline.target)
+	if decl != nil {
+		manifest += fmt.Sprintf("    consumerOffsetSync:\n      pause: %t\n      baseline:\n        source: %s\n        target: %s\n", decl.pause, decl.source, decl.target)
+		if decl.drain > 0 {
+			manifest += fmt.Sprintf("    policies:\n      consumerOffsetSyncDrainDuration: %s\n", decl.drain)
+		}
 	}
 	path = filepath.Join(e.renderedDir, id+".yaml")
 	require.NoError(t, os.WriteFile(path, []byte(manifest), 0o600), "write the migration manifest")
@@ -231,7 +239,6 @@ var stepDescriptions = map[string]string{
 	rs.EventFence:             "fencing route",
 	rs.EventPauseOffsetSync:   "pausing consumer offset sync",
 	rs.EventVerifyFence:       "verifying fence",
-	rs.EventCopyOffsets:       "copying consumer offsets",
 	rs.EventReverse:           "reversing mirror topics",
 	rs.EventAwaitSettled:      "waiting for the reversal to settle",
 	rs.EventSwitch:            "switching route",

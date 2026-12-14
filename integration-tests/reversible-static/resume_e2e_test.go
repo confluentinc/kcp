@@ -15,8 +15,8 @@ import (
 // TestStopAndRerun leaves run 1 toward the destination in each live state a
 // stopped run can leave, checks that state, and re-runs: run 2 sends only the
 // reverse-and-start run 1 did not, and ends in the baseline's end state with the
-// link as it started. Every run pauses offset sync (writeManifest declares the
-// baseline). A failure before the line rolls back and restores sync; an abrupt
+// link as it started. Every run pauses offset sync (writeManifest declares
+// pause). A failure before the line rolls back and restores sync; an abrupt
 // exit, a failure past the line and a failed switch keep the fence and leave
 // sync paused for the re-run; a failed restore leaves the route switched.
 //
@@ -33,7 +33,7 @@ func TestStopAndRerun(t *testing.T) {
 		says        func(e *env) string
 		run2Accepts int // reverse-and-start requests run 2 sends
 	}{
-		{name: "fail-at-copy-offsets", run1: e2ekit.FailAt(rs.EventCopyOffsets), failsAt: rs.EventCopyOffsets,
+		{name: "fail-at-verify-fence", run1: e2ekit.FailAt(rs.EventVerifyFence), failsAt: rs.EventVerifyFence,
 			after: world{sourceSide, false, sourceSide}, run2Accepts: 1},
 		// Run 1 fails before its own fence lands, so the earlier run's fence is
 		// removed directly, not along abort_fence.

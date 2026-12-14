@@ -51,16 +51,17 @@ manifest, kcp's raw output per run and the client logs.
 | Test | What it proves |
 |---|---|
 | `TestReversible_Baseline` | A flip to the destination, a nothing-to-do re-run that leaves the CR generation unchanged, a flip back; offsets follow each flip |
-| `TestStopAndRerun/<row>` | One row per live state a stopped run leaves: a failure before the line (`copy_offsets`, the fence step of a re-run) removes the fence and restores offset sync; an abrupt exit after `fence_verified`, a failure past the line (`await_settled`) or a failed `switch` keeps the fence with sync paused; a failed `restore_offset_sync` leaves the route switched. A re-run sends only the reversals still owed and finishes with the link as it started |
+| `TestStopAndRerun/<row>` | One row per live state a stopped run leaves: a failure before the line (`verify_fence`, the fence step of a re-run) removes the fence and restores offset sync; an abrupt exit after `fence_verified`, a failure past the line (`await_settled`) or a failed `switch` keeps the fence with sync paused; a failed `restore_offset_sync` leaves the route switched. A re-run sends only the reversals still owed and finishes with the link as it started |
 | `TestBackOut_AfterSettled` | `writableOn` set back after `settled` reverses every topic home |
 | `TestBackOut_RightAfterReverseAccepted` | A back-out while the reversal is in flight is refused with the fence kept; once it settles it succeeds |
 | `TestBackOut_FailureKeepsFence` | A back-out failing at `verify_fence` keeps the fence |
 | `TestHeld_GroupJoinsEnteredSideRefusesVerify` | A group joining the destination while held after `fenced` makes `verify_fence` roll back |
 | `TestHeld_CRChangedBeforeReverseStopsWithNoWrite` | A CR change while held after `fence_verified` stops the run with no gateway write |
 | `TestContinuousClients_RoundTrip` | Producers and a consumer group through the gateway across a flip and back miss nothing and write after each switch, and the link ends as it started |
-| `TestSyncPaused_Baseline` | With `consumerOffsetSync` declared, offsets committed while kcp holds sync paused (which only kcp can carry) land exactly on the side entered, each way; sync carries offsets again after the restore; both copies' link configs end as they started |
+| `TestSyncPaused_RoundTripLinkEndsAsItStarted` | With `consumerOffsetSync.pause` declared, each flip pauses only offset sync on both copies, the link carries the offsets to the side entered, each way, and both copies' link configs end as they started |
+| `TestSyncPaused_DrainCarriesCommitsMadeAfterTheFence` | With `consumerOffsetSyncDrainDuration` set, offsets committed on the source after the fence, before the pause, reach the destination |
 | `TestSyncPaused_DeclaredDisabledStaysOff` | A copy declared `disabled` is never turned on |
-| `TestSyncOff_ContinuousClients_RoundTrip` | The round trip above with offset sync off on both copies and no baseline declared: kcp copies the offsets and never changes the link's config |
+| `TestNoPause_ContinuousClients_RoundTrip` | The round trip above without `pause`: offset sync stays on throughout and kcp never changes the link's config |
 
 Every reset turns offset sync back on for any copy a test or a failed run left paused, and requires the `*` filter on both copies.
 
