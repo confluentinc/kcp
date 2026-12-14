@@ -539,6 +539,10 @@
                 "object"
               ],
               "properties": {
+                "pause": {
+                  "type": "boolean",
+                  "description": "Pause the link's consumer offset sync on both copies for the cutover and restore each to its baseline afterwards. Requires baseline."
+                },
                 "baseline": {
                   "type": "object",
                   "properties": {
@@ -559,7 +563,7 @@
                       ]
                     }
                   },
-                  "description": "Each copy's consumer.offset.sync.enable BEFORE this migration started. kcp restores each copy to it at the end of a run, a rollback included.",
+                  "description": "Each copy's consumer.offset.sync.enable BEFORE this migration started. Required with pause. kcp restores each copy to it at the end of a run, a rollback included. A copy declared disabled carries no offsets into its cluster, so consumers there start from auto.offset.reset.",
                   "required": [
                     "source",
                     "target"
@@ -567,10 +571,7 @@
                   "additionalProperties": false
                 }
               },
-              "description": "Pauses the link's consumer offset sync for the cutover: kcp turns consumer.offset.sync.enable off on both copies of the link right after the fence and restores each copy to its declared baseline after the switch, a rollback included. kcp copies consumer offsets across the flip itself either way; without consumerOffsetSync, both copies must have consumer offset sync off. A copy declared enabled must carry the single * LOCAL_MIRROR group filter. Don't add or remove consumerOffsetSync while the route is fenced or topics are partly reversed: kcp keeps no record of an earlier run's pause, and removing it after kcp paused sync leaves sync off on both copies when the run ends. Before Confluent Platform 8.3, another cluster link on the same cluster with consumer offset sync on also writes offsets to this migration's mirror topics, whichever link owns them, and kcp does not pause it; turn that link's sync off for the cutover.",
-              "required": [
-                "baseline"
-              ],
+              "description": "Pauses the link's consumer offset sync for the cutover when pause is true: kcp turns consumer.offset.sync.enable off on both copies of the link right after the fence, after policies.consumerOffsetSyncDrainDuration, and restores each copy to its declared baseline after the switch, a rollback included. The link carries consumer offsets; kcp never writes them. With no drain, consumers may re-read records committed just before the fence. Without pause, kcp leaves the link's offset sync alone: if it is on, the reversal carries the offsets itself; if it is off, no offsets move. A copy that syncs during the run must carry the single * LOCAL_MIRROR group filter. Don't add or remove consumerOffsetSync while the route is fenced or topics are partly reversed: kcp keeps no record of an earlier run's pause, and removing it after kcp paused sync leaves sync off on both copies when the run ends. Before Confluent Platform 8.3, another cluster link on the same cluster with consumer offset sync on also writes offsets to this migration's mirror topics, whichever link owns them, and kcp does not pause it; turn that link's sync off for the cutover.",
               "additionalProperties": false
             },
             "topicGroup": {
@@ -633,6 +634,11 @@
                 "offsetSyncConcurrency": {
                   "type": "integer",
                   "description": "Number of workers, each with its own broker connection, copying consumer-group offsets to the writableOn cluster, and reading every consumer group's committed topics on both clusters when reconciling (also on --dry-run). 0 (the default) uses 8."
+                },
+                "consumerOffsetSyncDrainDuration": {
+                  "type": "string",
+                  "description": "How long to wait after fencing before disabling the cluster link's consumer.offset.sync.enable. The fence freezes source consumer offsets, so this drain lets the link propagate the final offsets to the destination, reducing (best-effort, not guaranteed) messages reprocessed after switchover. Has no effect unless consumerOffsetSync.pause is set. 0 (the default) disables the wait.",
+                  "pattern": "^[0-9]+(ns|us|ms|s|m|h)([0-9]+(ns|us|ms|s|m|h))*$"
                 },
                 "hotReloadTimeout": {
                   "type": "string",

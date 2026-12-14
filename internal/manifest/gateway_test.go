@@ -1111,12 +1111,13 @@ func TestGateway_DestinationKafkaCredentialsDefaultTLS(t *testing.T) {
 	}
 }
 
-const reversibleOffsetSyncBlock = "    writableOn: cc\n    consumerOffsetSync:\n      baseline:\n        source: enabled\n        target: disabled\n"
+const reversibleOffsetSyncBlock = "    writableOn: cc\n    consumerOffsetSync:\n      pause: true\n      baseline:\n        source: enabled\n        target: disabled\n"
 
 func TestReversibleStatic_OffsetSyncBaselineValidates(t *testing.T) {
 	g := reversibleWith(t, "    writableOn: cc\n", reversibleOffsetSyncBlock)
 	require.Empty(t, g.Validate())
 	require.NotNil(t, g.Spec.ReversibleStaticMigration.ConsumerOffsetSync)
+	assert.True(t, g.Spec.ReversibleStaticMigration.ConsumerOffsetSync.Pause)
 	assert.Equal(t, "enabled", g.Spec.ReversibleStaticMigration.ConsumerOffsetSync.Baseline.Source)
 	assert.Equal(t, "disabled", g.Spec.ReversibleStaticMigration.ConsumerOffsetSync.Baseline.Target)
 }
@@ -1132,6 +1133,25 @@ func TestReversibleStatic_OffsetSyncBaselineRequiresBothSides(t *testing.T) {
 			requireErrContains(t, parseGateway(t, strings.Replace(doc, tc.old, tc.new, 1)).Validate(), tc.want)
 		})
 	}
+}
+
+func TestReversibleStatic_BaselineWithoutPauseIsInert(t *testing.T) {
+	g := reversibleWith(t, "    writableOn: cc\n", strings.Replace(reversibleOffsetSyncBlock, "      pause: true\n", "", 1))
+	require.Empty(t, g.Validate())
+	require.NotNil(t, g.Spec.ReversibleStaticMigration.ConsumerOffsetSync)
+	assert.False(t, g.Spec.ReversibleStaticMigration.ConsumerOffsetSync.Pause)
+}
+
+func TestReversibleStatic_PauseWithoutBaselineRefused(t *testing.T) {
+	errs := reversibleWith(t, "    writableOn: cc\n", "    writableOn: cc\n    consumerOffsetSync:\n      pause: true\n").Validate()
+	requireErrContains(t, errs, `spec.reversibleStaticMigration.consumerOffsetSync.baseline.source: required; must be "enabled" or "disabled"`)
+	requireErrContains(t, errs, `spec.reversibleStaticMigration.consumerOffsetSync.baseline.target: required; must be "enabled" or "disabled"`)
+}
+
+func TestReversibleStatic_BaselineValueCheckedWithoutPause(t *testing.T) {
+	block := strings.Replace(strings.Replace(reversibleOffsetSyncBlock, "      pause: true\n", "", 1), "source: enabled", "source: on", 1)
+	requireErrContains(t, reversibleWith(t, "    writableOn: cc\n", block).Validate(),
+		`spec.reversibleStaticMigration.consumerOffsetSync.baseline.source: must be "enabled" or "disabled" (got "on")`)
 }
 
 func TestReversibleStatic_NoOffsetSyncBlockIsNil(t *testing.T) {

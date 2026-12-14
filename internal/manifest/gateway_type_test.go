@@ -233,6 +233,8 @@ func TestReversibleStaticPolicies_Validate(t *testing.T) {
 		{"hot reload negative", ReversibleStaticPolicies{CommonPolicies: CommonPolicies{HotReloadTimeout: -time.Second}}, "p.hotReloadTimeout: must not be negative (0 uses the built-in default)"},
 		{"concurrency positive", ReversibleStaticPolicies{OffsetSyncConcurrency: 16}, ""},
 		{"concurrency negative", ReversibleStaticPolicies{OffsetSyncConcurrency: -1}, "p.offsetSyncConcurrency: must not be negative (0 uses the built-in 8)"},
+		{"drain positive", ReversibleStaticPolicies{ConsumerOffsetSyncDrainDuration: 10 * time.Second}, ""},
+		{"drain negative", ReversibleStaticPolicies{ConsumerOffsetSyncDrainDuration: -time.Second}, "p.consumerOffsetSyncDrainDuration: must not be negative (0 means no wait)"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -248,7 +250,7 @@ func TestReversibleStaticPolicies_Validate(t *testing.T) {
 }
 
 func TestReversibleStaticPolicies_LogArgs(t *testing.T) {
-	args := ReversibleStaticPolicies{LagThreshold: 4, RolloutTimeout: time.Minute}.LogArgs()
+	args := ReversibleStaticPolicies{LagThreshold: 4, RolloutTimeout: time.Minute, ConsumerOffsetSyncDrainDuration: 10 * time.Second}.LogArgs()
 	got := map[string]any{}
 	for i := 0; i+1 < len(args); i += 2 {
 		got[args[i].(string)] = args[i+1]
@@ -256,6 +258,7 @@ func TestReversibleStaticPolicies_LogArgs(t *testing.T) {
 	assert.Equal(t, 4, got["lag_threshold"])
 	assert.Equal(t, time.Minute, got["rollout_timeout"])
 	assert.Equal(t, DefaultOffsetSyncConcurrency, got["offset_sync_concurrency"], "the effective value, with 0 resolved")
+	assert.Equal(t, 10*time.Second, got["consumer_offset_sync_drain_duration"])
 	assert.Contains(t, got, "hot_reload_timeout")
 	assert.Contains(t, got, "gateway_config_port")
 }

@@ -229,7 +229,11 @@ type ReversibleStaticPolicies struct {
 	// every group's committed topics on each cluster when reconciling. 0 uses
 	// the built-in 8.
 	OffsetSyncConcurrency int `yaml:"offsetSyncConcurrency,omitempty" json:"offsetSyncConcurrency,omitempty"`
-	CommonPolicies        `yaml:",inline"`
+	// ConsumerOffsetSyncDrainDuration waits after fencing, before disabling
+	// consumer offset sync. 0 means no wait; it has no effect unless
+	// consumerOffsetSync.pause is set.
+	ConsumerOffsetSyncDrainDuration time.Duration `yaml:"consumerOffsetSyncDrainDuration,omitempty" json:"consumerOffsetSyncDrainDuration,omitempty"`
+	CommonPolicies                  `yaml:",inline"`
 }
 
 // EffectiveOffsetSyncConcurrency resolves 0 to the built-in default.
@@ -244,21 +248,26 @@ func (p ReversibleStaticPolicies) EffectiveOffsetSyncConcurrency() int {
 type ReversibleStaticMigration struct {
 	Route      ReversibleRouteRef `yaml:"route" json:"route"`
 	WritableOn string             `yaml:"writableOn" json:"writableOn"`
-	// ConsumerOffsetSync, when set, makes kcp pause the link's offset sync on
-	// both copies for the cutover and restore each to its declared baseline.
-	// Nil requires sync off on both copies. kcp copies consumer offsets across
-	// the flip itself either way.
+	// ConsumerOffsetSync with pause makes kcp turn the link's offset sync off
+	// on both copies right after the fence, after an optional drain, and
+	// restore each copy to its declared baseline after the switch. The link
+	// carries consumer offsets; kcp never writes them. Without pause, kcp
+	// leaves sync alone.
 	ConsumerOffsetSync *ReversibleOffsetSync    `yaml:"consumerOffsetSync,omitempty" json:"consumerOffsetSync,omitempty"`
 	TopicGroup         []TopicGroupEntry        `yaml:"topicGroup" json:"topicGroup"`
 	Policies           ReversibleStaticPolicies `yaml:"policies,omitempty" json:"policies,omitempty"`
 }
 
-// ReversibleOffsetSync declares, per copy of the bidirectional link, the
+// ReversibleOffsetSync opts in to pausing the link's offset sync for the
+// cutover. Baseline declares, per copy of the bidirectional link, the
 // consumer.offset.sync.enable value before the migration started ("enabled" or
-// "disabled"). kcp restores each copy to it at the end of a run: a rerun cannot
-// read it back, because sync off mid-cutover may be kcp's own pause.
+// "disabled"), and is required with Pause. kcp restores each copy to it at the
+// end of a run: a rerun cannot read it back, because sync off mid-cutover may
+// be kcp's own pause. A copy declared disabled carries no offsets into its
+// cluster, so consumers there start from auto.offset.reset.
 type ReversibleOffsetSync struct {
-	Baseline ReversibleOffsetSyncBaseline `yaml:"baseline" json:"baseline"`
+	Pause    bool                         `yaml:"pause,omitempty" json:"pause,omitempty"`
+	Baseline ReversibleOffsetSyncBaseline `yaml:"baseline,omitempty" json:"baseline,omitempty"`
 }
 
 // ReversibleOffsetSyncBaseline is the declared value for spec.source's copy of
@@ -437,6 +446,7 @@ func (p ReversibleStaticPolicies) LogArgs() []any {
 		"lag_threshold", p.LagThreshold,
 		"rollout_timeout", p.RolloutTimeout,
 		"offset_sync_concurrency", p.EffectiveOffsetSyncConcurrency(),
+		"consumer_offset_sync_drain_duration", p.ConsumerOffsetSyncDrainDuration,
 	}, p.logArgs()...)
 }
 
@@ -527,6 +537,9 @@ func (p ReversibleStaticPolicies) Validate(path string) []error {
 	errs := validateLag(path, p.LagThreshold)
 	errs = append(errs, validateRollout(path, p.RolloutTimeout)...)
 	errs = append(errs, validateOffsetSyncConcurrency(path, p.OffsetSyncConcurrency)...)
+	if p.ConsumerOffsetSyncDrainDuration < 0 {
+		errs = append(errs, fmt.Errorf("%s.consumerOffsetSyncDrainDuration: must not be negative (0 means no wait)", path))
+	}
 	return append(errs, p.validate(path)...)
 }
 
@@ -659,7 +672,9 @@ func validateReversibleOffsetSync(path string, c *ReversibleOffsetSync) []error 
 		switch side.value {
 		case OffsetSyncBaselineEnabled, OffsetSyncBaselineDisabled:
 		case "":
-			errs = append(errs, fmt.Errorf("%s: required; must be %q or %q", p, OffsetSyncBaselineEnabled, OffsetSyncBaselineDisabled))
+			if c.Pause {
+				errs = append(errs, fmt.Errorf("%s: required; must be %q or %q", p, OffsetSyncBaselineEnabled, OffsetSyncBaselineDisabled))
+			}
 		default:
 			errs = append(errs, fmt.Errorf("%s: must be %q or %q (got %q)", p, OffsetSyncBaselineEnabled, OffsetSyncBaselineDisabled, side.value))
 		}

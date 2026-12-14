@@ -185,13 +185,13 @@ func TestGenerateGateway_SectionsAreObjectsWithTheirOwnFields(t *testing.T) {
 		require.NotEmpty(t, props(t, entry)[f].(map[string]any)["description"], "streamingDomains[].%s must carry a description", f)
 	}
 	revCos := props(t, rev)["consumerOffsetSync"].(map[string]any)
-	require.ElementsMatch(t, []any{"baseline"}, requiredOf(revCos))
+	require.Empty(t, requiredOf(revCos), "baseline is required only with pause, which the schema cannot express")
 	revBaseline := props(t, revCos)["baseline"].(map[string]any)
 	require.ElementsMatch(t, []any{"source", "target"}, requiredOf(revBaseline))
 	for _, side := range []string{"source", "target"} {
 		require.ElementsMatch(t, []any{"enabled", "disabled"}, props(t, revBaseline)[side].(map[string]any)["enum"], "consumerOffsetSync.baseline.%s", side)
 	}
-	require.NotContains(t, props(t, revCos), "pause", "the reversible block is not static's pause/baseline pair")
+	require.Equal(t, "boolean", props(t, revCos)["pause"].(map[string]any)["type"], "static's pause, with a baseline per copy")
 
 	// At least one of topics/topicPatterns (not expressible on the struct).
 	for _, sec := range []map[string]any{static, dynamic, rev} {
@@ -216,7 +216,7 @@ func TestGenerateGateway_PoliciesPerSection(t *testing.T) {
 		"static":  {"lagThreshold", "promoteBatchSize", "rolloutTimeout", "detectUnroutedProducersDuration", "consumerOffsetSyncDrainDuration", "hotReloadTimeout", "gatewayConfigPort"},
 		"dynamic": {"lagThreshold", "promoteBatchSize", "rolloutTimeout", "detectUnroutedProducersDuration", "hotReloadTimeout", "gatewayConfigPort"},
 		"conv":    {"rolloutTimeout", "detectUnroutedCommitsDuration", "offsetSyncConcurrency", "hotReloadTimeout", "gatewayConfigPort"},
-		"rev":     {"lagThreshold", "rolloutTimeout", "offsetSyncConcurrency", "hotReloadTimeout", "gatewayConfigPort"},
+		"rev":     {"lagThreshold", "rolloutTimeout", "offsetSyncConcurrency", "consumerOffsetSyncDrainDuration", "hotReloadTimeout", "gatewayConfigPort"},
 	}
 	for name, sec := range map[string]map[string]any{"static": static, "dynamic": dynamic, "conv": conv, "rev": rev} {
 		policy := props(t, props(t, sec)["policies"].(map[string]any))
