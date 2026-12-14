@@ -12,12 +12,20 @@ func withBaseline(in ReversibleInput, source, target bool) ReversibleInput {
 	return in
 }
 
+// failedChecks names every check in res that failed.
+func failedChecks(res []PreconditionResult) []string {
+	var failed []string
+	for _, r := range res {
+		if !r.OK {
+			failed = append(failed, r.Name+": "+r.Detail)
+		}
+	}
+	return failed
+}
+
 func TestReversibleLinkChecks_Baseline_SyncOffAccepted(t *testing.T) {
 	f := neverReversedFacts()
 	res := checkReversibleLink(withBaseline(reversibleInput("cc"), true, true), f)
-	if r, ok := findCheck(res, rsOffsetSyncCheckName); ok {
-		t.Errorf("with a baseline declared kcp pauses sync, so the offset-sync check must not run, got %+v", r)
-	}
 	if r, ok := findCheck(res, rsGroupFilterCheckName); !ok || !r.OK {
 		t.Errorf("want the filter check to pass, got %+v (found %v)", r, ok)
 	}
@@ -40,21 +48,28 @@ func TestReversibleLinkChecks_Baseline_FilterJudgedOnlyWhereEnabled(t *testing.T
 	}
 }
 
-func TestReversibleLinkChecks_NoBaseline(t *testing.T) {
+func TestReversibleLinkChecks_NoPause_JudgesFilterOnLiveSync(t *testing.T) {
 	f := neverReversedFacts()
 	f.TargetLink.GroupFilters = ""
 	res := checkReversibleLink(reversibleInput("cc"), f)
-	if r, ok := findCheck(res, rsOffsetSyncCheckName); !ok || !r.OK {
-		t.Errorf("sync off on both copies needs no baseline, got %+v (found %v)", r, ok)
-	}
-	if r, ok := findCheck(res, rsGroupFilterCheckName); ok {
-		t.Errorf("with sync off on both copies no filter is judged, got %+v", r)
+	if failed := failedChecks(res); len(failed) != 0 {
+		t.Errorf("with sync off on both copies nothing about offset sync is refused, got %v", failed)
 	}
 
 	f.TargetLink.OffsetSyncEnabled = true
-	r, ok := findCheck(checkReversibleLink(reversibleInput("cc"), f), rsOffsetSyncCheckName)
+	r, ok := findCheck(checkReversibleLink(reversibleInput("cc"), f), rsGroupFilterCheckName)
 	if !ok || r.OK || !strings.Contains(r.Detail, copyLabel(SideTarget)) {
-		t.Errorf("sync on with no baseline declared must refuse, got %+v (found %v)", r, ok)
+		t.Errorf("a copy syncing during the run must carry the * filter, got %+v (found %v)", r, ok)
+	}
+
+	f = neverReversedFacts()
+	f.TargetLink.OffsetSyncEnabled = true
+	res = checkReversibleLink(reversibleInput("cc"), f)
+	if failed := failedChecks(res); len(failed) != 0 {
+		t.Errorf("sync on without pause is allowed, as in staticMigration, got %v", failed)
+	}
+	if r, ok := findCheck(res, rsGroupFilterCheckName); !ok || !r.OK {
+		t.Errorf("want the filter check to pass on the syncing copy, got %+v (found %v)", r, ok)
 	}
 }
 
@@ -111,7 +126,25 @@ func TestReconcileReversible_Baseline_FilterProblemWarnsBehindTheFence(t *testin
 	p := ReconcileReversibleStatic(in, f)
 
 	requirePlanned(t, p)
-	want := `the source copy of the link has a consumer.offset.group.filters that is empty, so no consumer group's offsets are synced; kcp copies this cutover's offsets itself, so the fenced run continues, but the link will not sync offsets as declared afterwards: ` + GroupFilterFix
+	want := `the source copy of the link has a consumer.offset.group.filters that is empty, so no consumer group's offsets are synced; the fenced run continues so it can finish or unfence, but the link does not carry the offsets of groups this filter leaves out: ` + GroupFilterFix
+	if !slices.Contains(p.Report.Warnings, want) {
+		t.Errorf("want the filter warning, got %q", p.Report.Warnings)
+	}
+	if r, ok := findCheck(p.Report.Preconditions, rsGroupFilterCheckName); ok {
+		t.Errorf("behind the fence the filter is a warning, not a check, got %+v", r)
+	}
+}
+
+func TestReconcileReversible_NoPause_FilterProblemWarnsBehindTheFence(t *testing.T) {
+	f := withGroups(neverReversedFacts(), nil)
+	f.Gateway = reversibleGateway("cp", true)
+	f.SourceLink.OffsetSyncEnabled = true
+	f.SourceLink.GroupFilters = ""
+
+	p := ReconcileReversibleStatic(reversibleInput("cc"), f)
+
+	requirePlanned(t, p)
+	want := `the source copy of the link has a consumer.offset.group.filters that is empty, so no consumer group's offsets are synced; the fenced run continues so it can finish or unfence, but the link does not carry the offsets of groups this filter leaves out: ` + GroupFilterFix
 	if !slices.Contains(p.Report.Warnings, want) {
 		t.Errorf("want the filter warning, got %q", p.Report.Warnings)
 	}

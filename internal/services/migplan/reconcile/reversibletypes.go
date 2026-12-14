@@ -65,10 +65,11 @@ type ReversibleInput struct {
 	SourceDomain, TargetDomain       string
 	WritableOn                       string
 	SourceClusterID, TargetClusterID string
-	// OffsetSync, when set, is each link copy's declared
-	// consumer.offset.sync.enable: kcp pauses sync for the cutover and restores
-	// each copy to it at the end of a run. Nil means sync must be off on both
-	// copies. kcp copies consumer offsets itself either way.
+	// OffsetSync is set exactly when the manifest declares
+	// consumerOffsetSync.pause: each link copy's declared
+	// consumer.offset.sync.enable, which kcp pauses for the cutover and
+	// restores at the end of a run. Nil means kcp never touches the link's
+	// sync. The link carries consumer offsets either way.
 	OffsetSync *OffsetSyncBaseline
 }
 

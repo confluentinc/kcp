@@ -469,7 +469,7 @@ func buildReversibleInput(g *manifest.GatewayMigration) (reconcile.ReversibleInp
 	if len(in.Topics) == 0 && len(in.TopicPatterns) == 0 {
 		return reconcile.ReversibleInput{}, fmt.Errorf("%s.topicGroup[0]: at least one of topics / topicPatterns is required", section)
 	}
-	if c := m.ConsumerOffsetSync; c != nil {
+	if c := m.ConsumerOffsetSync; c != nil && c.Pause {
 		in.OffsetSync = &reconcile.OffsetSyncBaseline{
 			Source: c.Baseline.Source == manifest.OffsetSyncBaselineEnabled,
 			Target: c.Baseline.Target == manifest.OffsetSyncBaselineEnabled,

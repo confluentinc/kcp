@@ -19,8 +19,7 @@ const (
 	rsHealthyCheckName       = "cluster link is healthy on both copies"
 	rsBidirectionalCheckName = "cluster link is bidirectional on both copies"
 	rsNoPrefixCheckName      = "cluster link has no prefix on either copy"
-	rsOffsetSyncCheckName    = "consumer offset sync is off on both copies unless its baseline is declared"
-	rsGroupFilterCheckName   = "consumer offset group filter is the single * LOCAL_MIRROR entry on every copy declared enabled"
+	rsGroupFilterCheckName   = "consumer offset group filter is the single * LOCAL_MIRROR entry on every copy that syncs offsets during the run"
 	rsSectionKey             = "reversibleStaticMigration"
 	rsBidirectionalLinkMode  = "BIDIRECTIONAL"
 )
@@ -106,10 +105,9 @@ func checkReversibleRoute(in ReversibleInput, f ReversibleFacts) []PreconditionR
 // checkReversibleLink runs the identity and link checks, in order: both copies
 // exist; each cluster is the one the manifest pins; each copy points at the
 // other cluster and both are one link; then each copy is healthy,
-// bidirectional and unprefixed. kcp copies consumer offsets itself, so without
-// a declared baseline each copy must have offset sync off; with one, each copy
-// declared enabled must carry the * group filter. A missing copy stops it after
-// the cluster checks. Every ID check fails closed on an empty value.
+// bidirectional and unprefixed, and every copy that syncs offsets during the
+// run carries the * group filter. A missing copy stops it after the cluster
+// checks. Every ID check fails closed on an empty value.
 func checkReversibleLink(in ReversibleInput, f ReversibleFacts) []PreconditionResult {
 	var missing []string
 	for _, s := range bothSides {
@@ -182,16 +180,6 @@ func checkReversibleLink(in ReversibleInput, f ReversibleFacts) []PreconditionRe
 			return fmt.Sprintf("has cluster.link.prefix=%q; %s doesn't support a prefixed link, because the Gateway routes by topic name", c.Prefix, rsSectionKey)
 		}),
 	)
-	if in.OffsetSync == nil {
-		return append(res, perCopy(rsOffsetSyncCheckName, func(c LinkCopy) string {
-			if !c.OffsetSyncEnabled {
-				return ""
-			}
-			return "has consumer.offset.sync.enable=true; kcp copies consumer offsets itself, so turn it off, or declare " +
-				rsSectionKey + ".consumerOffsetSync.baseline so kcp pauses it for the cutover and restores it afterwards"
-		}))
-	}
-
 	if filterIsWarningOnly(in, f) {
 		return res
 	}
@@ -203,12 +191,18 @@ func checkReversibleLink(in ReversibleInput, f ReversibleFacts) []PreconditionRe
 }
 
 // groupFilterProblems names every copy whose filter breaks GroupFilterProblem's
-// rule. A filter matters only on a copy that syncs between flips, which its
-// declared baseline says, not its live value: kcp turns sync off mid-cutover.
+// rule. A filter matters only on a copy that syncs offsets during the run.
+// With pause declared that is the copy's declared baseline, not its live value,
+// since kcp turns sync off mid-cutover; without it, kcp never touches sync, so
+// it is the live value.
 func groupFilterProblems(in ReversibleInput, f ReversibleFacts) []string {
 	var problems []string
 	for _, s := range bothSides {
-		if in.OffsetSync == nil || !in.OffsetSync.Enabled(s) {
+		syncs := f.Link(s).OffsetSyncEnabled
+		if in.OffsetSync != nil {
+			syncs = in.OffsetSync.Enabled(s)
+		}
+		if !syncs {
 			continue
 		}
 		if p := GroupFilterProblem(f.Link(s).GroupFilters); p != "" {
@@ -222,7 +216,7 @@ func groupFilterProblems(in ReversibleInput, f ReversibleFacts) []string {
 // plays no part in finishing this cutover, and refusing would keep the clients
 // fenced over a setting kcp never writes.
 func filterIsWarningOnly(in ReversibleInput, f ReversibleFacts) bool {
-	return in.OffsetSync != nil && f.Gateway != nil && f.Gateway.Route != nil && hasKcpStaticFence(f.Gateway.Route.Raw)
+	return f.Gateway != nil && f.Gateway.Route != nil && hasKcpStaticFence(f.Gateway.Route.Raw)
 }
 
 func groupFilterWarnings(in ReversibleInput, f ReversibleFacts) []string {
@@ -231,7 +225,7 @@ func groupFilterWarnings(in ReversibleInput, f ReversibleFacts) []string {
 	}
 	var out []string
 	for _, p := range groupFilterProblems(in, f) {
-		out = append(out, p+"; kcp copies this cutover's offsets itself, so the fenced run continues, but the link will not sync offsets as declared afterwards: "+GroupFilterFix)
+		out = append(out, p+"; the fenced run continues so it can finish or unfence, but the link does not carry the offsets of groups this filter leaves out: "+GroupFilterFix)
 	}
 	return out
 }

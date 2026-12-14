@@ -25,7 +25,7 @@ var reversibleLinkCheckNames = []string{
 	"cluster link is healthy on both copies",
 	"cluster link is bidirectional on both copies",
 	"cluster link has no prefix on either copy",
-	"consumer offset sync is off on both copies unless its baseline is declared",
+	"consumer offset group filter is the single * LOCAL_MIRROR entry on every copy that syncs offsets during the run",
 }
 
 func routeChecks(t *testing.T, gw *GatewayConfig, mutate func(f *ReversibleFacts)) []PreconditionResult {
@@ -241,20 +241,11 @@ func TestReversibleLinkChecks_PrefixSet(t *testing.T) {
 		"cluster link has no prefix on either copy", "target copy", `"src."`)
 }
 
-func TestReversibleLinkChecks_OffsetSyncOnOneCopyWithoutBaseline(t *testing.T) {
-	r := requireFailed(t, linkChecks(func(f *ReversibleFacts) { f.SourceLink.OffsetSyncEnabled = true }),
-		"consumer offset sync is off on both copies unless its baseline is declared", "source copy",
-		"reversibleStaticMigration.consumerOffsetSync.baseline")
-	if strings.Contains(r.Detail, "target copy") {
-		t.Errorf("detail = %q names the copy with sync off", r.Detail)
-	}
-}
-
 func TestReversibleLinkChecks_FilterDetailNamesCopyAndFix(t *testing.T) {
 	f := neverReversedFacts()
 	f.TargetLink.GroupFilters = ""
 	r := requireFailed(t, checkReversibleLink(withBaseline(reversibleInput("cc"), true, true), f),
-		"consumer offset group filter is the single * LOCAL_MIRROR entry on every copy declared enabled", "target copy", "is empty")
+		"consumer offset group filter is the single * LOCAL_MIRROR entry on every copy that syncs offsets during the run", "target copy", "is empty")
 	const fix = `set consumer.offset.group.filters to {"groupFilters":[{"name":"*","patternType":"LITERAL","filterType":"INCLUDE","topicTypes":["LOCAL_MIRROR"]}]} on both copies (configs:alter; takes effect without a link restart)`
 	if !strings.HasSuffix(r.Detail, fix) {
 		t.Errorf("detail = %q, want it to end with the fix", r.Detail)

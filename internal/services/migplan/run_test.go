@@ -530,17 +530,25 @@ func TestBuildReversibleInput_FromManifest(t *testing.T) {
 	}, in)
 }
 
-func TestBuildReversibleInput_OffsetSync(t *testing.T) {
-	g := reversibleGM(t)
-	in, err := buildReversibleInput(g)
-	require.NoError(t, err)
-	assert.Nil(t, in.OffsetSync)
-
-	g.Spec.ReversibleStaticMigration.ConsumerOffsetSync = &manifest.ReversibleOffsetSync{
-		Baseline: manifest.ReversibleOffsetSyncBaseline{Source: "enabled", Target: "disabled"}}
-	in, err = buildReversibleInput(g)
-	require.NoError(t, err)
-	assert.Equal(t, &reconcile.OffsetSyncBaseline{Source: true, Target: false}, in.OffsetSync)
+func TestBuildReversibleInput_OffsetSyncOnlyWithPause(t *testing.T) {
+	baseline := manifest.ReversibleOffsetSyncBaseline{Source: "enabled", Target: "disabled"}
+	for _, tc := range []struct {
+		name string
+		cos  *manifest.ReversibleOffsetSync
+		want *reconcile.OffsetSyncBaseline
+	}{
+		{"no block", nil, nil},
+		{"baseline without pause is inert", &manifest.ReversibleOffsetSync{Baseline: baseline}, nil},
+		{"pause with baseline", &manifest.ReversibleOffsetSync{Pause: true, Baseline: baseline}, &reconcile.OffsetSyncBaseline{Source: true, Target: false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := reversibleGM(t)
+			g.Spec.ReversibleStaticMigration.ConsumerOffsetSync = tc.cos
+			in, err := buildReversibleInput(g)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, in.OffsetSync)
+		})
+	}
 }
 
 func TestBuildReversibleInput_EntryOrderIsIrrelevant(t *testing.T) {
