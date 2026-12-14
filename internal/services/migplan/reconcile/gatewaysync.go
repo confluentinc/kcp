@@ -85,7 +85,7 @@ func gatewayStepsAlreadyDone(plan *Plan) []string {
 	if plan.Mode == ModeReversibleStatic {
 		// A reversed topic was reversed behind an earlier fence, and an
 		// unchanged one is behind an earlier switch.
-		if n := len(plan.Report.SwitchOnly) + len(plan.Report.AwaitStopped) + len(plan.Report.Unchanged); n > 0 {
+		if n := len(plan.Report.SwitchOnly) + len(plan.Report.AwaitStopped) + len(plan.Report.MirrorSettling) + len(plan.Report.Unchanged); n > 0 {
 			done = append(done, fmt.Sprintf("%d topic(s) already writable on the writable side", n))
 		}
 		return done

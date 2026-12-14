@@ -25,8 +25,7 @@ var reversibleLinkCheckNames = []string{
 	"cluster link is healthy on both copies",
 	"cluster link is bidirectional on both copies",
 	"cluster link has no prefix on either copy",
-	"consumer offset sync is on for both copies",
-	"consumer offset group filter is the single * LOCAL_MIRROR entry on both copies",
+	"consumer offset group filter is the single * LOCAL_MIRROR entry on every copy that syncs offsets during the run",
 }
 
 func routeChecks(t *testing.T, gw *GatewayConfig, mutate func(f *ReversibleFacts)) []PreconditionResult {
@@ -242,17 +241,11 @@ func TestReversibleLinkChecks_PrefixSet(t *testing.T) {
 		"cluster link has no prefix on either copy", "target copy", `"src."`)
 }
 
-func TestReversibleLinkChecks_OffsetSyncOffOnOneCopy(t *testing.T) {
-	r := requireFailed(t, linkChecks(func(f *ReversibleFacts) { f.SourceLink.OffsetSyncEnabled = false }),
-		"consumer offset sync is on for both copies", "source copy")
-	if strings.Contains(r.Detail, "target copy") {
-		t.Errorf("detail = %q names the copy with sync on", r.Detail)
-	}
-}
-
 func TestReversibleLinkChecks_FilterDetailNamesCopyAndFix(t *testing.T) {
-	r := requireFailed(t, linkChecks(func(f *ReversibleFacts) { f.TargetLink.GroupFilters = "" }),
-		"consumer offset group filter is the single * LOCAL_MIRROR entry on both copies", "target copy", "is empty")
+	f := neverReversedFacts()
+	f.TargetLink.GroupFilters = ""
+	r := requireFailed(t, checkReversibleLink(withBaseline(reversibleInput("cc"), true, true), f),
+		"consumer offset group filter is the single * LOCAL_MIRROR entry on every copy that syncs offsets during the run", "target copy", "is empty")
 	const fix = `set consumer.offset.group.filters to {"groupFilters":[{"name":"*","patternType":"LITERAL","filterType":"INCLUDE","topicTypes":["LOCAL_MIRROR"]}]} on both copies (configs:alter; takes effect without a link restart)`
 	if !strings.HasSuffix(r.Detail, fix) {
 		t.Errorf("detail = %q, want it to end with the fix", r.Detail)
@@ -280,7 +273,7 @@ func TestGroupFilterProblem(t *testing.T) {
 		{"not json", "not json", "is not valid JSON"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := groupFilterProblem(tc.raw)
+			got := GroupFilterProblem(tc.raw)
 			switch {
 			case tc.want == "" && got != "":
 				t.Errorf("want accepted, got %q", got)
