@@ -36,9 +36,9 @@ func TestConversion_CommitsCheckOff(t *testing.T) {
 			require.Equal(t, tc.written, strings.Contains(string(raw), window), "the manifest's window must match the case")
 			e.requireNoDestOffsets(t, seeds, "before the conversion")
 
-			out, err := e.execute(t, "kcp-run-1-execute.log", mani, nil, nil)
+			out, err := e.Execute(t, "kcp-run-1-execute.log", mani, nil, nil)
 
-			requireCompleted(t, out, err, id)
+			conversion.RequireCompleted(t, out, err, id)
 			require.Contains(t, out, commitsSkippedLine)
 			require.NotContains(t, out, "Watching committed offsets")
 			require.NotContains(t, out, commitsCleanLine)
@@ -54,14 +54,14 @@ func TestContinuousClients_ConversionCommitsCheckOff(t *testing.T) {
 	ctx := context.Background()
 	e.reset(t, ctx)
 	security := e.liveRoute(t, ctx)["security"]
-	dir := e.workDir(t)
+	dir := e.WorkDir(t)
 	w := e.startWatcher(ctx)
 	run := e.startClientRun(t, dir)
 	time.Sleep(runBefore)
 
 	mani, id := e.writeManifest(t, "continuous-commits-off", 0)
-	out, err := e.execute(t, "kcp-run-1-execute.log", mani, nil, nil)
-	requireCompleted(t, out, err, id)
+	out, err := e.Execute(t, "kcp-run-1-execute.log", mani, nil, nil)
+	conversion.RequireCompleted(t, out, err, id)
 	require.Contains(t, out, commitsSkippedLine)
 	require.NotContains(t, out, "Watching committed offsets")
 	win := e.finishClientRun(t, w, run)

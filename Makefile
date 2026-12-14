@@ -106,7 +106,7 @@ pre-commit-install: ## Install git pre-commit hooks
 # Tests
 # ==============================================================================
 
-.PHONY: test-go test-tf-validation examples test-playwright test-go-coverage test-go-coverage-ui test-integration test-integration-no-migration test-migration test-migration-setup test-migration-teardown test-migration-hot-reload test-migration-hot-reload-setup test-migration-hot-reload-run test-migration-hot-reload-teardown test-migration-tbm test-migration-tbm-setup test-migration-tbm-run test-migration-tbm-teardown test-idempotent-fsm test-idempotent-fsm-setup test-idempotent-fsm-run test-idempotent-fsm-teardown test-route-conversion test-route-conversion-setup test-route-conversion-run test-route-conversion-teardown test-retries test-retries-setup test-retries-run test-retries-teardown otel-up otel-down test-tracing test-tracing-setup test-tracing-run test-tracing-teardown test-osk-scan test-msk-emulator test-consumer-group-scan test-kafka-connect test-schema-registry test-env-up-migrate test-env-down-migrate test-migrate test-migrate-report test-migrate-cloud test-migrate-cloud-report test-migrate-acls test-migrate-acls-live test-env-up-migplan test-env-down-migplan test-migplan
+.PHONY: test-go test-tf-validation examples test-playwright test-go-coverage test-go-coverage-ui test-integration test-integration-no-migration test-migration test-migration-setup test-migration-teardown test-migration-hot-reload test-migration-hot-reload-setup test-migration-hot-reload-run test-migration-hot-reload-teardown test-migration-tbm test-migration-tbm-setup test-migration-tbm-run test-migration-tbm-teardown test-idempotent-fsm test-idempotent-fsm-setup test-idempotent-fsm-run test-idempotent-fsm-teardown test-route-conversion test-route-conversion-setup test-route-conversion-run test-route-conversion-teardown test-reversible-static test-reversible-static-setup test-reversible-static-run test-reversible-static-teardown test-retries test-retries-setup test-retries-run test-retries-teardown otel-up otel-down test-tracing test-tracing-setup test-tracing-run test-tracing-teardown test-osk-scan test-msk-emulator test-consumer-group-scan test-kafka-connect test-schema-registry test-env-up-migrate test-env-down-migrate test-migrate test-migrate-report test-migrate-cloud test-migrate-cloud-report test-migrate-acls test-migrate-acls-live test-env-up-migplan test-env-down-migplan test-migplan test-env-up-migplan-reversible test-env-down-migplan-reversible test-migplan-reversible
 
 test-go: build-frontend ## Run Go unit tests (excludes Terraform validation; see test-tf-validation)
 	go test $(GOTEST_FLAGS) ./...
@@ -200,6 +200,19 @@ test-route-conversion-run: ## Run the route-conversion E2E against an already-pr
 
 test-route-conversion-teardown: ## Tear down the route-conversion E2E cluster
 	@bash integration-tests/route-conversion/teardown.sh
+
+test-reversible-static: test-reversible-static-setup ## Run the reversibleStaticMigration live E2E (own cluster; needs a CP Enterprise licence + AWS creds)
+	@trap 'echo ""; echo "Tearing down reversible-static E2E infrastructure..."; bash integration-tests/reversible-static/teardown.sh' EXIT; \
+	bash integration-tests/reversible-static/run.sh
+
+test-reversible-static-setup: ## Set up the reversible-static cluster (Minikube profile kcp-e2e-reversible-static)
+	@bash integration-tests/reversible-static/setup.sh
+
+test-reversible-static-run: ## Run the reversible-static E2E against an already-provisioned cluster (no teardown). Arg: a -test.run selector
+	@bash integration-tests/reversible-static/run.sh "$(RUN)"
+
+test-reversible-static-teardown: ## Tear down the reversible-static E2E cluster
+	@bash integration-tests/reversible-static/teardown.sh
 
 test-retries: test-retries-setup ## Run the retries live E2E: kcp migration cutover execute through clusters that disappear mid-run (own cluster; needs a CP Enterprise licence + AWS creds)
 	@trap 'echo ""; echo "Tearing down retries E2E infrastructure..."; bash integration-tests/retries/teardown.sh' EXIT; \
@@ -328,6 +341,17 @@ test-migplan: build-frontend ## Run the migplan reconciliation-engine E2E tests 
 	$(MAKE) test-env-up-migplan
 	go test -tags e2e -v -count=1 ./integration-tests/migplan/... ; \
 	  status=$$? ; $(MAKE) test-env-down-migplan ; exit $$status
+
+test-env-up-migplan-reversible: ## Start the reversibleStaticMigration reconcile test env (two cp-server clusters + a bidirectional cluster link)
+	bash integration-tests/migplan-reversible/setup.sh
+
+test-env-down-migplan-reversible: ## Stop the reversibleStaticMigration reconcile test env
+	bash integration-tests/migplan-reversible/teardown.sh
+
+test-migplan-reversible: build-frontend ## Run the reversibleStaticMigration reconcile E2E tests (live clusters + both copies of a bidirectional link; no gateway)
+	$(MAKE) test-env-up-migplan-reversible
+	go test -tags e2e -v -count=1 ./integration-tests/migplan-reversible/... ; \
+	  status=$$? ; $(MAKE) test-env-down-migplan-reversible ; exit $$status
 
 # ==============================================================================
 # State-file backward-compat archive (real generated kcp-state.json fixtures)
