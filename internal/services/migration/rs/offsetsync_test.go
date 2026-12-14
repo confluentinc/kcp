@@ -208,6 +208,8 @@ func TestPauseOffsetSync_Drain(t *testing.T) {
 		name       string
 		baseline   *reconcile.OffsetSyncBaseline
 		drain      time.Duration
+		sourceOff  bool
+		targetOff  bool
 		res        func(*world) *migplan.Result
 		cancelled  bool
 		minElapsed time.Duration
@@ -230,11 +232,20 @@ func TestPauseOffsetSync_Drain(t *testing.T) {
 		{name: "left copy declared disabled still drains", baseline: &reconcile.OffsetSyncBaseline{Source: false, Target: true},
 			drain: 40 * time.Millisecond, minElapsed: 40 * time.Millisecond,
 			wantAlters: paused, wantOut: "Draining consumer offset sync for 40ms before pausing..."},
+		{name: "rerun after an earlier pause skips the wait", baseline: both, drain: time.Hour, sourceOff: true, targetOff: true,
+			maxElapsed: time.Second,
+			wantOut:    "Consumer offset sync is already off on the link's copy on the target cluster (lkc-tgt), so nothing carries offsets to the clients — no offset-sync drain"},
+		{name: "entered copy already off skips the wait and pauses the other", baseline: both, drain: time.Hour, targetOff: true,
+			maxElapsed: time.Second, wantAlters: []string{"alter:source:" + syncKey + "=false"},
+			wantOut: "Consumer offset sync is already off on the link's copy on the target cluster (lkc-tgt)"},
+		{name: "left copy already off still drains", baseline: both, drain: 40 * time.Millisecond, sourceOff: true,
+			minElapsed: 40 * time.Millisecond, wantAlters: []string{"alter:target:" + syncKey + "=false"},
+			wantOut: "Draining consumer offset sync for 40ms before pausing..."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newWorld()
 			w.offsetSync = tc.baseline
-			w.source.Configs, w.target.Configs = syncConfigs(true), syncConfigs(true)
+			w.source.Configs, w.target.Configs = syncConfigs(!tc.sourceOff), syncConfigs(!tc.targetOff)
 			res := planFixture()
 			if tc.res != nil {
 				res = tc.res(w)

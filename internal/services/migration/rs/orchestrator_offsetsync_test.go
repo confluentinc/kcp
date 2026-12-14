@@ -218,17 +218,19 @@ func (c cancelOn) Write(p []byte) (int, error) {
 	return c.w.Write(p)
 }
 
-func TestExecute_Pausing_RerunWithSyncAlreadyOffWaitsAndCarriesNothing(t *testing.T) {
+func TestExecute_Pausing_RerunWithSyncAlreadyOffSkipsTheDrain(t *testing.T) {
 	w := pausing()
 	res := fencedAtStart(w)
 	w.source.Configs, w.target.Configs = syncConfigs(false), syncConfigs(false)
 	run := newRun(t, w, w.gateway())
 
-	start := time.Now()
-	require.NoError(t, run.orch.Execute(context.Background(), res, Policy{PollInterval: time.Millisecond, ConsumerOffsetSyncDrainDuration: 20 * time.Millisecond}))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	require.NoError(t, run.orch.Execute(ctx, res, Policy{PollInterval: time.Millisecond, ConsumerOffsetSyncDrainDuration: time.Hour}),
+		"an earlier run's pause left nothing to drain, so the fenced rerun must not wait it out")
 
-	assert.GreaterOrEqual(t, time.Since(start), 20*time.Millisecond)
 	assert.Equal(t, StateMirrored, run.state())
+	assert.Contains(t, run.out.String(), "Consumer offset sync is already off on the link's copy on")
 	assert.Equal(t, []string{"alter:source:" + syncKey + "=true", "alter:target:" + syncKey + "=true"}, w.log.Filter("alter:"),
 		"nothing to pause; both restored at the end")
 }
