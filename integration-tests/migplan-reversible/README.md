@@ -21,7 +21,8 @@ can't affect the one-way link of `integration-tests/migplan`.
 - `rev.a` and `rev.b` (3 partitions) on the source.
 - `rev-link`, created on both clusters with `link.mode=BIDIRECTIONAL`,
   `consumer.offset.sync.enable=true`, `consumer.offset.sync.ms=5000` and the
-  single `*` `LOCAL_MIRROR` group filter. Dest's copy reaches the source at
+  single `*` `LOCAL_MIRROR` group filter (the manifest declares both copies'
+  baseline `enabled`). Dest's copy reaches the source at
   `source:29092`, the source's copy reaches dest at `dest:39092`.
 - `rev.a` and `rev.b` mirrored on dest, ACTIVE; the source copy has no rows.
 - 100 records on `rev.a`, and group `g-rev` committed part way on the source.
@@ -43,7 +44,7 @@ of the link.
 
 | Test | Covers |
 | ---- | ------ |
-| `TestReversiblePlanTowardTargetLive` | the never-reversed link: the real `*` group filter passes, `g-rev` is in scope |
+| `TestReversiblePlanTowardTargetLive` | the never-reversed link: the real `*` group filter passes |
 | `TestReversibleStopPointsLive` | the plan at every point a run can stop: forward toward `cc` (not started; fenced with nothing, `rev.a` in flight, `rev.a` or both reversed; finished) and backing out to `cp` (fenced with nothing reversed; `rev.a` in flight refuses; `rev.a` or both reversed; a back-out stopped after `rev.a` went back) |
 | `TestReversibleReadyToUnfenceLive` | the unfence check onto each side: never reversed, mid-reversal, both reversed |
 | `TestReversiblePlanTowardSourceLive` | both reversed, route on `cc`, `writableOn: cp`: reverse both on the source copy |
@@ -56,10 +57,20 @@ of the link.
 | `TestReversibleRefusesWrongSourceClusterLive` | `spec.source.bootstrapServers` reaches dest, not the pinned source cluster |
 | `TestReversibleRefusesHalfCreatedLinkLive` | `rev-half` was never created on the source cluster |
 | `TestReversibleRefusesBrokenLinkLive` | the target copy's `bootstrap.servers` can't resolve, so it reports a `link_error` |
-| `TestReversibleRefusesOffsetSyncOffLive` | offset sync off on the source copy |
+| `TestReversibleAcceptsOffsetSyncOnWithoutPauseLive` | no `consumerOffsetSync` declared, sync on with the `*` filter on both copies: plans, with no restore owed |
+| `TestReversibleRefusesBadFilterWithoutPauseLive` | no `consumerOffsetSync` declared, a prefixed filter on the source copy, which syncs live: refused |
 | `TestReversibleRefusesNonStarFilterLive` | a prefixed group filter on the source copy |
 | `TestReversibleRefusesActiveGroupOnEnteredSideLive` | `g-rev` has members directly on dest |
 | `TestReversibleRefusesOffLinkCommitsLive` | `g-offlink` commits on a source topic off the link |
+| `TestPauseAndRestoreLeaveTheLinkAsItWasLive` | kcp's own pause and restore on both copies: only `consumer.offset.sync.enable` changes, the stored filter survives byte for byte, and every link config ends as it started |
+| `TestSyncStopsWhilePausedAndResumesAfterRestoreLive` | while kcp has sync paused, a source commit never reaches dest; after the restore the link carries it |
+| `TestReversibleAcceptsSyncOffWithBaselineLive` | with `consumerOffsetSync.pause` declared, a copy with sync off plans with a warning and an owed restore |
+| `TestReversibleRestoreOnlyLive` | both topics on `cc`, the source copy left paused: the plan is the restore alone |
+| `TestReversibleBadFilterWarnsOnlyBehindTheFenceLive` | a prefixed filter refuses a fresh run, but behind kcp's fence it is a warning |
+
+The pause tests that watch offsets arrive turn off `rev-half`'s offset sync for their duration. Before
+CP 8.3 a link's offset sync writes to every mirror topic on its cluster, whichever link owns it, so on cp-server
+8.1.2 `rev-half` would keep syncing `rev.a`'s groups while kcp has `rev-link` paused.
 
 ## Running
 

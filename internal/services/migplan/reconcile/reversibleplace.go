@@ -13,7 +13,11 @@ const (
 	placeInvalid    placement = iota
 	placeReversible           // W ACTIVE, M STOPPED or none: writable on M, reversible toward W
 	placeReversing            // a reversal toward W is in flight
-	placeReversed             // W STOPPED or none, M ACTIVE: already writable on W
+	// placeWritable is the tail of a reversal toward W: W STOPPED, M PENDING_MIRROR. The topic is writable on
+	// W, its final offset copy is done and M is read-only, but M does not mirror it yet, so the link cannot
+	// reverse it back until M reaches ACTIVE.
+	placeWritable
+	placeReversed // W STOPPED or none, M ACTIVE: already writable on W
 )
 
 const (
@@ -27,6 +31,8 @@ func (p placement) String() string {
 		return "reversible"
 	case placeReversing:
 		return "reversing"
+	case placeWritable:
+		return "writable, mirror pending"
 	case placeReversed:
 		return "reversed"
 	}
@@ -39,7 +45,7 @@ func (p placement) movingVerdict() Verdict {
 	switch p {
 	case placeReversing:
 		return AwaitStopped
-	case placeReversed:
+	case placeWritable, placeReversed:
 		return SwitchOnly
 	}
 	return Migratable
@@ -62,7 +68,7 @@ func rowText(r MirrorRow) string {
 }
 
 // placeRow places a topic from its W and M rows, and whether it exists on each
-// cluster. Anything that is not one of the three movable placements is
+// cluster. Anything that is not one of the four movable placements is
 // placeInvalid, with the reason (the topic name not included).
 func placeRow(w, m MirrorRow, onW, onM bool, wLabel, mLabel string) (placement, string) {
 	// A reversal toward `to` is in flight when `to` is synchronizing next to a
@@ -78,7 +84,9 @@ func placeRow(w, m MirrorRow, onW, onM bool, wLabel, mLabel string) (placement, 
 	case (w.Status == RowPendingStopped && m.Status == RowNone) || (m.Status == RowPendingStopped && w.Status == RowNone):
 		return placeInvalid, "is being promoted; once that finishes the link can't flip it back"
 	case reversingToward(m, w):
-		return placeInvalid, fmt.Sprintf("is mid-reversal toward %s, the mirror side; wait for it to settle (about 10 s) and rerun — the rerun reverses it back", mLabel)
+		return placeInvalid, fmt.Sprintf("is mid-reversal toward %s, the mirror side; wait until it is an ACTIVE mirror on %s (seconds for a few topics, minutes for hundreds) and rerun — the rerun reverses it back", mLabel, wLabel)
+	case w.Status == RowStopped && m.Status == RowPendingMirror:
+		return placeWritable, ""
 	case reversingToward(w, m):
 		return placeReversing, ""
 	case w.Status == RowActive && rowIn(m, RowStopped, RowNone):
@@ -131,9 +139,10 @@ func checkSelectionCoversLink(selected []string, link map[string]struct{}) Preco
 // placeTopics gives each topic its verdict and returns the check that the
 // unfenced route's clients are on the writable copy of every topic. When the
 // route is on the mirror side, or in a back-out, reversible topics migrate,
-// reversing ones are awaited and reversed ones only switch; unfenced on the
+// reversing ones are awaited and reversed or writable ones only switch; unfenced on the
 // mirror side, only reversible topics fit where the clients are. Unfenced on
-// the writable side, only reversed topics fit, and they are unchanged. Outside a
+// the writable side, reversed topics are unchanged and writable ones whose
+// mirror back is not ACTIVE yet are settling; nothing else fits. Outside a
 // flip the clients are always on the writable copy, so a misfit there most
 // likely means the route.streamingDomains entries' clusterIds are swapped.
 func placeTopics(in ReversibleInput, s Sides, f ReversibleFacts, topics []string) ([]TopicVerdict, PreconditionResult) {
@@ -164,6 +173,8 @@ func placeTopics(in ReversibleInput, s Sides, f ReversibleFacts, topics []string
 			tv.Verdict = p.movingVerdict()
 		case !onMirrorSide && p == placeReversed:
 			tv.Verdict = Unchanged
+		case !onMirrorSide && p == placeWritable:
+			tv.Verdict = MirrorSettling
 		default:
 			tv.Verdict, tv.Reason = FailFast, t+" "+notWhereClientsAre
 			misplaced = append(misplaced, t)

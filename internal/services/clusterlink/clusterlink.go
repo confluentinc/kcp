@@ -394,13 +394,38 @@ func (s *ConfluentCloudService) PromoteMirrorTopics(ctx context.Context, config 
 	}
 
 	o := ApplyPromoteOptions(opts...)
+	resp, err := s.sendMirrorAction(ctx, config, topicNames, mirrorAction{
+		name:         "promote",
+		retryOp:      "rest.promote",
+		path:         "/mirrors:promote",
+		accepted:     []string{MirrorStatusPendingStopped, MirrorStatusStopped},
+		beforeResend: o.BeforeResend,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to promote mirror topics: %w", err)
+	}
+	return resp, nil
+}
+
+// mirrorAction is a mirror-topic request whose answer can be lost after the cluster acted on it.
+type mirrorAction struct {
+	name         string   // in error text
+	retryOp      string   // internal/retry operation name
+	path         string   // under the link path, including any query
+	accepted     []string // mirror statuses that show a lost request was acted on; nil means resend in full
+	beforeResend func(ctx context.Context) error
+}
+
+// sendMirrorAction sends topicNames once and, after a retryable failure, resends only the topics the cluster
+// did not act on: a lost answer may still have been acted on, so the mirror status is read first.
+func (s *ConfluentCloudService) sendMirrorAction(ctx context.Context, config Config, topicNames []string, a mirrorAction) (*PromoteMirrorTopicsResponse, error) {
 	merged := &PromoteMirrorTopicsResponse{}
 	pending := topicNames
-	unanswered := false // the last promote request failed in a way that may still have reached the cluster
+	unanswered := false
 	sent := false
-	err = retry.Do(ctx, "rest.promote", func(ctx context.Context) error {
-		if unanswered {
-			still, err := s.notYetPromoted(ctx, config, pending, merged)
+	err := retry.Do(ctx, a.retryOp, func(ctx context.Context) error {
+		if unanswered && a.accepted != nil {
+			still, err := s.notYetActedOn(ctx, config, pending, a, merged)
 			if err != nil {
 				return err
 			}
@@ -409,15 +434,18 @@ func (s *ConfluentCloudService) PromoteMirrorTopics(ctx context.Context, config 
 				return nil
 			}
 		}
-		if sent && o.BeforeResend != nil {
+		if sent && a.beforeResend != nil {
 			// The backoff before a resend leaves time for the world to change; a failed check is not retried.
-			if err := o.BeforeResend(ctx); err != nil {
+			if err := a.beforeResend(ctx); err != nil {
 				return err
 			}
 		}
 		sent = true
-		resp, err := s.postPromote(ctx, config, pending)
-		if err != nil {
+		body := struct {
+			MirrorTopicNames []string `json:"mirror_topic_names"`
+		}{MirrorTopicNames: pending}
+		var resp PromoteMirrorTopicsResponse
+		if err := s.doPostRequest(ctx, config, linkPath(config)+a.path, promoteTimeout, body, &resp); err != nil {
 			unanswered = retry.Retryable(err)
 			return err
 		}
@@ -425,7 +453,7 @@ func (s *ConfluentCloudService) PromoteMirrorTopics(ctx context.Context, config 
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to promote mirror topics: %w", err)
+		return nil, err
 	}
 	return merged, nil
 }
@@ -457,29 +485,14 @@ func CheckBeforeResend(check func(ctx context.Context) error) PromoteOption {
 	return func(o *PromoteOptions) { o.BeforeResend = check }
 }
 
-// postPromote sends one promote request for topicNames, bounded by PromoteTimeout.
-func (s *ConfluentCloudService) postPromote(ctx context.Context, config Config, topicNames []string) (*PromoteMirrorTopicsResponse, error) {
-	requestBody := struct {
-		MirrorTopicNames []string `json:"mirror_topic_names"`
-	}{
-		MirrorTopicNames: topicNames,
-	}
-	var response PromoteMirrorTopicsResponse
-	if err := s.doPostRequest(ctx, config, linkPath(config)+"/mirrors:promote", promoteTimeout, requestBody, &response); err != nil {
-		return nil, err
-	}
-	return &response, nil
-}
-
-// notYetPromoted reads the mirror status after a promote request whose answer was lost. Topics in pending that
-// are now PENDING_STOPPED or STOPPED were accepted by that request: they are added to merged as accepted. It
-// returns the rest, which are sent again.
-func (s *ConfluentCloudService) notYetPromoted(ctx context.Context, config Config, pending []string, merged *PromoteMirrorTopicsResponse) ([]string, error) {
+// notYetActedOn reads the mirror status after a request whose answer was lost. Topics in pending now in one of
+// a.accepted were accepted by that request and are added to merged; the rest are returned to be sent again.
+func (s *ConfluentCloudService) notYetActedOn(ctx context.Context, config Config, pending []string, a mirrorAction, merged *PromoteMirrorTopicsResponse) ([]string, error) {
 	unfiltered := config
 	unfiltered.Topics = nil // ListMirrorTopics filters by Config.Topics; pending may hold topics outside it
 	mirrors, err := s.ListMirrorTopics(ctx, unfiltered)
 	if err != nil {
-		return nil, fmt.Errorf("reading mirror status after a promote request went unanswered: %w", err)
+		return nil, fmt.Errorf("reading mirror status after a %s request went unanswered: %w", a.name, err)
 	}
 	status := make(map[string]string, len(mirrors))
 	for _, m := range mirrors {
@@ -487,10 +500,9 @@ func (s *ConfluentCloudService) notYetPromoted(ctx context.Context, config Confi
 	}
 	var still []string
 	for _, topic := range pending {
-		switch status[topic] {
-		case MirrorStatusPendingStopped, MirrorStatusStopped:
+		if slices.Contains(a.accepted, status[topic]) {
 			merged.Data = append(merged.Data, promoteEntry{MirrorTopicName: topic})
-		default:
+		} else {
 			still = append(still, topic)
 		}
 	}

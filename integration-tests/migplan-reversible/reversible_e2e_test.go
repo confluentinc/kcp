@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const groupFilterCheck = "consumer offset group filter is the single * LOCAL_MIRROR entry on both copies"
+const groupFilterCheck = "consumer offset group filter is the single * LOCAL_MIRROR entry on every copy that syncs offsets during the run"
 
 func requirePlan(t *testing.T, res *migplan.Result) *reconcile.Reversal {
 	t.Helper()
@@ -41,13 +41,13 @@ func selecting(topics ...string) func(*manifest.GatewayMigration) {
 	}
 }
 
-// The link as setup.sh leaves it, never reversed, with the route on cp: g-rev is
-// in scope, and the group filter cp-server returns passes the semantic
-// comparison. The plan itself is TestReversibleStopPointsLive's "not started".
+// The link as setup.sh leaves it, never reversed, with the route on cp: the
+// group filter cp-server returns passes the semantic comparison. The plan
+// itself is TestReversibleStopPointsLive's "not started"; that g-rev is in
+// scope shows in TestReversibleRefusesActiveGroupOnEnteredSideLive.
 func TestReversiblePlanTowardTargetLive(t *testing.T) {
 	res, _ := reconcileWith(t, loadManifest(t, nil), "testdata/gateway-bound-cp.yaml")
-	rev := requirePlan(t, res)
-	assert.Contains(t, rev.InScopeGroups, "g-rev")
+	requirePlan(t, res)
 	for _, p := range res.Report.Preconditions {
 		if p.Name == groupFilterCheck {
 			assert.True(t, p.OK, "the * filter as cp-server returns it: %s", p.Detail)
@@ -177,10 +177,21 @@ func TestReversibleRefusesHalfCreatedLinkLive(t *testing.T) {
 	requireRefusedWith(t, res, "was never created on the source cluster")
 }
 
-func TestReversibleRefusesOffsetSyncOffLive(t *testing.T) {
-	alterLinkConfig(t, sourceREST, sourceClusterID, "consumer.offset.sync.enable", "false")
-	res, _ := reconcileWith(t, loadManifest(t, nil), "testdata/gateway-bound-cp.yaml")
-	requireRefusedWith(t, res, "source copy")
+// Without pause, sync stays on through the run: setup.sh's * filter on both copies is a plan.
+func TestReversibleAcceptsOffsetSyncOnWithoutPauseLive(t *testing.T) {
+	g := loadManifest(t, func(g *manifest.GatewayMigration) { g.Spec.ReversibleStaticMigration.ConsumerOffsetSync = nil })
+	res, _ := reconcileWith(t, g, "testdata/gateway-bound-cp.yaml")
+	requirePlan(t, res)
+	assert.False(t, res.RestoreOffsetSync)
+}
+
+// Without pause the filter is judged on the live copies that sync: a non-* filter on the source copy refuses.
+func TestReversibleRefusesBadFilterWithoutPauseLive(t *testing.T) {
+	alterLinkConfig(t, sourceREST, sourceClusterID, manifest.LinkConfigOffsetGroupFilters,
+		`{"groupFilters":[{"name":"g-","patternType":"PREFIXED","filterType":"INCLUDE","topicTypes":["LOCAL_MIRROR"]}]}`)
+	g := loadManifest(t, func(g *manifest.GatewayMigration) { g.Spec.ReversibleStaticMigration.ConsumerOffsetSync = nil })
+	res, _ := reconcileWith(t, g, "testdata/gateway-bound-cp.yaml")
+	requireRefusedWith(t, res, "only the * filter")
 }
 
 func TestReversibleRefusesNonStarFilterLive(t *testing.T) {
