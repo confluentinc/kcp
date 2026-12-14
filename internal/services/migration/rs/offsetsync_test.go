@@ -224,6 +224,12 @@ func TestPauseOffsetSync_Drain(t *testing.T) {
 		{name: "back-out skips the wait", baseline: both, drain: time.Hour, res: backOutToSource, maxElapsed: time.Second,
 			wantAlters: paused, wantOut: "A back-out keeps the clients on the cluster that holds their groups — no offset-sync drain"},
 		{name: "no pause ignores the drain", drain: time.Hour, maxElapsed: time.Second},
+		{name: "entered copy declared disabled skips the wait", baseline: &reconcile.OffsetSyncBaseline{Source: true, Target: false},
+			drain: time.Hour, maxElapsed: time.Second, wantAlters: paused,
+			wantOut: "The link's copy on the target cluster (lkc-tgt) is declared disabled, so nothing carries offsets to the clients — no offset-sync drain"},
+		{name: "left copy declared disabled still drains", baseline: &reconcile.OffsetSyncBaseline{Source: false, Target: true},
+			drain: 40 * time.Millisecond, minElapsed: 40 * time.Millisecond,
+			wantAlters: paused, wantOut: "Draining consumer offset sync for 40ms before pausing..."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newWorld()

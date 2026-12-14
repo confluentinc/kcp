@@ -71,8 +71,9 @@ func (a *RSActions) setOffsetSync(ctx context.Context, s reconcile.Side, on bool
 // PauseOffsetSync turns consumer offset sync off on every copy of the link that has it on, whatever its declared
 // baseline, then reads both copies back until both report it off, so the reversal does not race a config change
 // still propagating. First it waits out the drain with sync still on, so the link can carry the offsets the clients
-// committed just before the fence; a back-out, which keeps the clients on the cluster holding their groups, skips
-// that wait, and a cancelled wait leaves sync untouched. It passes through unless the manifest declares the pause.
+// committed just before the fence. The wait is skipped by a back-out, which keeps the clients on the cluster holding
+// their groups, and when the copy on the cluster entered is declared disabled, since it carries nothing there. A
+// cancelled wait leaves sync untouched. It passes through unless the manifest declares the pause.
 func (a *RSActions) PauseOffsetSync(ctx context.Context, p Policy) error {
 	if !a.pausesOffsetSync() {
 		tracing.MarkSkipped(ctx, "pause_not_requested")
@@ -80,9 +81,14 @@ func (a *RSActions) PauseOffsetSync(ctx context.Context, p Policy) error {
 		return nil
 	}
 	if d := p.ConsumerOffsetSyncDrainDuration; d > 0 {
-		if a.reversal.Sides.Bound == a.reversal.Sides.Writable {
+		entered := a.reversal.Sides.Writable
+		switch {
+		case a.reversal.Sides.Bound == entered:
 			a.reporter.Detail("A back-out keeps the clients on the cluster that holds their groups — no offset-sync drain")
-		} else {
+		case !a.deps.Input.OffsetSync.Enabled(entered):
+			a.reporter.Detail("The link's copy on %s is declared disabled, so nothing carries offsets to the clients — no offset-sync drain",
+				a.deps.Input.ClusterLabel(entered))
+		default:
 			a.reporter.Detail("Draining consumer offset sync for %s before pausing...", d)
 			if err := tracing.Wait(ctx, "offset_sync_drain", d); err != nil {
 				return err
