@@ -438,3 +438,35 @@ func TestRenderReport_ReversibleRefusalHeader(t *testing.T) {
 		t.Errorf("header missing in:\n%s", out)
 	}
 }
+
+// A rerun after the switch whose only work is the mirrors back says so, and
+// is not "nothing to do".
+func TestRenderReport_ReversibleSettlingOnly(t *testing.T) {
+	color.NoColor = true
+	rev := &reconcile.Reversal{
+		Sides:          reconcile.Sides{Writable: reconcile.SideTarget, Mirror: reconcile.SideSource, WritableDomain: "cc", MirrorDomain: "cp", Bound: reconcile.SideTarget},
+		ReverseOn:      reconcile.SideTarget,
+		MirrorSettling: []string{"a"},
+	}
+	r := reconcile.Report{
+		MirrorSettling: []reconcile.TopicVerdict{{Topic: "a"}},
+		Unchanged:      []reconcile.TopicVerdict{{Topic: "b"}},
+	}
+	var buf bytes.Buffer
+	RenderReport(&buf, r, reversibleView(rev))
+	out := buf.String()
+	for _, want := range []string{
+		`Reversible migration plan · route "migration-route": already on cc`,
+		"Already switched: clients write on cc. Only the wait for the mirrors back on cp is left; no gateway change",
+		"Topics · 2 requested",
+		"~ a  writable, mirror back settling",
+		"Plan: 0 to migrate, 1 mirror(s) back settling, 1 unchanged  (plan ready)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "nothing to do") || strings.Contains(out, "Reversal runs on") {
+		t.Errorf("a settling-only plan has work and nothing to reverse:\n%s", out)
+	}
+}

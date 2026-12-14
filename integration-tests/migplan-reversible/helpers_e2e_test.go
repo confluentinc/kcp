@@ -215,8 +215,18 @@ func mirrorNewTopic(t *testing.T, topic string) {
 		}
 		waitRows(t, topic, "none", "none")
 	})
-	code, body = restDo(t, http.MethodPost, linkURL(destREST, destClusterID)+"/mirrors",
-		map[string]any{"source_topic_name": topic})
+	// Topic creation returns before the new partition's leader reaches the
+	// source broker's metadata, so dest's describe over the link can 404 for a
+	// moment.
+	deadline := time.Now().Add(settleTimeout)
+	for {
+		code, body = restDo(t, http.MethodPost, linkURL(destREST, destClusterID)+"/mirrors",
+			map[string]any{"source_topic_name": topic})
+		if code != http.StatusNotFound || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
 	require.Contains(t, []int{http.StatusOK, http.StatusCreated}, code, "mirroring %s on dest: %s", topic, body)
 	waitRows(t, topic, "none", "ACTIVE")
 }

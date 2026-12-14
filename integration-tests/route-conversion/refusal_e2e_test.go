@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/confluentinc/kcp/integration-tests/e2ekit"
 	"github.com/confluentinc/kcp/internal/client"
 	"github.com/confluentinc/kcp/internal/types"
 	"github.com/stretchr/testify/require"
@@ -48,7 +49,7 @@ func TestRefusal_UnpromotedLinkTopic(t *testing.T) {
 	routeBefore := e.liveRoute(t, ctx)
 	mani, _ := e.writeManifest(t, "refuse-unpromoted", minDetect)
 
-	out, err := e.execute(t, "kcp-run-1-refused.log", mani, nil, nil)
+	out, err := e.Execute(t, "kcp-run-1-refused.log", mani, nil, nil)
 	e.requireRefusedUnchanged(t, ctx, out, err, routeBefore, seeds, topic+" cannot be converted", "ACTIVE, not promoted")
 	t.Logf("\nRESULT: an ACTIVE link mirror refused the conversion and nothing changed.")
 }
@@ -64,7 +65,7 @@ func TestRefusal_GroupCommitsOutsideTheLink(t *testing.T) {
 	routeBefore := e.liveRoute(t, ctx)
 	mani, _ := e.writeManifest(t, "refuse-outside", minDetect)
 
-	out, err := e.execute(t, "kcp-run-1-refused.log", mani, nil, nil)
+	out, err := e.Execute(t, "kcp-run-1-refused.log", mani, nil, nil)
 	e.requireRefusedUnchanged(t, ctx, out, err, routeBefore, seeds,
 		"outside-orphan ("+e.orphanTopic+")", "have committed offsets on topics that are not on the cluster link")
 	t.Logf("\nRESULT: a group committing outside the link refused the conversion and nothing changed.")
@@ -91,15 +92,15 @@ func refuseGroupActiveOnTheDestination(t *testing.T, name, protocol string) {
 	e.reset(t, ctx)
 	seeds := e.seedGroups(t, e.defaultSeeds(name)...)
 	group := seeds[1].group
-	dir := e.workDir(t)
-	c := e.startConsumer(t, dir, e.destBootstrap, e.destClientProps(t), protocol, group, e.topic(3), "dest", false)
-	defer c.stop(t)
+	dir := e.WorkDir(t)
+	c := e2ekit.StartConsumer(t, dir, e.destBootstrap, e2ekit.DestClientProps(t, e.saslUser, e.saslPassword, destTruststore, destTruststorePassword), protocol, group, e.topic(3), "dest", false)
+	defer c.Stop(t)
 	// A classic consumer forms a classic group; a consumer-protocol one a "consumer" group.
 	e.waitListedGroup(t, destCluster, group, protocol, "Stable", 2*time.Minute)
 	routeBefore := e.liveRoute(t, ctx)
 	mani, _ := e.writeManifest(t, "refuse-"+name, minDetect)
 
-	out, err := e.execute(t, "kcp-run-1-refused.log", mani, nil, nil)
+	out, err := e.Execute(t, "kcp-run-1-refused.log", mani, nil, nil)
 	// The live destination member commits its own offsets for seeds[1], so only
 	// seeds[0] is checked for the absence of kcp's sync.
 	e.requireRefusedUnchanged(t, ctx, out, err, routeBefore, seeds[:1],
@@ -121,8 +122,8 @@ func TestRefusal_GroupActiveOnTheDestinationDuringTheWindow(t *testing.T) {
 	// before the second check lists the destination.
 	detect := 45 * time.Second
 	mani, _ := e.writeManifest(t, "refuse-window", detect)
-	c := e.prepareConsumer(t, e.workDir(t), e.destBootstrap, e.destClientProps(t), types.ConsumerGroupTypeClassic, group, e.topic(3), "dest")
-	defer c.stop(t)
+	c := e2ekit.PrepareConsumer(t, e.WorkDir(t), e.destBootstrap, e2ekit.DestClientProps(t, e.saslUser, e.saslPassword, destTruststore, destTruststorePassword), types.ConsumerGroupTypeClassic, group, e.topic(3), "dest")
+	defer c.Stop(t)
 
 	// The member starts when kcp announces its window, so verify_fence's
 	// first check (before the window) cannot see it. onLine runs on the output
@@ -132,11 +133,11 @@ func TestRefusal_GroupActiveOnTheDestinationDuringTheWindow(t *testing.T) {
 	watching := fmt.Sprintf(watchingLine, detect)
 	onLine := func(line string) {
 		if strings.Contains(line, watching) {
-			once.Do(func() { started <- c.start() })
+			once.Do(func() { started <- c.Start() })
 		}
 	}
 
-	out, err := e.execute(t, "kcp-run-1-fails.log", mani, nil, onLine)
+	out, err := e.Execute(t, "kcp-run-1-fails.log", mani, nil, onLine)
 	select {
 	case serr := <-started:
 		require.NoError(t, serr, "start the destination consumer")
@@ -177,12 +178,12 @@ func TestRefusal_DirectCommitDuringTheWindow(t *testing.T) {
 			return
 		}
 		once.Do(func() {
-			raw, err := e.svc.GetGatewayYAML(ctx, e.namespace, e.gateway)
+			raw, err := e.Svc.GetGatewayYAML(ctx, e.Namespace, e.GatewayName)
 			if err != nil {
 				committed <- fmt.Errorf("read the gateway CR when the window opened: %w", err)
 				return
 			}
-			if !HasConvertFence(FindRoute(raw, e.route)) {
+			if !HasConvertFence(FindRoute(raw, e.RouteName)) {
 				committed <- fmt.Errorf("kcp's fence was not on the route when the window opened")
 				return
 			}
@@ -190,7 +191,7 @@ func TestRefusal_DirectCommitDuringTheWindow(t *testing.T) {
 		})
 	}
 
-	out, err := e.execute(t, "kcp-run-1-fails.log", mani, nil, onLine)
+	out, err := e.Execute(t, "kcp-run-1-fails.log", mani, nil, onLine)
 	select {
 	case cerr := <-committed:
 		require.NoError(t, cerr, "the direct commit to the source")
@@ -220,16 +221,16 @@ func TestRefusal_WithKcpFenceAlreadyUp(t *testing.T) {
 	routeBefore := e.liveRoute(t, ctx)
 	mani, id := e.writeManifest(t, "refuse-fenceup", minDetect)
 
-	out, err := e.execute(t, "kcp-run-1-refused.log", mani, nil, nil)
+	out, err := e.Execute(t, "kcp-run-1-refused.log", mani, nil, nil)
 	e.requireRefusedUnchanged(t, ctx, out, err, routeBefore, seeds,
-		fmt.Sprintf("route %q still carries kcp's conversion fence", e.route), "blocking every topic",
+		fmt.Sprintf("route %q still carries kcp's conversion fence", e.RouteName), "blocking every topic",
 		orphan[0].group+" ("+e.orphanTopic+")", "have committed offsets on topics that are not on the cluster link")
 	e.requireFenced(t, ctx, "a refusal must keep kcp's fence")
 
 	admin := e.admin(t, sourceCluster)
 	require.NoError(t, admin.DeleteConsumerGroup(orphan[0].group), "delete the group committing outside the link")
-	out, err = e.execute(t, "kcp-run-2-rerun.log", mani, nil, nil)
-	requireCompleted(t, out, err, id)
+	out, err = e.Execute(t, "kcp-run-2-rerun.log", mani, nil, nil)
+	conversion.RequireCompleted(t, out, err, id)
 	e.requireConvertedRoute(t, ctx, security)
 	e.requireSynced(t, seeds)
 	t.Logf("\nRESULT: the refusal kept kcp's fence and warned; with the cause removed, a re-run converted the route.")

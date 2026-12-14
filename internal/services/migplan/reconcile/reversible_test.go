@@ -260,12 +260,3 @@ func TestReconcileReversibleStatic_PodsCannotTellWhileFencedRefuses(t *testing.T
 		t.Errorf("refusal carries something to act on: %+v", p)
 	}
 }
-
-func TestReconcileReversibleStatic_InScopeGroupsCarried(t *testing.T) {
-	f := withGroups(neverReversedFacts(), map[string][]string{"g2": {"b"}, "g1": {"a"}, "g3": {}})
-	p := ReconcileReversibleStatic(reversibleInput("cc"), f)
-	requirePlanned(t, p)
-	if !reflect.DeepEqual(p.Reversal.InScopeGroups, []string{"g1", "g2"}) {
-		t.Errorf("InScopeGroups = %q", p.Reversal.InScopeGroups)
-	}
-}

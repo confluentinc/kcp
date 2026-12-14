@@ -100,6 +100,19 @@ func TestOffsetSyncWorkers_FollowsTheConversionsConcurrency(t *testing.T) {
 	}
 }
 
+func TestOffsetSyncWorkers_FollowsTheReversibleConcurrency(t *testing.T) {
+	reversible := func(n int) *manifest.GatewayMigration {
+		return &manifest.GatewayMigration{Spec: manifest.GatewaySpec{ReversibleStaticMigration: &manifest.ReversibleStaticMigration{
+			Policies: manifest.ReversibleStaticPolicies{OffsetSyncConcurrency: n}}}}
+	}
+	if got := offsetSyncWorkers(reversible(16)); got != 16 {
+		t.Fatalf("offsetSyncWorkers = %d, want the manifest's 16", got)
+	}
+	if got := offsetSyncWorkers(reversible(0)); got != manifest.DefaultOffsetSyncConcurrency {
+		t.Fatalf("offsetSyncWorkers = %d, want the default %d when unset", got, manifest.DefaultOffsetSyncConcurrency)
+	}
+}
+
 func TestKafkaGroupLister_CanDescribeAnyGroupUsesTheClient(t *testing.T) {
 	got, err := NewKafkaGroupLister(&fakeStrictClient{canDescribe: true}, nil, 0).CanDescribeAnyGroup(context.Background())
 	if err != nil || !got {
