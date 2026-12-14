@@ -432,7 +432,7 @@ func TestGenerateGateway_ReversibleOffsetSyncWarnings(t *testing.T) {
 	_, _, _, _, rev := sections(t)
 	got := props(t, rev)["consumerOffsetSync"].(map[string]any)["description"]
 	for _, warning := range []string{
-		"Don't add or remove consumerOffsetSync while the route is fenced or topics are partly reversed",
+		"Don't add, remove or change pause while the route is fenced or topics are partly reversed",
 		"Before Confluent Platform 8.3, another cluster link on the same cluster with consumer offset sync on also writes offsets to this migration's mirror topics",
 	} {
 		require.Contains(t, got, warning)
