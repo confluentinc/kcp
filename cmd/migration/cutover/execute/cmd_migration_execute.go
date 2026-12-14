@@ -103,11 +103,11 @@ func newMigrationExecuteCmd(deps executorDependencies) *cobra.Command {
 	cmd.Flags().IntVar(&promoteBatchSizeOverride, "promote-batch-size", 0, "Override policies.promoteBatchSize (staticMigration, dynamicMigration): max mirror topics promoted per batch. 0 promotes all at once.")
 	cmd.Flags().DurationVar(&rolloutTimeoutOverride, "rollout-timeout", 0, fmt.Sprintf("Override policies.rolloutTimeout (all migration types): max wait for the operator to report the gateway Ready, and for the replaced gateway pods to be gone, during fence and switchover (e.g. 10m). 0 means no deadline, but a replaced pod stuck more than %ds past its termination deadline still fails the wait.", int(gateway.ReplacedPodOverdueMargin/time.Second)))
 	cmd.Flags().DurationVar(&detectUnroutedProducersDurationOverride, "detect-unrouted-producers-duration", 0, "Override policies.detectUnroutedProducersDuration (staticMigration, dynamicMigration): window to monitor source offsets after fencing for producers bypassing the gateway. 0 skips the check; minimum 10s when set.")
-	cmd.Flags().DurationVar(&consumerOffsetSyncDrainDurationOverride, "consumer-offset-sync-drain-duration", 0, "Override policies.consumerOffsetSyncDrainDuration (staticMigration only): wait after fencing before disabling the link's consumer offset sync. Has no effect unless consumerOffsetSync.pause is set. 0 means no wait.")
+	cmd.Flags().DurationVar(&consumerOffsetSyncDrainDurationOverride, "consumer-offset-sync-drain-duration", 0, "Override policies.consumerOffsetSyncDrainDuration (staticMigration and reversibleStaticMigration): wait after fencing before disabling the link's consumer offset sync. Has no effect unless consumerOffsetSync.pause is set. 0 means no wait.")
 	cmd.Flags().DurationVar(&hotReloadTimeoutOverride, "hot-reload-timeout", 0, fmt.Sprintf("Override policies.hotReloadTimeout (all migration types): max wait for every gateway pod to report the new config revision when the gateway supports hot-reload. Unlike --rollout-timeout this is never unbounded: a hot-reload moves no Kubernetes signal, so 0 uses the built-in %ds budget rather than waiting forever.", int(gateway.DefaultHotReloadTimeout/time.Second)))
 	cmd.Flags().IntVar(&gatewayConfigPortOverride, "gateway-config-port", 0, fmt.Sprintf("Override policies.gatewayConfigPort (all migration types): port serving the gateway's /config endpoint, polled per pod to confirm a config revision was applied. Unset, uses the manifest's policies.gatewayConfigPort; 0 means the gateway default (%d).", gateway.DefaultGatewayConfigPort))
 	cmd.Flags().DurationVar(&detectUnroutedCommitsDurationOverride, "detect-unrouted-commits-duration", 0, "Override policies.detectUnroutedCommitsDuration (dynamicToStaticConversion only): window between the two committed-offset snapshots taken after fencing a route conversion, to catch a consumer committing to the source directly. 0 skips the check; minimum 10s when set.")
-	cmd.Flags().IntVar(&offsetSyncConcurrencyOverride, "offset-sync-concurrency", 0, "Override policies.offsetSyncConcurrency (dynamicToStaticConversion and reversibleStaticMigration): number of workers (each with its own broker connection) reading and writing consumer-group offsets during the run, and reading the consumer groups' committed topics before it (also on --dry-run). 0 uses the built-in 8.")
+	cmd.Flags().IntVar(&offsetSyncConcurrencyOverride, "offset-sync-concurrency", 0, "Override policies.offsetSyncConcurrency (dynamicToStaticConversion and reversibleStaticMigration): number of workers (each with its own broker connection) reading consumer groups' committed topics before the run (also on --dry-run), and, for dynamicToStaticConversion, reading and writing consumer-group offsets during it. 0 uses the built-in 8.")
 
 	_ = cmd.MarkFlagRequired("migration-yaml")
 	return cmd
@@ -330,7 +330,7 @@ var policyFlagTypes = map[string][]manifest.MigrationType{
 	"promote-batch-size":                  {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic},
 	"rollout-timeout":                     {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic, manifest.MigrationTypeDynamicToStatic, manifest.MigrationTypeReversibleStatic},
 	"detect-unrouted-producers-duration":  {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic},
-	"consumer-offset-sync-drain-duration": {manifest.MigrationTypeStatic},
+	"consumer-offset-sync-drain-duration": {manifest.MigrationTypeStatic, manifest.MigrationTypeReversibleStatic},
 	"hot-reload-timeout":                  {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic, manifest.MigrationTypeDynamicToStatic, manifest.MigrationTypeReversibleStatic},
 	"gateway-config-port":                 {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic, manifest.MigrationTypeDynamicToStatic, manifest.MigrationTypeReversibleStatic},
 	"detect-unrouted-commits-duration":    {manifest.MigrationTypeDynamicToStatic},
@@ -433,6 +433,9 @@ func applyPolicyOverrides(cmd *cobra.Command, g *manifest.GatewayMigration) erro
 		}
 		if changed("offset-sync-concurrency") {
 			p.OffsetSyncConcurrency = offsetSyncConcurrencyOverride
+		}
+		if changed("consumer-offset-sync-drain-duration") {
+			p.ConsumerOffsetSyncDrainDuration = consumerOffsetSyncDrainDurationOverride
 		}
 		overrideCommon(cmd, &p.CommonPolicies)
 	default:

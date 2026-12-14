@@ -225,9 +225,8 @@ type ReversibleStaticPolicies struct {
 	// RolloutTimeout bounds the gateway rollout. 0 means no deadline.
 	RolloutTimeout time.Duration `yaml:"rolloutTimeout,omitempty" json:"rolloutTimeout,omitempty"`
 	// OffsetSyncConcurrency is how many workers, each with its own broker
-	// connection, copy consumer-group offsets to the cluster entered, and read
-	// every group's committed topics on each cluster when reconciling. 0 uses
-	// the built-in 8.
+	// connection, read every group's committed topics on each cluster when
+	// reconciling. 0 uses the built-in 8.
 	OffsetSyncConcurrency int `yaml:"offsetSyncConcurrency,omitempty" json:"offsetSyncConcurrency,omitempty"`
 	// ConsumerOffsetSyncDrainDuration waits after fencing, before disabling
 	// consumer offset sync. 0 means no wait; it has no effect unless

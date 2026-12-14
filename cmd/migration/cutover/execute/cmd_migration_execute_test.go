@@ -902,6 +902,12 @@ func TestCheckPolicyFlagsApply_NamesTheAlphabeticallyFirstOffender(t *testing.T)
 	}
 }
 
+func TestCheckPolicyFlagsApply_DrainFlagAcceptedForReversible(t *testing.T) {
+	cmd := newExecuteCmd(t)
+	require.NoError(t, cmd.Flags().Set("consumer-offset-sync-drain-duration", "12s"))
+	require.NoError(t, checkPolicyFlagsApply(cmd, manifest.MigrationTypeReversibleStatic))
+}
+
 func TestApplyPolicyOverrides_AppliesToTheDeclaredSection(t *testing.T) {
 	cmd := newExecuteCmd(t)
 	require.NoError(t, cmd.Flags().Set("promote-batch-size", "7"))
@@ -1131,13 +1137,15 @@ func TestApplyPolicyOverrides_ReversibleStatic(t *testing.T) {
 	require.NoError(t, cmd.Flags().Set("hot-reload-timeout", "20s"))
 	require.NoError(t, cmd.Flags().Set("gateway-config-port", "9181"))
 	require.NoError(t, cmd.Flags().Set("offset-sync-concurrency", "4"))
+	require.NoError(t, cmd.Flags().Set("consumer-offset-sync-drain-duration", "12s"))
 	g := gatewayOf(t, manifest.MigrationTypeReversibleStatic)
 	require.NoError(t, applyPolicyOverrides(cmd, g))
 	assert.Equal(t, manifest.ReversibleStaticPolicies{
-		LagThreshold:          5,
-		RolloutTimeout:        3 * time.Minute,
-		OffsetSyncConcurrency: 4,
-		CommonPolicies:        manifest.CommonPolicies{HotReloadTimeout: 20 * time.Second, GatewayConfigPort: 9181},
+		LagThreshold:                    5,
+		RolloutTimeout:                  3 * time.Minute,
+		OffsetSyncConcurrency:           4,
+		ConsumerOffsetSyncDrainDuration: 12 * time.Second,
+		CommonPolicies:                  manifest.CommonPolicies{HotReloadTimeout: 20 * time.Second, GatewayConfigPort: 9181},
 	}, g.Spec.ReversibleStaticMigration.Policies)
 
 	cmd = newExecuteCmd(t)
@@ -1149,10 +1157,9 @@ func TestApplyPolicyOverrides_ReversibleStatic(t *testing.T) {
 	assert.Equal(t, time.Minute, g.Spec.ReversibleStaticMigration.Policies.RolloutTimeout)
 
 	for flag, val := range map[string]string{
-		"promote-batch-size":                  "2",
-		"detect-unrouted-producers-duration":  "30s",
-		"consumer-offset-sync-drain-duration": "5s",
-		"detect-unrouted-commits-duration":    "30s",
+		"promote-batch-size":                 "2",
+		"detect-unrouted-producers-duration": "30s",
+		"detect-unrouted-commits-duration":   "30s",
 	} {
 		t.Run(flag, func(t *testing.T) {
 			cmd := newExecuteCmd(t)

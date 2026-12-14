@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/confluentinc/kcp/internal/manifest"
 	"github.com/confluentinc/kcp/internal/services/clusterlink"
@@ -208,6 +209,26 @@ func TestRunReversibleBranch_WiresLagThreshold(t *testing.T) {
 	_, err := runReversibleBranchFor(t, ctx, g, w.deps())
 
 	require.NoError(t, err, "lag 5 is within a lagThreshold of 5, so the first poll passes")
+}
+
+func TestRunReversibleBranch_WiresConsumerOffsetSyncDrain(t *testing.T) {
+	const drain = 50 * time.Millisecond
+	g := loadReversible(t)
+	g.Spec.ReversibleStaticMigration.ConsumerOffsetSync = &manifest.ReversibleOffsetSync{
+		Pause:    true,
+		Baseline: manifest.ReversibleOffsetSyncBaseline{Source: manifest.OffsetSyncBaselineEnabled, Target: manifest.OffsetSyncBaselineEnabled},
+	}
+	g.Spec.ReversibleStaticMigration.Policies.ConsumerOffsetSyncDrainDuration = drain
+	w := newReversibleWorld()
+	w.source.Configs = map[string]string{manifest.LinkConfigOffsetSyncEnable: "true"}
+	w.target.Configs = map[string]string{manifest.LinkConfigOffsetSyncEnable: "true"}
+
+	start := time.Now()
+	_, err := runReversibleBranchFor(t, context.Background(), g, w.deps())
+
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, time.Since(start), drain, "the run must wait out the manifest's drain before pausing")
+	assert.Equal(t, "true", w.source.Configs[manifest.LinkConfigOffsetSyncEnable], "restored after the switch")
 }
 
 func TestRunReversibleBranch_BuildErrorNamesTheReversibleServices(t *testing.T) {

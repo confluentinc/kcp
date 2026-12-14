@@ -260,7 +260,7 @@ func GenerateGateway() ([]byte, error) {
 		set("detectUnroutedCommitsDuration", "Time between the two committed-offset snapshots taken after fencing, to detect a consumer committing to the source directly (bypassing the gateway), as a duration (e.g. 30s). 0 (the default) skips the check. When set the minimum is 10s.")
 		set("offsetSyncConcurrency", "Number of workers, each with its own broker connection, reading and writing consumer-group offsets, and reading every source consumer group's committed topics when reconciling (also on --dry-run). 0 (the default) uses 8.")
 	}
-	d[revPolicy.Properties["offsetSyncConcurrency"]] = "Number of workers, each with its own broker connection, copying consumer-group offsets to the writableOn cluster, and reading every consumer group's committed topics on both clusters when reconciling (also on --dry-run). 0 (the default) uses 8."
+	d[revPolicy.Properties["offsetSyncConcurrency"]] = "Number of workers, each with its own broker connection, reading every consumer group's committed topics on both clusters when reconciling (also on --dry-run). 0 (the default) uses 8."
 	describe(d)
 
 	return marshal(s)

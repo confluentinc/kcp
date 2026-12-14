@@ -56,7 +56,8 @@ func runReversibleBranch(
 
 	orchestrator := rs.NewRSOrchestrator(config, actions)
 	if err := orchestrator.Execute(ctx, reconcileResult, rs.Policy{
-		LagThreshold: policy.LagThreshold,
+		LagThreshold:                    policy.LagThreshold,
+		ConsumerOffsetSyncDrainDuration: policy.ConsumerOffsetSyncDrainDuration,
 	}); err != nil {
 		return fmt.Errorf("failed to execute migration: %w", err)
 	}
