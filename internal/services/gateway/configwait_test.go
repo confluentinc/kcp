@@ -507,6 +507,39 @@ func TestWaitForGatewayConfigID_ProbeTimeout(t *testing.T) {
 		assert.Contains(t, err.Error(), "timed out after")
 	})
 
+	t.Run("hung pods cannot push the wait past its budget", func(t *testing.T) {
+		// Three pods that never answer, each probe allowed 200ms, against a 300ms
+		// budget. Probed one after another, a single pass would take 600ms: the
+		// budget has to cut the pass short, not just be checked between passes.
+		threePods := newFakeClientset(
+			completeGatewayDeployment(gw, ns, 3),
+			gatewayPodWithIP("gw-1", ns, gw, "uid-1", "10.0.1.1", true),
+			gatewayPodWithIP("gw-2", ns, gw, "uid-2", "10.0.1.2", true),
+			gatewayPodWithIP("gw-3", ns, gw, "uid-3", "10.0.1.3", true),
+		)
+		f := &timeoutFetch{want: want, hangCalls: map[string]int{"gw-1": -1, "gw-2": -1, "gw-3": -1}, calls: map[string]int{}}
+		budget := 300 * time.Millisecond
+
+		start := time.Now()
+		err := waitForGatewayConfigID(context.Background(), threePods, newConfigProber(200*time.Millisecond, f.fetch), ns, gw,
+			ConfigWaitOptions{ConfigID: want, PollInterval: testPollInterval, HotReloadTimeout: budget})
+		elapsed := time.Since(start)
+
+		require.Error(t, err)
+		assert.False(t, errors.Is(err, context.DeadlineExceeded), "the wait's own budget must end it, reported as a timeout: %v", err)
+		assert.Contains(t, err.Error(), "timed out after")
+		assert.Less(t, elapsed, budget+100*time.Millisecond, "a pass must not run on past the budget")
+	})
+
+	t.Run("the timeout message names the pod that did not answer", func(t *testing.T) {
+		f := &timeoutFetch{want: want, hangCalls: map[string]int{"gw-1": -1}, calls: map[string]int{}}
+		err := waitForGatewayConfigID(context.Background(), twoPods(), newConfigProber(20*time.Millisecond, f.fetch), ns, gw, opts)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "gw-1", "the operator must be pointed at the pod that hung")
+		assert.Contains(t, err.Error(), "did not answer")
+		assert.NotContains(t, err.Error(), "gw-2", "a pod that answered is not the problem")
+	})
+
 	t.Run("parent cancelled mid-probe abandons the wait", func(t *testing.T) {
 		parent, cancel := context.WithCancel(context.Background())
 		defer cancel()
