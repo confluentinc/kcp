@@ -529,6 +529,11 @@ func TestWaitForGatewayConfigID_ProbeTimeout(t *testing.T) {
 		assert.False(t, errors.Is(err, context.DeadlineExceeded), "the wait's own budget must end it, reported as a timeout: %v", err)
 		assert.Contains(t, err.Error(), "timed out after")
 		assert.Less(t, elapsed, budget+100*time.Millisecond, "a pass must not run on past the budget")
+		// The pass was cut short, but the message still describes the cluster: all
+		// three pods are Ready, none answered, and the Deployment is complete.
+		assert.Contains(t, err.Error(), "0 of 3 ready pods report it")
+		assert.Contains(t, err.Error(), "0 terminating")
+		assert.Contains(t, err.Error(), "deployment rollout complete=true")
 	})
 
 	t.Run("the timeout message names the pod that did not answer", func(t *testing.T) {

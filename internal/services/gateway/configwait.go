@@ -265,21 +265,43 @@ poll:
 				"generation", dep.Generation, "rollTimeout", opts.RollTimeout)
 		}
 
+		// Counted over every endpoint before any probe runs, so a pass the budget
+		// cuts short still reports the cluster as it is, not as far as it got.
 		readyCount := 0
-		atWant := 0
-		absentCount := 0
 		terminatingCount := 0
-		unanswered := ""
 		for _, endpoint := range endpoints {
 			if endpoint.Terminating {
 				terminatingCount++
 			}
+			if endpoint.Ready {
+				readyCount++
+			}
+		}
+		atWant := 0
+		absentCount := 0
+		unanswered := ""
+
+		// progress is this pass's observations as they stand now.
+		progress := func(converged bool) ConfigWaitProgress {
+			return ConfigWaitProgress{
+				Want:            want,
+				PodsTotal:       len(endpoints),
+				PodsReady:       readyCount,
+				PodsAtWant:      atWant,
+				PodsTerminating: terminatingCount,
+				RolloutComplete: rolloutComplete,
+				Mechanism:       mechanism,
+				Elapsed:         time.Since(start),
+				Converged:       converged,
+			}
+		}
+
+		for _, endpoint := range endpoints {
 			// Not-ready pods are not probed: a pod still starting has nothing
 			// meaningful to report, and requiring it would deadlock a roll.
 			if !endpoint.Ready {
 				continue
 			}
-			readyCount++
 
 			// Probes run one after another and each may hang for the full
 			// request timeout, so a pass can outlast the budget. Cap each probe at
@@ -298,6 +320,7 @@ poll:
 				// back as ProbeUnreachable (probeVerdict) and the wait keeps polling.
 				if ctx.Err() == nil && budgetEnded {
 					lastUnanswered = fmt.Sprintf("%s did not answer GET %s before the wait ended", endpoint.Name, GatewayConfigEndpointPath)
+					lastProgress = progress(false)
 					break poll
 				}
 				// Anything else abandons the wait: the caller's own context ended, or
@@ -347,17 +370,7 @@ poll:
 			terminatingWait.enter(ctx, "gateway.wait_terminating_pods", attribute.Int("kcp.gateway.pods.terminating_at_start", terminatingCount))
 		}
 
-		lastProgress = ConfigWaitProgress{
-			Want:            want,
-			PodsTotal:       len(endpoints),
-			PodsReady:       readyCount,
-			PodsAtWant:      atWant,
-			PodsTerminating: terminatingCount,
-			RolloutComplete: rolloutComplete,
-			Mechanism:       mechanism,
-			Elapsed:         time.Since(start),
-			Converged:       converged,
-		}
+		lastProgress = progress(converged)
 		if opts.OnProgress != nil {
 			opts.OnProgress(lastProgress)
 		}
