@@ -10,7 +10,8 @@ func TestPlanModeAndRouteModeValues(t *testing.T) {
 	}{
 		{"ModeStatic", string(ModeStatic), "static"},
 		{"ModeDynamic", string(ModeDynamic), "dynamic"},
-		{"ModeConvert", string(ModeConvert), "convert"},
+		{"ModeConvertToStatic", string(ModeConvertToStatic), "convert-to-static"},
+		{"ModeConvertToDynamic", string(ModeConvertToDynamic), "convert-to-dynamic"},
 		{"RouteModeStatic", string(RouteModeStatic), "static"},
 		{"RouteModeDynamic", string(RouteModeDynamic), "dynamic"},
 	}

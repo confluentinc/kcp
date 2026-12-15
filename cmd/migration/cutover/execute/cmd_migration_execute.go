@@ -216,7 +216,7 @@ func executePlan(
 
 	t := g.Spec.MigrationType()
 	if t == "" {
-		return fmt.Errorf("spec: exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion is required")
+		return fmt.Errorf("spec: exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion, staticToDynamicConversion is required")
 	}
 	// reconcile labels its artifacts by shape; the declared type chose the
 	// strategy. They must agree, or the run's artifacts would be misread.
@@ -233,6 +233,11 @@ func executePlan(
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Route conversion completed: %s — nothing to do: the route is already static on its target domain\n", config.MigrationId)
 			return nil
 		}
+		if t == manifest.MigrationTypeStaticToDynamic {
+			slog.Info("nothing to do: the route is already dynamic on its source domain", "migration_id", config.MigrationId)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Route conversion completed: %s — nothing to do: the route is already dynamic on its source domain\n", config.MigrationId)
+			return nil
+		}
 		slog.Info("nothing to do: no topic in the migration still needs migrating", "migration_id", config.MigrationId)
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Migration completed: %s — nothing to do: no topic in it still needs migrating\n", config.MigrationId)
 		return nil
@@ -243,6 +248,8 @@ func executePlan(
 		return runDynamicBranch(cmd, g, config, reconcileResult, deps)
 	case manifest.MigrationTypeDynamicToStatic:
 		return runConvertBranch(cmd, g, config, reconcileResult, deps)
+	case manifest.MigrationTypeStaticToDynamic:
+		return runToDynamicBranch(cmd, g, config, reconcileResult, deps)
 	default: // manifest.MigrationTypeStatic
 		return runStaticBranch(cmd, g, config, reconcileResult, deps)
 	}
@@ -255,8 +262,12 @@ func planModeFor(t manifest.MigrationType) reconcile.PlanMode {
 		return reconcile.ModeStatic
 	case manifest.MigrationTypeDynamic:
 		return reconcile.ModeDynamic
+	case manifest.MigrationTypeDynamicToStatic:
+		return reconcile.ModeConvertToStatic
+	case manifest.MigrationTypeStaticToDynamic:
+		return reconcile.ModeConvertToDynamic
 	default:
-		return reconcile.ModeConvert
+		return ""
 	}
 }
 
@@ -298,11 +309,11 @@ func bindEnvAndMarkDerived(cmd *cobra.Command, _ []string) error {
 var policyFlagTypes = map[string][]manifest.MigrationType{
 	"lag-threshold":                       {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic},
 	"promote-batch-size":                  {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic},
-	"rollout-timeout":                     {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic, manifest.MigrationTypeDynamicToStatic},
+	"rollout-timeout":                     {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic, manifest.MigrationTypeDynamicToStatic, manifest.MigrationTypeStaticToDynamic},
 	"detect-unrouted-producers-duration":  {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic},
 	"consumer-offset-sync-drain-duration": {manifest.MigrationTypeStatic},
-	"hot-reload-timeout":                  {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic, manifest.MigrationTypeDynamicToStatic},
-	"gateway-config-port":                 {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic, manifest.MigrationTypeDynamicToStatic},
+	"hot-reload-timeout":                  {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic, manifest.MigrationTypeDynamicToStatic, manifest.MigrationTypeStaticToDynamic},
+	"gateway-config-port":                 {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic, manifest.MigrationTypeDynamicToStatic, manifest.MigrationTypeStaticToDynamic},
 	"detect-unrouted-commits-duration":    {manifest.MigrationTypeDynamicToStatic},
 	"offset-sync-concurrency":             {manifest.MigrationTypeDynamicToStatic},
 }
@@ -341,7 +352,7 @@ func checkPolicyFlagsApply(cmd *cobra.Command, t manifest.MigrationType) error {
 func applyPolicyOverrides(cmd *cobra.Command, g *manifest.GatewayMigration) error {
 	t := g.Spec.MigrationType()
 	if t == "" {
-		return fmt.Errorf("spec: exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion is required")
+		return fmt.Errorf("spec: exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion, staticToDynamicConversion is required")
 	}
 	if err := checkPolicyFlagsApply(cmd, t); err != nil {
 		return err
@@ -391,6 +402,12 @@ func applyPolicyOverrides(cmd *cobra.Command, g *manifest.GatewayMigration) erro
 		}
 		if changed("offset-sync-concurrency") {
 			p.OffsetSyncConcurrency = offsetSyncConcurrencyOverride
+		}
+		overrideCommon(cmd, &p.CommonPolicies)
+	case manifest.MigrationTypeStaticToDynamic:
+		p := &g.Spec.StaticToDynamicConversion.Policies
+		if changed("rollout-timeout") {
+			p.RolloutTimeout = rolloutTimeoutOverride
 		}
 		overrideCommon(cmd, &p.CommonPolicies)
 	}

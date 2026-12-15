@@ -65,6 +65,9 @@ func (e *ReconciliationEngine) Run(ctx context.Context, in reconcile.ReconcileIn
 	if in.Type == reconcile.TypeDynamicToStatic {
 		return e.runConvert(ctx, in)
 	}
+	if in.Type == reconcile.TypeStaticToDynamic {
+		return e.runStaticToDynamic(ctx, in)
+	}
 
 	gw, err := e.gateway.Load(ctx)
 	if err != nil {
@@ -189,4 +192,52 @@ func (e *ReconciliationEngine) sourceCommittedTopics(ctx context.Context) (map[s
 		return nil, fmt.Errorf("fetching committed offsets of source consumer groups: %w", err)
 	}
 	return tracked, nil
+}
+
+// runStaticToDynamic reconciles a static-to-dynamic route conversion. Nothing
+// moves, so it reads only the gateway CR, the link's offset-sync setting and
+// source cluster id, the two cluster ids and, for a static route, the staged
+// auth secrets: no topic list, consumer group, probe or partition count.
+func (e *ReconciliationEngine) runStaticToDynamic(ctx context.Context, in reconcile.ReconcileInput) (*reconcile.Plan, error) {
+	gatherCtx, span := tracing.Start(ctx, tracerName, "migplan.gather_facts")
+	gw, link, ids, missingSecrets, secretCheckSkipped, err := e.gatherStaticToDynamicFacts(gatherCtx, in)
+	tracing.End(span, err)
+	if err != nil {
+		return nil, err
+	}
+
+	plan := reconcile.ReconcileStaticToDynamic(in, gw, link.OffsetSyncEnabled, ids, missingSecrets, secretCheckSkipped)
+	// As in Run: a skipped secret check is surfaced as a warning too.
+	if secretCheckSkipped != "" {
+		plan.Report.Warnings = append(plan.Report.Warnings, secretCheckSkipped)
+	}
+	plan.GatewayYAML = gw.RawYAML
+	plan.GatewayGeneration = gw.Generation
+	return plan, nil
+}
+
+func (e *ReconciliationEngine) gatherStaticToDynamicFacts(ctx context.Context, in reconcile.ReconcileInput) (gw *reconcile.GatewayConfig, link *LinkStatus, ids reconcile.ClusterIDs, missingSecrets []string, secretCheckSkipped string, err error) {
+	if gw, err = e.gateway.Load(ctx); err != nil {
+		return nil, nil, ids, nil, "", fmt.Errorf("loading gateway config: %w", err)
+	}
+	if link, err = e.link.LinkStatus(ctx); err != nil {
+		return nil, nil, ids, nil, "", fmt.Errorf("reading cluster-link status: %w", err)
+	}
+	srcID, err := e.source.ClusterID(ctx)
+	if err != nil {
+		return nil, nil, ids, nil, "", fmt.Errorf("reading source cluster id: %w", err)
+	}
+	tgtID, err := e.target.ClusterID(ctx)
+	if err != nil {
+		return nil, nil, ids, nil, "", fmt.Errorf("reading target cluster id: %w", err)
+	}
+	ids = reconcile.ClusterIDs{Source: srcID, Target: tgtID, LinkSource: link.SourceClusterID}
+	if gw != nil && gw.Route != nil && gw.Route.Mode == reconcile.RouteModeStatic {
+		if names := reconcile.ResolveStagedSecretNames(gw, in.TargetDomain); len(names) > 0 {
+			if missingSecrets, secretCheckSkipped, err = e.secrets.MissingSecrets(ctx, names); err != nil {
+				return nil, nil, ids, nil, "", fmt.Errorf("checking staged auth secrets: %w", err)
+			}
+		}
+	}
+	return gw, link, ids, missingSecrets, secretCheckSkipped, nil
 }
