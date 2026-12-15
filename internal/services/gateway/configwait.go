@@ -378,6 +378,7 @@ poll:
 		lastUnanswered = unanswered
 
 		if pod, d, reason, ok := silent.overdue(time.Now()); ok {
+			slog.Warn("ready gateway pod is not answering", "pod", pod, "silentFor", d.Round(time.Second), "reason", reason)
 			return silentPodError(namespace, pod, d, reason)
 		}
 

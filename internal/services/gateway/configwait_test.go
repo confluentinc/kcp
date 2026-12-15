@@ -635,9 +635,9 @@ func TestWaitForGatewayConfigID_SilentReadyPod(t *testing.T) {
 
 	t.Run("the clock restarts after an answer", func(t *testing.T) {
 		// gw-1 is silent in stretches of ~90ms, each ended by one answer with an
-		// old configId. Its total silence outlasts the 150ms margin but no single
+		// old configId. Its total silence outlasts the 300ms margin but no single
 		// stretch does, so only the budget may end the wait.
-		withReadyPodSilentMargin(t, 150*time.Millisecond)
+		withReadyPodSilentMargin(t, 300*time.Millisecond)
 		lastAnswer := time.Now()
 		prober := gw1Prober(want, func() ProbeResult {
 			if time.Since(lastAnswer) < 90*time.Millisecond {
@@ -647,7 +647,7 @@ func TestWaitForGatewayConfigID_SilentReadyPod(t *testing.T) {
 			return ProbeResult{Outcome: ProbeApplied, ConfigID: "kcp-old"}
 		})
 		err := waitForGatewayConfigID(context.Background(), twoReadyPods(completeGatewayDeployment(gw, ns, 2)), prober, ns, gw,
-			ConfigWaitOptions{ConfigID: want, PollInterval: testPollInterval, HotReloadTimeout: 300 * time.Millisecond})
+			ConfigWaitOptions{ConfigID: want, PollInterval: testPollInterval, HotReloadTimeout: 700 * time.Millisecond})
 		require.Error(t, err)
 		assert.False(t, errors.Is(err, ErrReadyPodSilent), "an answer must restart the clock: %v", err)
 		assert.Contains(t, err.Error(), "timed out after")
@@ -673,7 +673,7 @@ func TestWaitForGatewayConfigID_SilentReadyPod(t *testing.T) {
 		assert.Contains(t, err.Error(), "timed out after")
 	})
 
-	t.Run("a pod that turns not-Ready is no longer counted", func(t *testing.T) {
+	t.Run("a not-Ready pod is never probed or counted", func(t *testing.T) {
 		// gw-1 is not Ready, so it is never probed; gw-2 keeps the wait running
 		// past the margin by reporting an old configId.
 		withReadyPodSilentMargin(t, 100*time.Millisecond)

@@ -89,6 +89,6 @@ func (s *silentPods) overdue(now time.Time) (pod string, silentFor time.Duration
 // silentPodError builds the error for a silent Ready pod, wrapping
 // ErrReadyPodSilent and naming the next step.
 func silentPodError(namespace, pod string, silentFor time.Duration, reason error) error {
-	return fmt.Errorf("%w: pod %s has not answered GET /config for %s (last: %v); inspect it with kubectl -n %s logs %s, or delete it with kubectl -n %s delete pod %s if it is wedged, then re-run kcp",
+	return fmt.Errorf("%w: pod %s has not answered GET /config for %s (last: %v); if it is wedged, inspect it with kubectl -n %s logs %s or delete it with kubectl -n %s delete pod %s, otherwise check that kcp can reach it through the API server, then re-run kcp",
 		ErrReadyPodSilent, pod, silentFor.Round(time.Second), reason, namespace, pod, namespace, pod)
 }
