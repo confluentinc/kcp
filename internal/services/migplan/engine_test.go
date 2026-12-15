@@ -35,9 +35,20 @@ func (f *fakeLister) ClusterID(context.Context) (string, error)    { return f.cl
 type fakeLink struct {
 	ls  *LinkStatus
 	err error
+	// statusCalls and metadataCalls count which read the engine chose.
+	statusCalls   int
+	metadataCalls int
 }
 
-func (f *fakeLink) LinkStatus(context.Context) (*LinkStatus, error) { return f.ls, f.err }
+func (f *fakeLink) LinkStatus(context.Context) (*LinkStatus, error) {
+	f.statusCalls++
+	return f.ls, f.err
+}
+
+func (f *fakeLink) LinkMetadata(context.Context) (*LinkStatus, error) {
+	f.metadataCalls++
+	return f.ls, f.err
+}
 
 type fakeSecretChecker struct {
 	missing    []string
@@ -986,16 +997,22 @@ func TestReconciliationEngine_Run_StaticToDynamic(t *testing.T) {
 
 func TestEngineRun_StaticToDynamicListsNoTopicsOrGroups(t *testing.T) {
 	// forbiddenLister fails on ListTopics; the nil group listers would panic.
-	eng := s2dEngine(t, &fakeLink{ls: &LinkStatus{}}, &fakeSecretChecker{})
+	link := &fakeLink{ls: &LinkStatus{}}
+	eng := s2dEngine(t, link, &fakeSecretChecker{})
 	_, err := eng.Run(context.Background(), s2dIn)
 	require.NoError(t, err)
+	// The mirror-listing read (LinkStatus) is never used; only metadata is.
+	assert.Zero(t, link.statusCalls, "s2d must not read the link's mirror topics")
+	assert.Equal(t, 1, link.metadataCalls)
 }
 
 func TestEngineRun_StaticToDynamicLinkDescribeError(t *testing.T) {
-	eng := s2dEngine(t, &fakeLink{err: errors.New("describing cluster link: boom")}, &fakeSecretChecker{})
+	link := &fakeLink{err: errors.New("describing cluster link: boom")}
+	eng := s2dEngine(t, link, &fakeSecretChecker{})
 	_, err := eng.Run(context.Background(), s2dIn)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "describing cluster link")
+	assert.Zero(t, link.statusCalls, "s2d must not read the link's mirror topics")
 }
 
 func TestEngineRun_StaticToDynamicSpansItsFacts(t *testing.T) {

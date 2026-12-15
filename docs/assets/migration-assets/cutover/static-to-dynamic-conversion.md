@@ -34,7 +34,7 @@ A conversion selects no topics and has no `topicGroup`. The rest of the manifest
 
 A dynamic route that is exactly the route this conversion produces is a finished conversion, not a refusal. See [Interruptions](#interruptions).
 
-The cluster link must exist, but it isn't a precondition check. If the link named in the manifest is missing, the run fails with `describing cluster link: ...`.
+The cluster link must exist, but it isn't a precondition check. If the link named in the manifest is missing, the run fails with `reading cluster-link status: describing cluster link: ...`.
 
 ## Conversion steps
 
