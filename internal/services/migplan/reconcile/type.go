@@ -4,13 +4,15 @@ package reconcile
 // manifest.MigrationType's values: the reconcile core does not import manifest,
 // so the migplan layer maps one onto the other. STATIC is the all-at-once
 // strategy (reconcileStatic), DYNAMIC the topic-based one (reconcileDynamic),
-// DYNAMIC_TO_STATIC the route conversion (ReconcileConvert).
+// DYNAMIC_TO_STATIC the route conversion (ReconcileConvert), STATIC_TO_DYNAMIC the
+// static-to-dynamic route conversion.
 type MigrationType string
 
 const (
 	TypeStatic          MigrationType = "STATIC"
 	TypeDynamic         MigrationType = "DYNAMIC"
 	TypeDynamicToStatic MigrationType = "DYNAMIC_TO_STATIC"
+	TypeStaticToDynamic MigrationType = "STATIC_TO_DYNAMIC"
 )
 
 // sectionKey is the manifest section that declares this type, for refusals that
@@ -23,19 +25,23 @@ func (t MigrationType) sectionKey() string {
 		return "dynamicMigration"
 	case TypeDynamicToStatic:
 		return "dynamicToStaticConversion"
+	case TypeStaticToDynamic:
+		return "staticToDynamicConversion"
 	}
 	return ""
 }
 
 // PlanMode is the strategy a Plan was reconciled under, and what
 // migplan.Result.Mode carries. It is distinct from RouteMode on purpose:
-// "convert" is a plan shape with no route-mode equivalent.
+// "convert-to-static" and "convert-to-dynamic" are plan shapes with no
+// route-mode equivalent.
 type PlanMode string
 
 const (
-	ModeStatic  PlanMode = "static"
-	ModeDynamic PlanMode = "dynamic"
-	ModeConvert PlanMode = "convert"
+	ModeStatic           PlanMode = "static"
+	ModeDynamic          PlanMode = "dynamic"
+	ModeConvertToStatic  PlanMode = "convert-to-static"
+	ModeConvertToDynamic PlanMode = "convert-to-dynamic"
 )
 
 // RouteMode is the Gateway route's own mode (the CR's `mode` field, or the

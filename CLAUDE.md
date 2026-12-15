@@ -107,7 +107,7 @@ Types 1–4 support both MSK and Apache Kafka; Type 4 is MSK-only.
 `kcp migration cutover execute` runs the full cutover as one finite state machine per
 migration. Every run reconciles live from the manifest and the cluster and
 continues from wherever the live world already is; `--dry-run` runs only the
-feasibility check and exits. There are three FSMs, one per migration type
+feasibility check and exits. There are four FSMs, one per migration type
 declared in the manifest. `executePlan` in
 `cmd/migration/cutover/execute/cmd_migration_execute.go` dispatches on the
 declared type (`g.Spec.MigrationType()`):
@@ -120,13 +120,16 @@ declared type (`g.Spec.MigrationType()`):
 - **d2s** (`dynamicToStaticConversion`) — converts a dynamic route to a static
   one, ending with the route static on its target.
   `internal/services/migration/d2s`.
+- **s2d** (`staticToDynamicConversion`) — converts a static route to a dynamic
+  one on its source domain, ending with the route dynamic on its source.
+  `internal/services/migration/s2d`.
 
-`migplan.Result.Mode` (`static`, `dynamic`, `convert`; typed
+`migplan.Result.Mode` (`static`, `dynamic`, `convert-to-static`, `convert-to-dynamic`; typed
 `reconcile.PlanMode`) is a cross-check against the declared type
 (`planModeFor`); a mismatch is an internal error, it does not choose the
 strategy.
 
-All three call `internal/services/migplan` on every run — a live I/O layer
+All four call `internal/services/migplan` on every run — a live I/O layer
 handing plain data to a pure core (`migplan/reconcile`) that decides
 feasibility and produces the fence/switchover artifacts. A refusal is data
 (`Result.Refused`), not an error.
@@ -164,8 +167,8 @@ either):
   Changing what a sentinel means, or which errors match it, changes every FSM.
 - Fence/switch failure wording lives in `gateway/failure_text.go`; FSMs reuse
   it rather than writing pod or operator text.
-- A change to a shared layer must keep every FSM's behaviour, or change all
-  three deliberately. The route patches, probe CRs and failure texts are pinned
+- A change to a shared layer must keep every FSM's behaviour, or change
+  all four deliberately. The route patches, probe CRs and failure texts are pinned
   by golden and exact-text tests: a diff in them is a behaviour change to
   review, not a golden to regenerate.
 

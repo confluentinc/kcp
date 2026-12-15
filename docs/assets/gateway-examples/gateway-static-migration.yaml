@@ -7,9 +7,10 @@
 #   kcp migration cutover lag-check --migration-yaml gateway-static-migration.yaml
 #
 # The migration type is declared by which section of spec is present: exactly one
-# of staticMigration, dynamicMigration or dynamicToStaticConversion. kcp checks
-# the declaration against the live Gateway CR and refuses to run if the route's
-# mode disagrees (a staticMigration needs a static route).
+# of staticMigration, dynamicMigration, dynamicToStaticConversion or
+# staticToDynamicConversion. kcp checks the declaration against the live Gateway
+# CR and refuses to run if the route's mode disagrees (a staticMigration needs a
+# static route).
 #
 # Paths in this file resolve relative to the PROCESS working directory, not to
 # the file's own location. The one exception is spec.gateway.kubeconfig, where a

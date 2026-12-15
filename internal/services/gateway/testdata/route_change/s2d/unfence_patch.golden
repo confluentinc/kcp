@@ -1,0 +1,42 @@
+{
+  "field": "",
+  "route_name": "migration-route",
+  "value": {
+    "brokerIdentificationStrategy": {
+      "pattern": "broker$(nodeId).gw.local",
+      "type": "host"
+    },
+    "endpoint": "bootstrap.gw.local:9595",
+    "mode": "static",
+    "name": "migration-route",
+    "security": {
+      "client": {
+        "authentication": {
+          "type": "none"
+        },
+        "tls": {
+          "secretRef": "client-tls"
+        }
+      },
+      "cluster": {
+        "destination-domain": {
+          "auth": "swap",
+          "authentication": {
+            "jaasConfigPassThrough": {
+              "secretRef": "plain-jaas"
+            },
+            "type": "plain"
+          },
+          "secretStore": "file-store"
+        },
+        "source-domain": {
+          "auth": "passthrough"
+        }
+      }
+    },
+    "streamingDomain": {
+      "bootstrapServerId": "SOURCE",
+      "name": "source-domain"
+    }
+  }
+}

@@ -12,12 +12,12 @@ A cutover changes where the route points, and the clients follow. A route has a 
 | `static`   | All-at-once (AAO)         | Every topic on the route, together | Moves with the cutover |
 | `dynamic`  | Topic-based (TBM)         | Selected topics, in batches  | Stays on the source until the route is converted |
 
-A third workflow, the *dynamic-to-static conversion*, closes out a topic-based migration by changing the route's mode after every topic has moved.
+Two conversions change the route's mode instead of moving topics. The *static-to-dynamic conversion* opens a topic-based migration by making a static route dynamic, and the *dynamic-to-static conversion* closes it out by making the route static after every topic has moved.
 
-This page introduces the three. Each gets a detailed guide of its own. For the field-by-field manifest syntax, see the [migration manifest reference](../../../migration-assets/cutover/overview.md).
+This page introduces the workflows. Each gets a detailed guide of its own. For the field-by-field manifest syntax, see the [migration manifest reference](../../../migration-assets/cutover/overview.md).
 
 !!! note "How kcp picks the workflow"
-    You declare the workflow in the migration manifest by including exactly one of `spec.staticMigration`, `spec.dynamicMigration`, or `spec.dynamicToStaticConversion`. kcp reads the live Gateway resource on every run and refuses to continue if the route's mode doesn't match what you declared. A static migration can only run on a static route, and a topic-based migration only on a dynamic one.
+    You declare the workflow in the migration manifest by including exactly one of `spec.staticMigration`, `spec.dynamicMigration`, `spec.dynamicToStaticConversion`, or `spec.staticToDynamicConversion`. kcp reads the live Gateway resource on every run and refuses to continue if the route's mode doesn't match what you declared. A static migration can only run on a static route, and a topic-based migration only on a dynamic one.
 
 ## How every cutover works
 
@@ -86,6 +86,25 @@ The Gateway side of this, including the routing rules and fencing, is documented
 - A topic-based migration leaves the route dynamic. Finish the job with a conversion.
 - Dynamic routes need Gateway 1.4.0 and later, and CFK 3.4.0 and later. See [Version requirements](#version-requirements).
 
+## Static-to-dynamic conversion
+
+A topic-based migration needs a dynamic route. A static-to-dynamic conversion changes a static route that is bound to the source into that dynamic route, bound to both clusters, with every topic still routed to the source and consumer group coordination pinned to it. No data moves.
+
+**Use it when**
+
+- You plan a topic-based migration and your route is static.
+- You want kcp to build the starting route instead of editing the Gateway custom resource (CR) by hand.
+
+**Things to know**
+
+- The route must use the `host` broker identification strategy and have client TLS. A route on the `port` strategy is refused, and switching it is a client-facing change you make first.
+- The destination's streaming domain and authentication must already be staged on the route, as for a static migration.
+- The cluster link's consumer offset sync must be off.
+- The change always restarts the Gateway pods, with or without hot reload. Clients reconnect and consumer groups rebalance. No record moves.
+- There is no fence and no point of no return. If the change can't be confirmed, kcp restores the static route.
+
+For the steps, see [Convert a static route to dynamic](static-to-dynamic-conversion.md).
+
 ## Dynamic-to-static conversion
 
 After every topic on the cluster link has been migrated, the route is still dynamic, and consumer groups are still coordinated by the source cluster. A conversion changes the route's mode from dynamic to static, bound to the destination, and copies each consumer group's committed offsets across so that group coordination moves too. Topics don't change. The route's mode does.
@@ -109,20 +128,21 @@ After every topic on the cluster link has been migrated, the route is still dyna
 | If you need…                                              | Choose                              |
 | --------------------------------------------------------- | ----------------------------------- |
 | One cutover and one pause for everything on the route     | Static migration                    |
-| To move topics in stages and validate in between          | Dynamic migration, then conversion  |
+| To move topics in stages and validate in between          | Static-to-dynamic conversion if the route is static, dynamic migration, then dynamic-to-static conversion |
 | Topics that must move together to preserve transactions   | Static (dynamic routes don't support transactions) |
 | KIP-848 consumers                                         | Static migration (dynamic routes don't support them) |
 | The smallest pause per step                               | Dynamic migration                   |
 
-kcp changes a route's mode in one direction only: dynamic to static, with a [conversion](dynamic-to-static-conversion.md). It doesn't make a static route dynamic. To run a topic-based migration on a route that is static today, change the route yourself before the first batch: bind both domains, pin `coordination.group` to the source, and set `routing.default` to the source. Two things to check first:
+kcp changes a route's mode in both directions: static to dynamic with a [static-to-dynamic conversion](static-to-dynamic-conversion.md), and dynamic to static with a [dynamic-to-static conversion](dynamic-to-static-conversion.md). To run a topic-based migration on a route that is static today, convert it first. Two things to check first:
 
-- A dynamic route needs the `host` broker identification strategy and client TLS. If the static route uses something else, the change affects how clients connect, so plan it as a separate change ahead of the migration.
+- A dynamic route needs the `host` broker identification strategy and client TLS. If the static route uses something else, kcp refuses the conversion, and changing the route affects how clients connect, so plan it as a separate change ahead of the migration.
 - KIP-848 consumers and transactional producers can't use a dynamic route. If the route has any, use a static migration instead.
 
 ## Next steps
 
 - [Migrate with a static route](static-migration.md): the step-by-step guide for an all-at-once migration.
 - [Migrate with a dynamic route](dynamic-migration.md): the step-by-step guide for a topic-based migration.
+- [Convert a static route to dynamic](static-to-dynamic-conversion.md): the step-by-step guide for starting a topic-based migration from a static route.
 - [Convert a dynamic route to static](dynamic-to-static-conversion.md): the step-by-step guide for closing out a topic-based migration.
 
 ## Related content

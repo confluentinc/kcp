@@ -4,6 +4,7 @@ nav:
   - Topic-Based Migration Model: visualizer.md
   - Topic-Based Migration Guide: topic-based-migration-guide.md
   - Static Migration: static-migration.md
+  - Static-to-Dynamic Conversion: static-to-dynamic-conversion.md
   - Dynamic Migration: dynamic-migration.md
   - Dynamic-to-Static Conversion: dynamic-to-static-conversion.md
   - Permissions: permissions.md

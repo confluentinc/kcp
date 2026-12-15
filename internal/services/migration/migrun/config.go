@@ -13,6 +13,11 @@ type MigrationConfig struct {
 	ClusterLinkName     string
 	Topics              []string
 
+	// RestoreRouteYAML is the {route: ...} artifact a static-to-dynamic
+	// conversion puts back to roll back: the start-of-run static route. Empty
+	// for the other migration types.
+	RestoreRouteYAML string
+
 	// MigrateTopics is every topic this run migrates — Topics plus the
 	// already-promoted ones — set each run from the reconcile result. The fence
 	// check watches their source offsets: an already-promoted topic's mirror no

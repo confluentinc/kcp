@@ -151,13 +151,13 @@ records kcp's error message, which may name topics, as the terminal output does.
 kcp migration cutover execute                       root span, one per command
 ├─ migplan.reconcile                        kcp.route.mode, kcp.refused, kcp.nothing_to_do, kcp.topics.migrate
 │  ├─ clusterlink.list_mirror_topics        (its link-status read)
-│  ├─ migplan.gather_facts                  route conversion only: the facts it shares with verify_fence
-│  ├─ groupoffsets.list_groups              route conversion only: the source groups
-│  └─ migplan.committed_topics              route conversion only: every source group's committed offsets; kcp.groups;
+│  ├─ migplan.gather_facts                  route conversions only (d2s and s2d); d2s shares these facts with verify_fence
+│  ├─ groupoffsets.list_groups              dynamic-to-static conversion only: the source groups
+│  └─ migplan.committed_topics              dynamic-to-static conversion only: every source group's committed offsets; kcp.groups;
 │                                           one groupoffsets.open_client and one kafka.group_worker per worker
 │                                           (offsetSyncConcurrency, each with its own client)
 ├─ migration.build_services                 client setup
-└─ migration.run                            kcp.strategy = aao | tbm | d2s, kcp.migration.id, the run's settings
+└─ migration.run                            kcp.strategy = aao | tbm | d2s | s2d, kcp.migration.id, the run's settings
    │                                        (lag threshold, batch size, detection window, workers), plan counts
    ├─ migration.started                     ends as it starts, with migration.run's opening attributes: reaches the
    │                                        backend at once, so a run can be listed while migration.run is still open
@@ -173,6 +173,7 @@ kcp migration cutover execute                       root span, one per command
 | `aao` (static route) | initialize, wait_for_lags, fence, pause_offset_sync, verify_fence, promote, switch, restore_offset_sync |
 | `tbm` (dynamic route) | initialize, wait_for_lags, fence, verify_fence, promote, switch |
 | `d2s` (route conversion) | initialize, fence, verify_fence, sync_offsets, switch |
+| `s2d` (route conversion) | initialize, convert |
 
 ### Inside the steps
 
@@ -190,7 +191,7 @@ kcp migration cutover execute                       root span, one per command
 | `gateway.wait_pods` | Every fence, unfence and switchover on a gateway whose pods roll: waits for the Deployment's rollout and for the pods captured before the patch to be gone; `kcp.gateway.pods.captured` |
 | `gateway.wait_old_pods_gone` | Child of `gateway.wait_pods`, and the cost of waiting for the replaced pods rather than only for the rollout: opens when the Deployment reports its rollout complete while captured pods remain, closes when they are gone; `kcp.gateway.pods.old_at_start`. Absent when they were already gone |
 | `gateway.wait_terminating_pods` | Child of `gateway.wait_config_applied` on a hot-reload gateway: opens when every other condition holds and a pod is still terminating, closes when none is; `kcp.gateway.pods.terminating_at_start`. Absent when nothing was draining |
-| every `gateway.*` verifier span | `kcp.gateway.step` = `fence`, `switchover`, `unfence` or `hot-reload check` |
+| every `gateway.*` verifier span | `kcp.gateway.step` = `fence`, `switchover`, `unfence`, `convert`, `restore` or `hot-reload check` |
 | `clusterlink.*` | `promote_mirror_topics` (`kcp.batch.size`), `list_mirror_topics` (`kcp.mirrors`) |
 | `step.wait_for_lags` | `kcp.polls`, `kcp.topics_behind` |
 | `step.promote` | `kcp.polls`, `kcp.batches`, `kcp.promote_errors`; one `clusterlink.promote_mirror_topics` per batch; `wait.promote_poll` between polls |

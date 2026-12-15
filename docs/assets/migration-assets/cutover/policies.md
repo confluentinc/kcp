@@ -11,17 +11,17 @@ strict decode, and a policy flag the declared type does not have is an error
 `10m`. In the manifest, a bare number such as `0` or `90` is a parse error (the
 command-line flags do accept a plain `0`). Negative values are rejected.
 
-| Field                             | `staticMigration` | `dynamicMigration` | `dynamicToStaticConversion` |
-| --------------------------------- | :---: | :---: | :---: |
-| `lagThreshold`                    | yes | yes | — |
-| `promoteBatchSize`                | yes | yes | — |
-| `rolloutTimeout`                  | yes | yes | yes |
-| `detectUnroutedProducersDuration` | yes | yes | — |
-| `consumerOffsetSyncDrainDuration` | yes | — | — |
-| `detectUnroutedCommitsDuration`   | — | — | yes |
-| `offsetSyncConcurrency`           | — | — | yes |
-| `hotReloadTimeout`                | yes | yes | yes |
-| `gatewayConfigPort`               | yes | yes | yes |
+| Field                             | `staticMigration` | `dynamicMigration` | `dynamicToStaticConversion` | `staticToDynamicConversion` |
+| --------------------------------- | :---: | :---: | :---: | :---: |
+| `lagThreshold`                    | yes | yes | — | — |
+| `promoteBatchSize`                | yes | yes | — | — |
+| `rolloutTimeout`                  | yes | yes | yes | yes |
+| `detectUnroutedProducersDuration` | yes | yes | — | — |
+| `consumerOffsetSyncDrainDuration` | yes | — | — | — |
+| `detectUnroutedCommitsDuration`   | — | — | yes | — |
+| `offsetSyncConcurrency`           | — | — | yes | — |
+| `hotReloadTimeout`                | yes | yes | yes | yes |
+| `gatewayConfigPort`               | yes | yes | yes | yes |
 
 | Field                             | Type     | Default | Override flag                           | Notes                                                                                                                                                                                                                                                                          |
 | --------------------------------- | -------- | ------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
