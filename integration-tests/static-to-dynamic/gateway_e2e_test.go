@@ -118,9 +118,10 @@ const settleTimeout = 10 * time.Minute
 
 // waitSettled waits until the operator has observed the gateway CR's current
 // generation, the gateway Deployment's rollout is complete, and exactly its
-// replicas of gateway pods exist, every one Ready and none terminating. It
-// confirms nothing about configIds: it is for a gateway kcp or the harness has
-// already written, to let any roll that write set off finish.
+// replicas of gateway pods exist, every one Ready and none terminating; on a
+// hot-reload gateway it then waits for every pod to report the CR's configId
+// (waitConfigConverged). It is for a gateway kcp or the harness has already
+// written, to let any roll or reload that write set off finish.
 func (e *env) waitSettled(t *testing.T, ctx context.Context) {
 	t.Helper()
 	require.NoError(t, e.svc.WaitForGatewayAccepted(ctx, e.namespace, e.gateway, 2*time.Second, 3*time.Minute),
@@ -134,6 +135,7 @@ func (e *env) waitSettled(t *testing.T, ctx context.Context) {
 		case err != nil:
 			last = err.Error()
 		case settled:
+			e.waitConfigConverged(t, ctx)
 			return
 		default:
 			last = why
@@ -141,6 +143,36 @@ func (e *env) waitSettled(t *testing.T, ctx context.Context) {
 		require.Falsef(t, time.Now().After(deadline), "the gateway must settle within %s; last seen: %s", settleTimeout, last)
 		time.Sleep(2 * time.Second)
 	}
+}
+
+// configConvergeTimeout bounds waitConfigConverged. Ready pods are not enough on
+// a hot-reload gateway: after back-to-back rolls CFK can promote an earlier
+// config through its hot-reload canary, and the pods then take a kubelet
+// ConfigMap sync to load the CR's current one.
+const configConvergeTimeout = 5 * time.Minute
+
+// waitConfigConverged waits, on a hot-reload gateway, until every pod reports
+// the CR's current spec.configId, so a following kcp run does not meet pods
+// still serving an earlier config (its pod-sync check rightly refuses then).
+// A rolling gateway loads the config at pod start, so waitSettled covers it.
+func (e *env) waitConfigConverged(t *testing.T, ctx context.Context) {
+	t.Helper()
+	if e.mode != "hot-reload" {
+		return
+	}
+	var cr struct {
+		Spec struct {
+			ConfigID string `yaml:"configId"`
+		} `yaml:"spec"`
+	}
+	require.NoError(t, yaml.Unmarshal(e.readCR(t, ctx), &cr), "parse the live gateway CR")
+	if cr.Spec.ConfigID == "" {
+		return
+	}
+	require.NoErrorf(t, e.svc.WaitForGatewayConfigID(ctx, e.namespace, e.gateway, gateway.ConfigWaitOptions{
+		ConfigID: cr.Spec.ConfigID, PollInterval: 2 * time.Second, HotReloadTimeout: configConvergeTimeout,
+	}), "every gateway pod must come to report the CR's configId %s within %s; if they never do, CFK did not propagate the CR's config to the pods",
+		cr.Spec.ConfigID, configConvergeTimeout)
 }
 
 // gatewaySettled is one waitSettled check; why says what is still moving.
