@@ -220,7 +220,7 @@ func (e *ReconciliationEngine) gatherStaticToDynamicFacts(ctx context.Context, i
 	if gw, err = e.gateway.Load(ctx); err != nil {
 		return nil, nil, ids, nil, "", fmt.Errorf("loading gateway config: %w", err)
 	}
-	if link, err = e.link.LinkStatus(ctx); err != nil {
+	if link, err = e.link.LinkMetadata(ctx); err != nil {
 		return nil, nil, ids, nil, "", fmt.Errorf("reading cluster-link status: %w", err)
 	}
 	srcID, err := e.source.ClusterID(ctx)
