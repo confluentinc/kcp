@@ -75,6 +75,24 @@ func (c *ClusterLinkStatus) LinkStatus(ctx context.Context) (*LinkStatus, error)
 	}, nil
 }
 
+// LinkMetadata reads only the link's describe and live config: the offset-sync
+// setting and source_cluster_id. It never lists mirror topics, so its cost does
+// not scale with the mirror count and a missing link fails on the describe.
+func (c *ClusterLinkStatus) LinkMetadata(ctx context.Context) (*LinkStatus, error) {
+	link, err := c.svc.GetClusterLink(ctx, c.cfg)
+	if err != nil {
+		return nil, fmt.Errorf("describing cluster link: %w", err)
+	}
+	configs, err := c.svc.ListConfigs(ctx, c.cfg)
+	if err != nil {
+		return nil, fmt.Errorf("reading cluster-link configs: %w", err)
+	}
+	return &LinkStatus{
+		OffsetSyncEnabled: configs[offsetSyncEnableConfig] == "true",
+		SourceClusterID:   link.SourceClusterID,
+	}, nil
+}
+
 // mapStatus maps a cluster-link mirror status to the core's MirrorState.
 // ACTIVE → mirroring, STOPPED → promoted, PENDING_STOPPED → pending (await),
 // anything else → bad (fail-fast). Fail-closed: only these three named statuses

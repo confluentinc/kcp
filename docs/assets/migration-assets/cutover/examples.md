@@ -32,6 +32,17 @@ migration section (see
 --8<-- "docs/assets/gateway-examples/gateway-route-conversion.yaml"
 ```
 
+## Static-to-dynamic conversion
+
+A static-to-dynamic conversion declares `spec.staticToDynamicConversion` in
+place of a migration section (see
+[Static-to-Dynamic Route Conversion Settings in the Migration Manifest](static-to-dynamic-conversion.md)).
+[`gateway-static-to-dynamic-conversion.yaml`](../../gateway-examples/gateway-static-to-dynamic-conversion.yaml)
+
+```yaml
+--8<-- "docs/assets/gateway-examples/gateway-static-to-dynamic-conversion.yaml"
+```
+
 ## Related content
 
 - [Cutover migration manifest reference](overview.md)
@@ -39,3 +50,4 @@ migration section (see
 - [Migrate with a static Gateway route](../../technical-guides/migrations/gateway/static-migration.md)
 - [Migrate with a dynamic Gateway route](../../technical-guides/migrations/gateway/dynamic-migration.md)
 - [Convert a dynamic Gateway route to static](../../technical-guides/migrations/gateway/dynamic-to-static-conversion.md)
+- [Convert a static Gateway route to dynamic](../../technical-guides/migrations/gateway/static-to-dynamic-conversion.md)

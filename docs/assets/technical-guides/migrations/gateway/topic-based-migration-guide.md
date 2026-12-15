@@ -140,7 +140,7 @@ Stage 1 sets up replication and the Gateway. Applications see no change yet. A f
 
 **Create a second link for transactional topics, if there are any.** Transactional applications move in a different way, described in stage 4, and that method is designed to run with consumer offset sync on. KCP's cutover command expects links to exist already.
 
-**Deploy the Gateway with a dynamic route.** The route is bound to both clusters. Its default cluster is the source, so every topic goes to the source until it is moved. For KCP, consumer group coordination is set to the source as well (`coordination.group`). A dynamic route only supports the `host` broker identification strategy, which identifies brokers by hostname and requires TLS between clients and the Gateway. Clients that reach an existing route through the `port` strategy need the new broker addresses before the migration starts. The [dynamic migration guide](https://confluentinc.github.io/kcp/0.0.0-preview/technical-guides/migrations/gateway/dynamic-migration/) shows the full configuration.
+**Deploy the Gateway with a dynamic route.** If your route is static, KCP can convert it: see [Convert a static route to dynamic](https://confluentinc.github.io/kcp/0.0.0-preview/technical-guides/migrations/gateway/static-to-dynamic-conversion/). The route is bound to both clusters. Its default cluster is the source, so every topic goes to the source until it is moved. For KCP, consumer group coordination is set to the source as well (`coordination.group`). A dynamic route only supports the `host` broker identification strategy, which identifies brokers by hostname and requires TLS between clients and the Gateway. Clients that reach an existing route through the `port` strategy need the new broker addresses before the migration starts. The [dynamic migration guide](https://confluentinc.github.io/kcp/0.0.0-preview/technical-guides/migrations/gateway/dynamic-migration/) shows the full configuration.
 
 **Choose how clients and the Gateway authenticate.** Clients authenticate to the Gateway in one way per route. Clients can use SASL/PLAIN, SASL/SCRAM, SASL/OAUTHBEARER, mTLS, or no authentication. The Gateway then authenticates to each cluster separately:
 
@@ -359,6 +359,7 @@ Complete lists are in [Gateway migration limitations](https://confluentinc.githu
 - [Gateway migrations overview](https://confluentinc.github.io/kcp/0.0.0-preview/technical-guides/migrations/gateway/overview/)
 - [Migrate with a dynamic route](https://confluentinc.github.io/kcp/0.0.0-preview/technical-guides/migrations/gateway/dynamic-migration/)
 - [Migrate with a static route](https://confluentinc.github.io/kcp/0.0.0-preview/technical-guides/migrations/gateway/static-migration/)
+- [Convert a static route to dynamic](https://confluentinc.github.io/kcp/0.0.0-preview/technical-guides/migrations/gateway/static-to-dynamic-conversion/)
 - [Convert a dynamic route to static](https://confluentinc.github.io/kcp/0.0.0-preview/technical-guides/migrations/gateway/dynamic-to-static-conversion/)
 - [Migrate consumer groups](https://confluentinc.github.io/kcp/0.0.0-preview/technical-guides/consumer-groups/migration/)
 - [Example cutover manifests](https://confluentinc.github.io/kcp/0.0.0-preview/migration-assets/cutover/examples/)
