@@ -177,28 +177,37 @@ func (s *stuckTopics) confirm(now []reconcile.StuckTopic) []reconcile.StuckTopic
 }
 
 // awaitSettled polls until topics are settled writable on the writable side, with no deadline: kcp cannot predict
-// how long a reversal takes, and some stuck mirrors (PAUSED, FAILED) clear once an operator acts on them. The
-// first read error fails the step, and so does a refusal from before the per-topic check (a link copy gone), which
-// waiting cannot clear. A topic the link is not moving is named, with why, once two polls agree on it.
+// how long a reversal takes, and some stuck mirrors (PAUSED, FAILED) clear once an operator acts on them. A read
+// error is retried on the next poll, as AwaitMirrors does, so that one failed REST call does not leave the route
+// fenced mid-reversal; unlike AwaitMirrors there is no deadline to bound the retries, so maxReadFailures reads in
+// a row failing ends the step. A refusal from before the per-topic check (a link copy gone) fails it at once:
+// waiting cannot clear that. A topic the link is not moving is named, with why, once two polls agree on it.
 func (a *RSActions) awaitSettled(ctx context.Context, topics []string, p Policy) error {
 	writable := a.reversal.Sides.Writable
 	label := a.deps.Input.ClusterLabel(writable)
 	var stuck stuckTopics
+	failures := 0
 	for {
 		report, unsettled, err := a.deps.Settled(ctx, writable, topics)
-		if err != nil {
-			return fmt.Errorf("checking that the reversal settled on %s: %w", label, err)
-		}
-		if !report.Refused() {
+		switch {
+		case err != nil:
+			failures++
+			if failures >= maxReadFailures {
+				return fmt.Errorf("checking that the reversal settled on %s failed %d times in a row: %w", label, failures, err)
+			}
+			slog.Warn("checking that the reversal settled failed, retrying on the next poll",
+				"attempt", failures, "maxAttempts", maxReadFailures, "error", err)
+		case !report.Refused():
 			a.reporter.Detail("%d topic(s) settled writable on %s", len(topics), label)
 			return nil
-		}
-		if len(unsettled) == 0 {
+		case len(unsettled) == 0:
 			return fmt.Errorf("checking that the reversal settled on %s:\n%s", label, strings.Join(failedChecks(report), "\n"))
-		}
-		a.reporter.Detail("%d of %d topics settled writable on %s", len(topics)-len(unsettled), len(topics), label)
-		for _, s := range stuck.confirm(report.Stuck) {
-			a.reporter.warn("%s. The link is not moving it onto %s; kcp keeps waiting, with the route fenced", s.Problem, label)
+		default:
+			failures = 0
+			a.reporter.Detail("%d of %d topics settled writable on %s", len(topics)-len(unsettled), len(topics), label)
+			for _, s := range stuck.confirm(report.Stuck) {
+				a.reporter.warn("%s. The link is not moving it onto %s; kcp keeps waiting, with the route fenced", s.Problem, label)
+			}
 		}
 		if err := tracing.Wait(ctx, "settle_poll", p.interval()); err != nil {
 			return err

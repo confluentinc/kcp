@@ -10,7 +10,9 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 )
 
-const maxLagReadFailures = 3
+// maxReadFailures is how many reads of the same kind may fail in a row before a fenced wait gives up. Any success
+// resets the count, and the poll interval is the backoff.
+const maxReadFailures = 3
 
 // WaitForLags polls the mirror lag of the topics to reverse on the copy they are reversed on until every topic's
 // lag, summed over its partitions, is at or below p.LagThreshold. A topic with no mirror row there is an error:
@@ -36,11 +38,11 @@ func (a *RSActions) WaitForLags(ctx context.Context, p Policy) error {
 		mirrors, err := link.Client.ListMirrorTopics(ctx, cfg)
 		if err != nil {
 			failures++
-			if failures >= maxLagReadFailures {
+			if failures >= maxReadFailures {
 				return fmt.Errorf("reading mirror lag failed %d times in a row: %w", failures, err)
 			}
 			slog.Warn("reading mirror lag failed, retrying on the next poll",
-				"attempt", failures, "maxAttempts", maxLagReadFailures, "error", err)
+				"attempt", failures, "maxAttempts", maxReadFailures, "error", err)
 		} else {
 			failures = 0
 			rows := make(map[string]bool, len(mirrors))

@@ -321,25 +321,57 @@ func TestAwaitSettled_NamesAStuckTopicOnceTwoPollsAgree(t *testing.T) {
 		"   ↳ 2 topic(s) settled writable on the target cluster (lkc-tgt)\n", run.out.String())
 }
 
-func TestAwaitSettled_ReadErrorFailsAtOnce(t *testing.T) {
-	w := newWorld()
-	readErr := errors.New("describing topics: 500")
+// settledReads plays one answer per read of the settle check: an error where readErr is true, otherwise a topic
+// not settled yet, and settled once the answers run out.
+func settledReads(w *world, readErr error, answers ...bool) *int {
 	reads := 0
 	w.settled = func(context.Context, reconcile.Side, []string) (reconcile.Report, []string, error) {
 		reads++
-		if reads == 1 {
-			return notSettled("a"), []string{"a"}, nil
+		if reads > len(answers) {
+			return reconcile.Report{}, nil, nil
 		}
-		return reconcile.Report{}, nil, readErr
+		if answers[reads-1] {
+			return reconcile.Report{}, nil, readErr
+		}
+		return notSettled("a"), []string{"a"}, nil
 	}
+	return &reads
+}
+
+func TestAwaitSettled_RetriesAReadErrorOnTheNextPoll(t *testing.T) {
+	w := newWorld()
+	reads := settledReads(w, errors.New("describing topics: 500"), false, true)
+	run := newRun(t, w, w.gateway())
+	run.at(t, planFixture())
+
+	require.NoError(t, run.a.AwaitSettled(context.Background(), run.config, testPolicy()))
+
+	assert.Equal(t, 3, *reads)
+}
+
+func TestAwaitSettled_FailsAfterConsecutiveReadErrors(t *testing.T) {
+	w := newWorld()
+	readErr := errors.New("describing topics: 500")
+	reads := settledReads(w, readErr, false, true, true, true, true)
 	run := newRun(t, w, w.gateway())
 	run.at(t, planFixture())
 
 	err := run.a.AwaitSettled(context.Background(), run.config, testPolicy())
 
 	require.ErrorIs(t, err, readErr)
-	assert.EqualError(t, err, "checking that the reversal settled on the target cluster (lkc-tgt): describing topics: 500")
-	assert.Equal(t, 2, reads)
+	assert.EqualError(t, err, "checking that the reversal settled on the target cluster (lkc-tgt) failed 3 times in a row: describing topics: 500")
+	assert.Equal(t, 1+maxReadFailures, *reads, "no read after the last tolerated failure")
+}
+
+func TestAwaitSettled_ASuccessfulReadResetsTheFailureCount(t *testing.T) {
+	w := newWorld()
+	reads := settledReads(w, errors.New("describing topics: 500"), true, true, false, true, true, false)
+	run := newRun(t, w, w.gateway())
+	run.at(t, planFixture())
+
+	require.NoError(t, run.a.AwaitSettled(context.Background(), run.config, testPolicy()))
+
+	assert.Equal(t, 7, *reads)
 }
 
 func TestAwaitSettled_LinkCopyGoneFailsAtOnce(t *testing.T) {
