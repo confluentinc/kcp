@@ -163,3 +163,45 @@ func TestCanonicalDynamicProblems_FlagsEachDeviation(t *testing.T) {
 func routing(r map[string]any) map[string]any {
 	return r["rules"].(map[string]any)["routing"].(map[string]any)
 }
+
+func TestEquivalentRoutes_IgnoresCRDDefaults(t *testing.T) {
+	start := templateRoute(t)
+	live := DeepCopy(start)
+	live["streamingDomains"] = []any{}
+	live["rules"] = map[string]any{}
+	live["fence"] = map[string]any{"scope": "NONE"}
+	require.True(t, EquivalentRoutes(live, start))
+	require.True(t, EquivalentRoutes(start, live), "symmetric")
+	require.True(t, EquivalentRoutes(start, DeepCopy(start)))
+}
+
+func TestEquivalentRoutes_FlagsRealDeviations(t *testing.T) {
+	for name, mutate := range map[string]func(map[string]any){
+		"dynamic": func(r map[string]any) { r["mode"] = "dynamic" },
+		"on target": func(r map[string]any) {
+			r["streamingDomain"] = map[string]any{"name": "destination-domain", "bootstrapServerId": "DESTINATION"}
+		},
+		"real fence": func(r map[string]any) {
+			r["fence"] = map[string]any{"scope": "ALL", "errorCode": "BROKER_NOT_AVAILABLE"}
+		},
+		"real rules": func(r map[string]any) {
+			r["rules"] = map[string]any{"fencing": []any{}, "routing": map[string]any{"coordination": map[string]any{"group": "source-domain"}}}
+		},
+		"real domains": func(r map[string]any) { r["streamingDomains"] = []any{map[string]any{"name": "source-domain"}} },
+		"security": func(r map[string]any) {
+			delete(r["security"].(map[string]any)["cluster"].(map[string]any), "destination-domain")
+		},
+		"endpoint": func(r map[string]any) { r["endpoint"] = "other.gw.local:9595" },
+	} {
+		live := DeepCopy(templateRoute(t))
+		mutate(live)
+		require.Falsef(t, EquivalentRoutes(live, templateRoute(t)), name)
+	}
+}
+
+func TestEquivalentRoutes_DoesNotMutateItsInputs(t *testing.T) {
+	live := DeepCopy(templateRoute(t))
+	live["rules"] = map[string]any{}
+	_ = EquivalentRoutes(live, templateRoute(t))
+	require.Contains(t, live, "rules")
+}

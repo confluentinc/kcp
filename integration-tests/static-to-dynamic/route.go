@@ -233,3 +233,27 @@ func jsonEqual(a, b any) bool {
 	rb, errB := json.Marshal(b)
 	return errA == nil && errB == nil && string(ra) == string(rb)
 }
+
+// EquivalentRoutes reports whether two routes are the same route once the
+// inert defaults the CRD adds to a stored route are ignored: top-level fields
+// that are nil, empty or zero-valued (streamingDomains: [], rules: {}) and a
+// route-level fence that blocks nothing (scope NONE), the same inert forms
+// StaticOnSourceProblems accepts. Anything else must match exactly.
+func EquivalentRoutes(a, b map[string]any) bool {
+	return jsonEqual(withoutInertDefaults(a), withoutInertDefaults(b))
+}
+
+// withoutInertDefaults returns a copy of r with its inert top-level defaults
+// removed. r is not modified.
+func withoutInertDefaults(r map[string]any) map[string]any {
+	out := DeepCopy(r)
+	for k, v := range out {
+		if isEmpty(v) {
+			delete(out, k)
+		}
+	}
+	if unfenced(out) {
+		delete(out, "fence")
+	}
+	return out
+}
