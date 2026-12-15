@@ -104,7 +104,8 @@ type ConfigWaitOptions struct {
 	// drives a rollout to completion. Ctrl-C ends kcp with the gateway as it is
 	// (fenced, if the fence was applied) and a re-run continues from there. A
 	// replaced pod overdue past its deletion deadline by ReplacedPodOverdueMargin
-	// fails the wait whatever this timeout.
+	// fails the wait whatever this timeout, and so does a Ready pod that has not
+	// answered GET /config for ReadyPodSilentMargin.
 	RollTimeout time.Duration
 
 	OnProgress func(ConfigWaitProgress)
@@ -217,6 +218,11 @@ func waitForGatewayConfigID(ctx context.Context, clientset kubernetes.Interface,
 	// reads the same as a change CFK rejected.
 	var lastUnanswered string
 
+	// silent tracks how long each Ready pod has gone without answering GET
+	// /config. A pod silent for readyPodSilentMargin fails the wait whatever the
+	// budget: on a roll with no RollTimeout it would otherwise wait forever.
+	silent := newSilentPods()
+
 poll:
 	for !budgetExpired() {
 		select {
@@ -239,6 +245,8 @@ poll:
 			return overdueError(namespace, pod, by)
 		}
 		endpoints := podsToEndpoints(gatewayPods)
+		// A pod that left, or is no longer Ready, restarts its clock if it comes back.
+		silent.keepOnly(endpoints)
 
 		dep, err := resolveGatewayDeployment(ctx, clientset, namespace, gatewayName)
 		if err != nil {
@@ -336,14 +344,19 @@ poll:
 				// mixed-image roll is in progress — an image change is itself a
 				// rolling change — and the pods still coming up may well serve it.
 				absentCount++
+				silent.markAnswered(endpoint.Name)
 				slog.Debug("gateway pod does not serve the config endpoint", "pod", endpoint.Name, "addr", result.Addr)
 			case ProbeApplied:
+				// Any answer, even an old configId, shows the process is serving
+				// /config, so it restarts the silent clock.
+				silent.markAnswered(endpoint.Name)
 				if result.ConfigID == want {
 					atWant++
 				} else {
 					slog.Debug("gateway pod still reports a previous configId", "pod", endpoint.Name, "addr", result.Addr, "got", result.ConfigID, "want", want)
 				}
 			case ProbeNeverSet:
+				silent.markAnswered(endpoint.Name)
 				slog.Debug("gateway pod reports no applied configId yet", "pod", endpoint.Name, "addr", result.Addr)
 			case ProbeUnreachable, ProbeUnexpected:
 				// Kept non-terminal on purpose. A pod that has just gone Ready can
@@ -352,9 +365,22 @@ poll:
 				// mid-migration wait that would flap on a transient.
 				slog.Debug("gateway config endpoint probe did not yield a configId", "pod", endpoint.Name, "outcome", result.Outcome, "error", result.Err)
 				unanswered = fmt.Sprintf("%s did not answer GET %s: %v", endpoint.Name, GatewayConfigEndpointPath, result.Err)
+				// Non-terminal per probe, but not forever: silentPods bounds it.
+				reason := result.Err
+				if reason == nil {
+					reason = fmt.Errorf("probe outcome %s", result.Outcome)
+				}
+				silent.markSilent(endpoint.Name, reason, time.Now())
+			default:
+				silent.markAnswered(endpoint.Name)
 			}
 		}
 		lastUnanswered = unanswered
+
+		if pod, d, reason, ok := silent.overdue(time.Now()); ok {
+			slog.Warn("ready gateway pod is not answering", "pod", pod, "silentFor", d.Round(time.Second), "reason", reason)
+			return silentPodError(namespace, pod, d, reason)
+		}
 
 		// Unanimous 404: the image does not serve /config, so this will never
 		// succeed and waiting out the timeout only delays the real cause.

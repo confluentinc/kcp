@@ -123,7 +123,7 @@ spec:
     policies:
       lagThreshold: 0
       promoteBatchSize: 100 # 0 = promote all at once
-      rolloutTimeout: 10m # 0 = no deadline
+      rolloutTimeout: 10m # 0 = no deadline (a stuck replaced pod or a silent Ready pod still fails the wait)
       detectUnroutedProducersDuration: 30s # 0 = CHECK SKIPPED; min 10s when set
       consumerOffsetSyncDrainDuration: 15s # 0 = no wait; needs consumerOffsetSync.pause
       hotReloadTimeout: 90s # 0 = built-in 90s budget; never unbounded
