@@ -102,7 +102,7 @@ func (e *env) deploymentGeneration(t *testing.T, ctx context.Context) int64 {
 func (e *env) restoreStartRoute(t *testing.T, ctx context.Context) {
 	t.Helper()
 	start := e.startRoute(t)
-	if jsonEqual(e.liveRoute(t, ctx), start) {
+	if EquivalentRoutes(e.liveRoute(t, ctx), start) {
 		t.Logf("the live route is already the starting route; no write, waiting for the gateway to settle")
 	} else {
 		e.replaceRoute(t, ctx, start)
