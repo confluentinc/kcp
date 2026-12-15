@@ -64,6 +64,8 @@ func TestContinuousClients_Conversion(t *testing.T) {
 	mani, id := e.writeManifest(t, "continuous", "")
 	out, err := e.execute(t, "kcp-run-1-execute.log", mani)
 	requireCompleted(t, out, err, id)
+	// Clients must make progress after this instant, not just before it.
+	executeDoneMs := time.Now().UnixMilli()
 	e.requireCanonicalDynamic(t, ctx, before)
 
 	time.Sleep(runAfter)
@@ -81,14 +83,29 @@ func TestContinuousClients_Conversion(t *testing.T) {
 				"group %s %s[%d]: the committed offset on the source went backwards (reset)", group, tp, p)
 		}
 	}
+	require.True(t, AnyOffsetAdvanced(committedValues(srcBefore), committedValues(srcAfter)),
+		"group %s: no source partition's committed offset advanced past its pre-conversion value; the consumers did not recover", group)
 	require.Empty(t, e.committedOffsets(t, destCluster, group), "the group must commit on the source only")
-	e.checkDelivery(t, producer, consumers, members, fmt.Sprint(prefix))
+	e.checkDelivery(t, producer, consumers, members, fmt.Sprint(prefix), executeDoneMs)
 	t.Logf("\nRESULT: clients through the gateway missed nothing across the conversion, and nothing reached the destination.")
 }
 
+// committedValues reduces committed offsets to their numeric values.
+func committedValues(o offsets) map[string]map[int32]int64 {
+	out := map[string]map[int32]int64{}
+	for tp, parts := range o {
+		out[tp] = map[int32]int64{}
+		for p, c := range parts {
+			out[tp][p] = c.Offset
+		}
+	}
+	return out
+}
+
 // checkDelivery parses the client logs, fails on any acknowledged record no
-// consumer read, and reports duplicates; the verdict is saved as delivery.txt.
-func (e *env) checkDelivery(t *testing.T, producer *clientProc, consumers []*clientProc, members []string, prefix string) {
+// consumer read, fails unless a record acknowledged after executeDoneMs was
+// consumed (the clients recovered), and reports duplicates; the verdict is saved as delivery.txt.
+func (e *env) checkDelivery(t *testing.T, producer *clientProc, consumers []*clientProc, members []string, prefix string, executeDoneMs int64) {
 	t.Helper()
 	f, err := os.Open(producer.logPath)
 	require.NoError(t, err)
@@ -137,4 +154,6 @@ func (e *env) checkDelivery(t *testing.T, producer *clientProc, consumers []*cli
 	e.saveReport(t, "delivery.txt", verdict)
 	require.NotEmpty(t, pl.Acked, "the producer must have records acknowledged")
 	require.Emptyf(t, missing, "%d acknowledged record(s) were never consumed", len(missing))
+	require.Positivef(t, AckedAndConsumedAfter(pl.Acked, consumed, executeDoneMs),
+		"no record acknowledged after the conversion was consumed: the clients did not recover through the converted route")
 }
