@@ -7,6 +7,20 @@ import (
 	"github.com/confluentinc/kcp/internal/regexanchor"
 )
 
+const SelectionNotEmptyCheckName = "selection matches at least one topic"
+
+// checkSelectionNotEmpty refuses a selection that resolves to no topic.
+// Literal topics always resolve, so only topicPatterns that match no source
+// topic land here, most likely a typo. On a reversible route the empty
+// selection would otherwise move the clients with nothing reversed.
+func checkSelectionNotEmpty(selected []string) (PreconditionResult, bool) {
+	if len(selected) > 0 {
+		return PreconditionResult{}, true
+	}
+	return fail(SelectionNotEmptyCheckName,
+		"topicGroup selects no topic: no topicPatterns entry matches a topic on the source cluster; check the patterns against the source topic names"), false
+}
+
 // Explode resolves a selector into concrete topic names: the de-duplicated,
 // sorted union of exactTopics and every sourceTopics entry matching any pattern.
 // Patterns are anchored full-match (RE2). Determinism (sort) keeps artifacts
