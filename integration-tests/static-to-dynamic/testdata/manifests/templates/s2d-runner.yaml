@@ -59,6 +59,12 @@ rules:
 - apiGroups: ["apps"]
   resources: ["deployments"]
   verbs: ["get", "list"]
+- apiGroups: [""]
+  # kcp checks that the Secrets the staged destination auth references exist
+  # (by name, never reading their data). Without this grant it skips the check
+  # with a warning, and the suite would never cover it.
+  resources: ["secrets"]
+  verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

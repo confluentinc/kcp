@@ -10,12 +10,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestConversion_Baseline is the control for every other test (AC17, AC18,
-// AC23): an uninterrupted conversion of the static-on-source route. The dry run
-// reports a feasible plan and writes nothing; execute converts the route to
-// kcp's starting dynamic route, keeping every key it doesn't own; a
-// dynamicMigration dry run on the converted route passes every check; and a
-// re-run finds nothing to do and leaves the gateway CR untouched.
+// TestConversion_Baseline is the control for every other test: an
+// uninterrupted conversion of the static-on-source route. The dry run reports a
+// feasible plan, with the staged auth Secrets confirmed to exist (the runner may
+// read Secrets, so the check runs rather than being skipped), and writes
+// nothing; execute converts the route to kcp's starting dynamic route, keeping
+// every key it doesn't own; a dynamicMigration dry run on the converted route
+// passes every check; and a re-run finds nothing to do and leaves the gateway CR
+// untouched.
 func TestConversion_Baseline(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
@@ -30,13 +32,15 @@ func TestConversion_Baseline(t *testing.T) {
 	require.Contains(t, out, feasibleFooter)
 	require.Contains(t, out, fmt.Sprintf(dryRunDone, id))
 	require.NotContains(t, out, "[FAIL]", "a feasible plan fails no check")
+	require.Contains(t, out, stagedSecretsCheck, "the plan must report the staged auth Secret check")
+	require.NotContains(t, out, secretCheckSkipped, "the runner can read Secrets, so the check must run, not be skipped")
 	require.Equal(t, specBefore, e.readSpec(t, ctx), "a dry run must not touch the gateway CR")
 
 	rollsBefore := e.deploymentGeneration(t, ctx)
 	out, err = e.execute(t, "kcp-run-2-execute.log", mani)
 	requireCompleted(t, out, err, id)
 	e.requireCanonicalDynamic(t, ctx, before)
-	// AC21: the conversion rolls the gateway pods whether hot reload is on or
+	// The conversion rolls the gateway pods whether hot reload is on or
 	// off (the route starts binding the destination, so CFK mounts its
 	// swap-auth secret), and kcp confirmed it through that roll.
 	require.Greaterf(t, e.deploymentGeneration(t, ctx), rollsBefore,

@@ -9,21 +9,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Each test sets up one condition the conversion must refuse (AC19: R2, R3,
-// R4, R5, R8, R9), runs execute, and asserts reconcile refused it by the
-// named precondition, the run exited non-zero, and the gateway CR spec is
-// exactly as before. The next test's reset puts the starting route back.
+// Each test sets up one condition the conversion must refuse, runs execute,
+// and asserts reconcile refused it by the named precondition, the run exited
+// non-zero, and the gateway CR spec is exactly as before. The next test's
+// reset puts the starting route back.
 
 // Precondition names (internal/services/migplan/reconcile/todynamic.go and
 // staticpreconditions.go).
 const (
 	staticOnSourceCheck = "route is static on the source domain"
 	stagedAuthCheck     = "route carries pre-staged auth for the target domain"
+	stagedSecretsCheck  = "staged auth secrets exist"
 	noFenceCheck        = "route carries no fence"
 	offsetSyncCheck     = "consumer offset sync disabled on link"
 	canonicalCheck      = "dynamic route is kcp's starting shape"
 	hostStrategyCheck   = "route uses the host (SNI) broker identification strategy"
 )
+
+// secretCheckSkipped is the tail of the warning kcp prints when it may not read
+// Secrets and skips the staged auth Secret check (gateway.SecretChecker).
+const secretCheckSkipped = "staged auth secret existence was not verified"
 
 // runRefusal writes the live route as change returns it (nil to leave the route
 // alone), runs execute and asserts the refusal names want and changed nothing.
@@ -49,7 +54,7 @@ func runRefusal(t *testing.T, name string, change func(e *env, start map[string]
 	t.Logf("\nRESULT: %q refused the conversion and the gateway CR is unchanged.", want)
 }
 
-// R2: a static route already on the target domain.
+// A static route already on the target domain.
 func TestRefusal_TargetBound(t *testing.T) {
 	runRefusal(t, "target-bound", func(e *env, start map[string]any) map[string]any {
 		r := DeepCopy(start)
@@ -58,7 +63,7 @@ func TestRefusal_TargetBound(t *testing.T) {
 	}, nil, staticOnSourceCheck)
 }
 
-// R3: no swap auth staged on the route for the target domain.
+// No swap auth staged on the route for the target domain.
 func TestRefusal_MissingStagedAuth(t *testing.T) {
 	runRefusal(t, "missing-auth", func(e *env, start map[string]any) map[string]any {
 		r := DeepCopy(start)
@@ -70,7 +75,26 @@ func TestRefusal_MissingStagedAuth(t *testing.T) {
 	}, nil, stagedAuthCheck)
 }
 
-// R4: the route carries a route-level fence (kcp's own all-at-once fence), which
+// The staged auth for the target domain references a Secret that does not
+// exist. The route stays static on the source, so the gateway never mounts it;
+// only kcp's existence check (the runner may read Secrets) can catch it before
+// the conversion binds the destination and the new pods fail to mount it.
+func TestRefusal_MissingStagedSecret(t *testing.T) {
+	const missing = "s2d-e2e-missing-secret"
+	runRefusal(t, "missing-secret", func(e *env, start map[string]any) map[string]any {
+		r := DeepCopy(start)
+		security, _ := r["security"].(map[string]any)
+		cluster, _ := security["cluster"].(map[string]any)
+		staged, _ := cluster[e.domains.Dest].(map[string]any)
+		auth, _ := staged["authentication"].(map[string]any)
+		jaas, _ := auth["jaasConfigPassThrough"].(map[string]any)
+		require.NotEmptyf(t, jaas["secretRef"], "the starting route's staged auth for %s must name a JAAS Secret", e.domains.Dest)
+		jaas["secretRef"] = missing
+		return r
+	}, nil, stagedSecretsCheck)
+}
+
+// The route carries a route-level fence (kcp's own all-at-once fence), which
 // converting would silently drop.
 func TestRefusal_FenceOnRoute(t *testing.T) {
 	runRefusal(t, "fence", func(_ *env, start map[string]any) map[string]any {
@@ -80,7 +104,7 @@ func TestRefusal_FenceOnRoute(t *testing.T) {
 	}, nil, noFenceCheck)
 }
 
-// R5: the cluster link syncs consumer offsets itself. The next test's reset
+// The cluster link syncs consumer offsets itself. The next test's reset
 // turns it back off; the cleanup does too, should this be the last test run.
 func TestRefusal_OffsetSyncOn(t *testing.T) {
 	runRefusal(t, "offset-sync", nil, func(e *env, ctx context.Context) {
@@ -89,7 +113,7 @@ func TestRefusal_OffsetSyncOn(t *testing.T) {
 	}, offsetSyncCheck)
 }
 
-// R8: a dynamic route that is not the shape a conversion produces (an extra
+// A dynamic route that is not the shape a conversion produces (an extra
 // routing condition ahead of the catch-all, still to the source, so nothing
 // moves while it is live): kcp does not rewrite a dynamic route it did not
 // produce.
@@ -105,7 +129,7 @@ func TestRefusal_DynamicNotCanonical(t *testing.T) {
 	}, nil, canonicalCheck)
 }
 
-// R9: a static route on the port broker identification strategy, which the
+// A static route on the port broker identification strategy, which the
 // Gateway rejects on a dynamic route.
 func TestRefusal_PortStrategy(t *testing.T) {
 	runRefusal(t, "port", func(_ *env, start map[string]any) map[string]any {

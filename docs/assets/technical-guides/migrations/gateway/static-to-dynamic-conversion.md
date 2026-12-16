@@ -40,6 +40,7 @@ This guide walks through the prerequisites, the migration manifest, and a conver
 
 - Credentials for the source, the destination Apache Kafka® listener, and the cluster link REST API, each as a [credentials file](../../../migration-assets/cutover/credentials.md).
 - A Kubernetes identity that can read and patch the Gateway CR, read its Deployment, and list its pods. See [Permissions](permissions.md) for the full Role.
+- Optionally, `get` on Secrets in the Gateway's namespace. kcp then checks that every Secret the staged destination auth references exists, by name, without reading its contents. Without the grant, kcp skips the check and warns, and a missing Secret shows up only when the new Gateway pods fail to start. See [Permissions](permissions.md#kubernetes).
 
 ## How a conversion works
 
