@@ -144,7 +144,7 @@ func TestRestoreStaticRoute_PutsBackTheStartOfRunRoute(t *testing.T) {
 	assert.Equal(t, fragmentRoute(t, routeChangeGolden(t, "rollback.yaml")), rec.patches[0].Value)
 }
 
-// TestRestoreStaticRoute_SkipsThePodsCapturedAtConvert pins RestoresStart on the restore (AC12). On a rolling
+// TestRestoreStaticRoute_SkipsThePodsCapturedAtConvert pins RestoresStart on the restore. On a rolling
 // gateway the pods that existed before convert still carry the static start route, which is what the restore
 // puts back, so the restore must wait only on the pods convert's roll created, never on the pre-convert ones.
 func TestRestoreStaticRoute_SkipsThePodsCapturedAtConvert(t *testing.T) {

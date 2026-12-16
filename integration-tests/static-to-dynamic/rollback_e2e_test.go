@@ -37,7 +37,7 @@ func unconfirmablePolicies(mode string) string {
 	return "    policies:\n      rolloutTimeout: 10s\n"
 }
 
-// TestRollback_UnconfirmedConvertRestoresStaticRoute (AC20): the dynamic route
+// TestRollback_UnconfirmedConvertRestoresStaticRoute: the dynamic route
 // reaches the gateway CR but its confirmation times out, so kcp restores the
 // start-of-run static route. The run fails naming the unconfirmed dynamic route,
 // the live route is the starting route again, and once the roll settles a

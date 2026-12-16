@@ -11,7 +11,7 @@ import (
 	"github.com/goccy/go-yaml"
 )
 
-// TestReconcileStaticToDynamic_ConvertedRouteLoadsAsTBMRoute (AC6): the
+// TestReconcileStaticToDynamic_ConvertedRouteLoadsAsTBMRoute: the
 // converted route, applied to the fixture CR and read back through the real
 // file provider, passes TBM's own run-level checks when declared as
 // dynamicMigration against the same facts.

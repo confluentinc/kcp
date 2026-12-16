@@ -122,7 +122,7 @@ func TestReconcileStaticToDynamic_Feasible(t *testing.T) {
 	}
 }
 
-// TestReconcileStaticToDynamic_ConvertedRoutePassesTBMChecks (AC6), in-package
+// TestReconcileStaticToDynamic_ConvertedRoutePassesTBMChecks, in-package
 // form: the converted route, read back as the provider would, passes TBM's own
 // run-level checks. todynamic_tbm_test.go repeats it through the real file
 // provider.
@@ -153,13 +153,13 @@ func TestReconcileStaticToDynamic_Refusals(t *testing.T) {
 		contains   []string
 	}{
 		{
-			name:   "R1 route missing",
+			name:   "route missing",
 			gw:     func(t *testing.T) *GatewayConfig { return gatewayFromDoc(t, loadS2DDoc(t), "other-route") },
 			check:  "route exists",
 			detail: `route "migration-route" not found in the gateway CR`,
 		},
 		{
-			name: "R2 static on the target",
+			name: "static on the target",
 			gw: func(t *testing.T) *GatewayConfig {
 				return s2dGateway(t, func(_, r map[string]any) {
 					r["streamingDomain"] = map[string]any{"name": "destination-domain", "bootstrapServerId": "DESTINATION"}
@@ -169,7 +169,7 @@ func TestReconcileStaticToDynamic_Refusals(t *testing.T) {
 			detail: `route "migration-route" is static on the target domain "destination-domain"; staticToDynamicConversion converts a route still on the source, and a finished all-at-once migration is out of scope`,
 		},
 		{
-			name: "R3 target domain not declared",
+			name: "target domain not declared",
 			gw: func(t *testing.T) *GatewayConfig {
 				return s2dGateway(t, func(doc, _ map[string]any) {
 					spec := doc["spec"].(map[string]any)
@@ -180,7 +180,7 @@ func TestReconcileStaticToDynamic_Refusals(t *testing.T) {
 			detail: `targetStreamingDomain "destination-domain" is not declared in the gateway CR's spec.streamingDomains`,
 		},
 		{
-			name: "R3 target domain multi-homed",
+			name: "target domain multi-homed",
 			gw: func(t *testing.T) *GatewayConfig {
 				return s2dGateway(t, func(doc, _ map[string]any) {
 					d := doc["spec"].(map[string]any)["streamingDomains"].([]any)[1].(map[string]any)
@@ -192,7 +192,7 @@ func TestReconcileStaticToDynamic_Refusals(t *testing.T) {
 			detail: `streaming domain "destination-domain" declares 2 bootstrap server ids; kcp cannot pick one for a multi-homed domain`,
 		},
 		{
-			name: "R3 no staged auth",
+			name: "no staged auth",
 			gw: func(t *testing.T) *GatewayConfig {
 				return s2dGateway(t, func(_, r map[string]any) {
 					delete(r["security"].(map[string]any)["cluster"].(map[string]any), "destination-domain")
@@ -202,14 +202,14 @@ func TestReconcileStaticToDynamic_Refusals(t *testing.T) {
 			detail: `route "migration-route" has no pre-staged security.cluster.destination-domain block — the redundant auth this switch depends on is not configured`,
 		},
 		{
-			name:    "R3 staged secret missing",
+			name:    "staged secret missing",
 			gw:      func(t *testing.T) *GatewayConfig { return s2dGateway(t, nil) },
 			missing: []string{"plain-jaas"},
 			check:   "staged auth secrets exist",
 			detail:  `secret(s) plain-jaas referenced by route "migration-route"'s staged auth for "destination-domain" do not exist`,
 		},
 		{
-			name: "R4 kcp fence",
+			name: "kcp fence",
 			gw: func(t *testing.T) *GatewayConfig {
 				return s2dGateway(t, func(_, r map[string]any) {
 					r["fence"] = map[string]any{"scope": "ALL", "errorCode": "BROKER_NOT_AVAILABLE"}
@@ -219,7 +219,7 @@ func TestReconcileStaticToDynamic_Refusals(t *testing.T) {
 			contains: []string{"kcp's all-at-once fence", `"scope":"ALL"`, "remove it before converting; converting would drop it"},
 		},
 		{
-			name: "R4 foreign fence",
+			name: "foreign fence",
 			gw: func(t *testing.T) *GatewayConfig {
 				return s2dGateway(t, func(_, r map[string]any) {
 					r["fence"] = map[string]any{"scope": "ALL", "errorCode": "UNKNOWN_SERVER_ERROR", "errorMessage": "maintenance"}
@@ -229,7 +229,7 @@ func TestReconcileStaticToDynamic_Refusals(t *testing.T) {
 			contains: []string{"a fence kcp didn't write", "maintenance", "remove it before converting; converting would drop it"},
 		},
 		{
-			name: "R4 non-empty rules.fencing",
+			name: "non-empty rules.fencing",
 			gw: func(t *testing.T) *GatewayConfig {
 				return s2dGateway(t, func(_, r map[string]any) {
 					r["rules"] = map[string]any{"fencing": []any{map[string]any{"topics": []any{"orders"}}}}
@@ -239,21 +239,21 @@ func TestReconcileStaticToDynamic_Refusals(t *testing.T) {
 			contains: []string{"rules.fencing", "orders", "remove it before converting; converting would drop it"},
 		},
 		{
-			name:       "R5 offset sync on",
+			name:       "offset sync on",
 			gw:         func(t *testing.T) *GatewayConfig { return s2dGateway(t, nil) },
 			offsetSync: true,
 			check:      "consumer offset sync disabled on link",
 			detail:     "consumer offset sync is enabled on the cluster link; disable it before running staticToDynamicConversion: a dynamic route requires it off",
 		},
 		{
-			name:   "R7 cluster identity",
+			name:   "cluster identity",
 			gw:     func(t *testing.T) *GatewayConfig { return s2dGateway(t, nil) },
 			ids:    ClusterIDs{Source: "src-a", LinkSource: "src-b"},
 			check:  "source cluster matches the cluster link",
 			detail: `the cluster link mirrors from cluster "src-b", but spec.source is cluster "src-a"`,
 		},
 		{
-			name: "R8 dynamic not canonical",
+			name: "dynamic not canonical",
 			gw: func(t *testing.T) *GatewayConfig {
 				return canonicalS2DGateway(t, func(r map[string]any) {
 					r["rules"].(map[string]any)["routing"].(map[string]any)["coordination"].(map[string]any)["group"] = "destination-domain"
@@ -263,7 +263,7 @@ func TestReconcileStaticToDynamic_Refusals(t *testing.T) {
 			contains: []string{`route "migration-route" is dynamic but not the shape staticToDynamicConversion produces (`, "If a topic-based migration is under way, run dynamicMigration instead"},
 		},
 		{
-			name: "R9 port strategy",
+			name: "port strategy",
 			gw: func(t *testing.T) *GatewayConfig {
 				return s2dGateway(t, func(_, r map[string]any) {
 					r["brokerIdentificationStrategy"] = map[string]any{"type": "port"}
@@ -273,7 +273,7 @@ func TestReconcileStaticToDynamic_Refusals(t *testing.T) {
 			detail: `route "migration-route" uses the port broker identification strategy, which the Gateway rejects on a dynamic route; switch the static route to host (SNI) first. That changes the broker addresses clients connect to and needs client TLS, so it is a client-facing change made outside kcp`,
 		},
 		{
-			name: "R10 no client TLS",
+			name: "no client TLS",
 			gw: func(t *testing.T) *GatewayConfig {
 				return s2dGateway(t, func(_, r map[string]any) {
 					delete(r["security"].(map[string]any)["client"].(map[string]any), "tls")
@@ -395,8 +395,9 @@ func TestReconcileStaticToDynamic_NothingToDo(t *testing.T) {
 	}
 }
 
-// TestReconcileStaticToDynamic_DynamicNotCanonical (AC8): any single deviation
-// from the canonical route is R8.
+// TestReconcileStaticToDynamic_DynamicNotCanonical: any single deviation
+// from the canonical route fails one check only: "dynamic route is kcp's
+// starting shape".
 func TestReconcileStaticToDynamic_DynamicNotCanonical(t *testing.T) {
 	routing := func(r map[string]any) map[string]any {
 		return r["rules"].(map[string]any)["routing"].(map[string]any)
@@ -441,7 +442,7 @@ func TestReconcileStaticToDynamic_DynamicNotCanonical(t *testing.T) {
 				t.Fatalf("a deviation must refuse, got %+v", plan)
 			}
 			if got := failedNames(plan.Report); len(got) != 1 || got[0] != "dynamic route is kcp's starting shape" {
-				t.Fatalf("failed checks = %v, want only R8", got)
+				t.Fatalf("failed checks = %v, want only the starting-shape check", got)
 			}
 			d := failedDetail(t, plan.Report, "dynamic route is kcp's starting shape")
 			want := fmt.Sprintf("route %q is dynamic but not the shape staticToDynamicConversion produces (", "migration-route")
