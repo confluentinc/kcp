@@ -26,7 +26,8 @@ cluster link is its scope). A list validated to exactly one entry
 
 At least one of `topics` or `topicPatterns` is required. When both are set,
 the union is migrated: every literal name plus every source topic a pattern
-matches. Every selected topic must be in a state kcp can migrate or resume: a topic
+matches. If `topics` is not set and no pattern matches a source topic, the
+selection is empty and kcp refuses the run. Every selected topic must be in a state kcp can migrate or resume: a topic
 that is not on the source, not on the cluster link, present on the destination
 without being a mirror, or whose mirror is in a failed or unexpected state
 refuses the run, while a topic an earlier run already promoted or switched is

@@ -6,19 +6,21 @@ import (
 	"time"
 )
 
-// MigrationType is the migration an operator declared, by which of the three
+// MigrationType is the migration an operator declared, by which of the
 // mutually exclusive spec sections the manifest carries. The values match the
 // section names, and the static/dynamic vocabulary of the Gateway CRD's route
 // modes. Mapping to the state-machine packages: STATIC is AAO
 // (internal/services/migration), DYNAMIC is TBM
 // (internal/services/migration/tbm), DYNAMIC_TO_STATIC is d2s
-// (internal/services/migration/d2s).
+// (internal/services/migration/d2s). REVERSIBLE_STATIC has no state machine
+// yet: it reconciles and dry-runs only.
 type MigrationType string
 
 const (
-	MigrationTypeStatic          MigrationType = "STATIC"
-	MigrationTypeDynamic         MigrationType = "DYNAMIC"
-	MigrationTypeDynamicToStatic MigrationType = "DYNAMIC_TO_STATIC"
+	MigrationTypeStatic           MigrationType = "STATIC"
+	MigrationTypeDynamic          MigrationType = "DYNAMIC"
+	MigrationTypeDynamicToStatic  MigrationType = "DYNAMIC_TO_STATIC"
+	MigrationTypeReversibleStatic MigrationType = "REVERSIBLE_STATIC"
 )
 
 // The spec section keys, one per migration type.
@@ -26,9 +28,18 @@ const (
 	SectionStaticMigration           = "staticMigration"
 	SectionDynamicMigration          = "dynamicMigration"
 	SectionDynamicToStaticConversion = "dynamicToStaticConversion"
+	SectionReversibleStaticMigration = "reversibleStaticMigration"
 )
 
-var sectionKeys = []string{SectionStaticMigration, SectionDynamicMigration, SectionDynamicToStaticConversion}
+// sectionKeys is in canonical order; a new section goes last, so messages that
+// list the older sections keep their prefix.
+var sectionKeys = []string{SectionStaticMigration, SectionDynamicMigration, SectionDynamicToStaticConversion, SectionReversibleStaticMigration}
+
+// NoSectionDeclaredError is the error for a manifest that declares no single
+// migration section.
+func NoSectionDeclaredError() error {
+	return fmt.Errorf("spec: exactly one of %s is required", strings.Join(sectionKeys, ", "))
+}
 
 // SectionKey returns the spec key that declares t, or "" for an unknown type.
 func (t MigrationType) SectionKey() string {
@@ -39,6 +50,8 @@ func (t MigrationType) SectionKey() string {
 		return SectionDynamicMigration
 	case MigrationTypeDynamicToStatic:
 		return SectionDynamicToStaticConversion
+	case MigrationTypeReversibleStatic:
+		return SectionReversibleStaticMigration
 	}
 	return ""
 }
@@ -139,10 +152,14 @@ type DynamicToStaticPolicies struct {
 
 // EffectiveOffsetSyncConcurrency resolves 0 to the built-in default.
 func (p DynamicToStaticPolicies) EffectiveOffsetSyncConcurrency() int {
-	if p.OffsetSyncConcurrency == 0 {
+	return effectiveOffsetSyncConcurrency(p.OffsetSyncConcurrency)
+}
+
+func effectiveOffsetSyncConcurrency(n int) int {
+	if n == 0 {
 		return DefaultOffsetSyncConcurrency
 	}
-	return p.OffsetSyncConcurrency
+	return n
 }
 
 // StaticMigration migrates topics across a static route (AAO): every selected
@@ -172,6 +189,93 @@ type DynamicToStaticConversion struct {
 	Policies DynamicToStaticPolicies `yaml:"policies,omitempty" json:"policies,omitempty"`
 }
 
+// ReversibleStreamingDomain pins a gateway streaming domain to the cluster it
+// reaches, by spec.source's or spec.target's clusterId.
+type ReversibleStreamingDomain struct {
+	Name      string `yaml:"name" json:"name"`
+	ClusterID string `yaml:"clusterId" json:"clusterId"`
+}
+
+// ReversibleRouteRef names the static route a reversible migration flips, and
+// pins each of its two streaming domains to a cluster, in any order. The pins
+// carry no direction, so a flip back changes only writableOn. kcp cannot verify
+// a pin against the Gateway CR; the reconcile checks catch a swapped pair from
+// the live mirror rows only while the route is unfenced.
+type ReversibleRouteRef struct {
+	Name             string                      `yaml:"name" json:"name"`
+	StreamingDomains []ReversibleStreamingDomain `yaml:"streamingDomains" json:"streamingDomains"`
+}
+
+// DomainFor returns the name of the entry pinned to clusterID, "" when none is.
+func (r ReversibleRouteRef) DomainFor(clusterID string) string {
+	for _, d := range r.StreamingDomains {
+		if d.ClusterID == clusterID {
+			return d.Name
+		}
+	}
+	return ""
+}
+
+// ReversibleStaticPolicies are the execute-time knobs of a reversible static
+// migration.
+type ReversibleStaticPolicies struct {
+	// LagThreshold is per topic: the sum of its partitions' mirror lags on the
+	// copy being made writable.
+	LagThreshold int `yaml:"lagThreshold,omitempty" json:"lagThreshold,omitempty"`
+	// RolloutTimeout bounds the gateway rollout. 0 means no deadline.
+	RolloutTimeout time.Duration `yaml:"rolloutTimeout,omitempty" json:"rolloutTimeout,omitempty"`
+	// OffsetSyncConcurrency is how many workers, each with its own broker
+	// connection, read every group's committed topics on each cluster when
+	// reconciling. 0 uses the built-in 8.
+	OffsetSyncConcurrency int `yaml:"offsetSyncConcurrency,omitempty" json:"offsetSyncConcurrency,omitempty"`
+	// ConsumerOffsetSyncDrainDuration waits after fencing, before disabling
+	// consumer offset sync. 0 means no wait; it has no effect unless
+	// consumerOffsetSync.pause is set.
+	ConsumerOffsetSyncDrainDuration time.Duration `yaml:"consumerOffsetSyncDrainDuration,omitempty" json:"consumerOffsetSyncDrainDuration,omitempty"`
+	CommonPolicies                  `yaml:",inline"`
+}
+
+// EffectiveOffsetSyncConcurrency resolves 0 to the built-in default.
+func (p ReversibleStaticPolicies) EffectiveOffsetSyncConcurrency() int {
+	return effectiveOffsetSyncConcurrency(p.OffsetSyncConcurrency)
+}
+
+// ReversibleStaticMigration moves topics and their clients across a static
+// route by reversing each mirror on a bidirectional cluster link, so every topic
+// stays mirrored back and the move can be undone. WritableOn names the domain
+// the topics must be writable on when the run ends.
+type ReversibleStaticMigration struct {
+	Route      ReversibleRouteRef `yaml:"route" json:"route"`
+	WritableOn string             `yaml:"writableOn" json:"writableOn"`
+	// ConsumerOffsetSync with pause makes kcp turn the link's offset sync off
+	// on both copies right after the fence, after an optional drain, and
+	// restore each copy to its declared baseline after the switch. The link
+	// carries consumer offsets; kcp never writes them. Without pause, kcp
+	// leaves sync alone.
+	ConsumerOffsetSync *ReversibleOffsetSync    `yaml:"consumerOffsetSync,omitempty" json:"consumerOffsetSync,omitempty"`
+	TopicGroup         []TopicGroupEntry        `yaml:"topicGroup" json:"topicGroup"`
+	Policies           ReversibleStaticPolicies `yaml:"policies,omitempty" json:"policies,omitempty"`
+}
+
+// ReversibleOffsetSync opts in to pausing the link's offset sync for the
+// cutover. Baseline declares, per copy of the bidirectional link, the
+// consumer.offset.sync.enable value before the migration started ("enabled" or
+// "disabled"), and is required with Pause. kcp restores each copy to it at the
+// end of a run: a rerun cannot read it back, because sync off mid-cutover may
+// be kcp's own pause. A copy declared disabled carries no offsets into its
+// cluster, so consumers there start from auto.offset.reset.
+type ReversibleOffsetSync struct {
+	Pause    bool                         `yaml:"pause,omitempty" json:"pause,omitempty"`
+	Baseline ReversibleOffsetSyncBaseline `yaml:"baseline,omitempty" json:"baseline,omitempty"`
+}
+
+// ReversibleOffsetSyncBaseline is the declared value for spec.source's copy of
+// the link and for spec.target's.
+type ReversibleOffsetSyncBaseline struct {
+	Source string `yaml:"source" json:"source"`
+	Target string `yaml:"target" json:"target"`
+}
+
 // setSections returns the keys of the sections present, in canonical order.
 func (s GatewaySpec) setSections() []string {
 	var set []string
@@ -183,6 +287,9 @@ func (s GatewaySpec) setSections() []string {
 	}
 	if s.DynamicToStaticConversion != nil {
 		set = append(set, SectionDynamicToStaticConversion)
+	}
+	if s.ReversibleStaticMigration != nil {
+		set = append(set, SectionReversibleStaticMigration)
 	}
 	return set
 }
@@ -199,12 +306,17 @@ func (s GatewaySpec) MigrationType() MigrationType {
 		return MigrationTypeStatic
 	case s.DynamicMigration != nil:
 		return MigrationTypeDynamic
-	default:
+	case s.DynamicToStaticConversion != nil:
 		return MigrationTypeDynamicToStatic
+	case s.ReversibleStaticMigration != nil:
+		return MigrationTypeReversibleStatic
 	}
+	return ""
 }
 
-// DeclaredRoute returns the declared section's route, or the zero RouteRef.
+// DeclaredRoute returns the declared section's route, or the zero RouteRef. For
+// a reversible migration it is the route and the domain it ends up bound to,
+// writableOn.
 func (s GatewaySpec) DeclaredRoute() RouteRef {
 	switch s.MigrationType() {
 	case MigrationTypeStatic:
@@ -213,6 +325,9 @@ func (s GatewaySpec) DeclaredRoute() RouteRef {
 		return s.DynamicMigration.Route
 	case MigrationTypeDynamicToStatic:
 		return s.DynamicToStaticConversion.Route
+	case MigrationTypeReversibleStatic:
+		m := s.ReversibleStaticMigration
+		return RouteRef{Name: m.Route.Name, TargetStreamingDomain: m.WritableOn}
 	}
 	return RouteRef{}
 }
@@ -227,6 +342,8 @@ func (s GatewaySpec) DeclaredCommonPolicies() CommonPolicies {
 		return s.DynamicMigration.Policies.CommonPolicies
 	case MigrationTypeDynamicToStatic:
 		return s.DynamicToStaticConversion.Policies.CommonPolicies
+	case MigrationTypeReversibleStatic:
+		return s.ReversibleStaticMigration.Policies.CommonPolicies
 	}
 	return CommonPolicies{}
 }
@@ -239,6 +356,8 @@ func (s GatewaySpec) DeclaredTopicGroup() []TopicGroupEntry {
 		return s.StaticMigration.TopicGroup
 	case MigrationTypeDynamic:
 		return s.DynamicMigration.TopicGroup
+	case MigrationTypeReversibleStatic:
+		return s.ReversibleStaticMigration.TopicGroup
 	}
 	return nil
 }
@@ -265,6 +384,8 @@ func (s GatewaySpec) ValidatePolicies() []error {
 		return s.DynamicMigration.Policies.Validate("spec." + SectionDynamicMigration + ".policies")
 	case MigrationTypeDynamicToStatic:
 		return s.DynamicToStaticConversion.Policies.Validate("spec." + SectionDynamicToStaticConversion + ".policies")
+	case MigrationTypeReversibleStatic:
+		return s.ReversibleStaticMigration.Policies.Validate("spec." + SectionReversibleStaticMigration + ".policies")
 	}
 	return nil
 }
@@ -279,6 +400,8 @@ func (s GatewaySpec) PolicyLogArgs() []any {
 		return s.DynamicMigration.Policies.LogArgs()
 	case MigrationTypeDynamicToStatic:
 		return s.DynamicToStaticConversion.Policies.LogArgs()
+	case MigrationTypeReversibleStatic:
+		return s.ReversibleStaticMigration.Policies.LogArgs()
 	}
 	return nil
 }
@@ -317,6 +440,15 @@ func (p DynamicToStaticPolicies) LogArgs() []any {
 	}, p.logArgs()...)
 }
 
+func (p ReversibleStaticPolicies) LogArgs() []any {
+	return append([]any{
+		"lag_threshold", p.LagThreshold,
+		"rollout_timeout", p.RolloutTimeout,
+		"offset_sync_concurrency", p.EffectiveOffsetSyncConcurrency(),
+		"consumer_offset_sync_drain_duration", p.ConsumerOffsetSyncDrainDuration,
+	}, p.logArgs()...)
+}
+
 // --- validation ---
 
 func (p CommonPolicies) validate(path string) []error {
@@ -330,11 +462,15 @@ func (p CommonPolicies) validate(path string) []error {
 	return errs
 }
 
-func validateLagAndBatch(path string, lag, batch int) []error {
-	var errs []error
+func validateLag(path string, lag int) []error {
 	if lag < 0 {
-		errs = append(errs, fmt.Errorf("%s.lagThreshold: must not be negative", path))
+		return []error{fmt.Errorf("%s.lagThreshold: must not be negative", path)}
 	}
+	return nil
+}
+
+func validateLagAndBatch(path string, lag, batch int) []error {
+	errs := validateLag(path, lag)
 	if batch < 0 {
 		errs = append(errs, fmt.Errorf("%s.promoteBatchSize: must not be negative (0 promotes all at once)", path))
 	}
@@ -391,10 +527,26 @@ func (p DynamicToStaticPolicies) Validate(path string) []error {
 			"%s.detectUnroutedCommitsDuration: must be at least %s when set (0 skips the check) — a shorter window can miss a consumer on default auto-commit settings",
 			path, minDetectionWindow))
 	}
-	if p.OffsetSyncConcurrency < 0 {
-		errs = append(errs, fmt.Errorf("%s.offsetSyncConcurrency: must not be negative (0 uses the built-in %d)", path, DefaultOffsetSyncConcurrency))
+	errs = append(errs, validateOffsetSyncConcurrency(path, p.OffsetSyncConcurrency)...)
+	return append(errs, p.validate(path)...)
+}
+
+// Validate checks the reversible static policies.
+func (p ReversibleStaticPolicies) Validate(path string) []error {
+	errs := validateLag(path, p.LagThreshold)
+	errs = append(errs, validateRollout(path, p.RolloutTimeout)...)
+	errs = append(errs, validateOffsetSyncConcurrency(path, p.OffsetSyncConcurrency)...)
+	if p.ConsumerOffsetSyncDrainDuration < 0 {
+		errs = append(errs, fmt.Errorf("%s.consumerOffsetSyncDrainDuration: must not be negative (0 means no wait)", path))
 	}
 	return append(errs, p.validate(path)...)
+}
+
+func validateOffsetSyncConcurrency(path string, n int) []error {
+	if n < 0 {
+		return []error{fmt.Errorf("%s.offsetSyncConcurrency: must not be negative (0 uses the built-in %d)", path, DefaultOffsetSyncConcurrency)}
+	}
+	return nil
 }
 
 func validateRouteRef(path string, r RouteRef) []error {
@@ -406,6 +558,55 @@ func validateRouteRef(path string, r RouteRef) []error {
 		errs = append(errs, fmt.Errorf("%s.targetStreamingDomain: must not be blank", path))
 	}
 	return errs
+}
+
+func validateReversibleRoute(path string, r ReversibleRouteRef, sourceID, targetID string) []error {
+	var errs []error
+	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
+	if blank(r.Name) {
+		add("%s.name: must not be empty", path)
+	}
+	domains := path + ".streamingDomains"
+	if len(r.StreamingDomains) != 2 {
+		add("%s: must have exactly two entries (got %d)", domains, len(r.StreamingDomains))
+	}
+	names, ids := map[string]bool{}, map[string]bool{}
+	for i, d := range r.StreamingDomains {
+		entry := fmt.Sprintf("%s[%d]", domains, i)
+		switch {
+		case blank(d.Name):
+			add("%s.name: must not be empty", entry)
+		case names[d.Name]:
+			add("%s: names must differ (both %q)", domains, d.Name)
+		}
+		names[d.Name] = true
+		switch {
+		case blank(d.ClusterID):
+			add("%s.clusterId: must not be empty", entry)
+		case ids[d.ClusterID]:
+			add("%s: clusterIds must differ (both %q)", domains, d.ClusterID)
+		case d.ClusterID != sourceID && d.ClusterID != targetID:
+			add("%s.clusterId: %q is neither spec.source.clusterId (%q) nor spec.target.clusterId (%q)", entry, d.ClusterID, sourceID, targetID)
+		}
+		ids[d.ClusterID] = true
+	}
+	return errs
+}
+
+func validateWritableOn(path string, m *ReversibleStaticMigration) []error {
+	if blank(m.WritableOn) {
+		return []error{fmt.Errorf("%s: must not be empty", path)}
+	}
+	var names []string
+	for _, d := range m.Route.StreamingDomains {
+		if d.Name == m.WritableOn {
+			return nil
+		}
+		if !blank(d.Name) {
+			names = append(names, d.Name)
+		}
+	}
+	return []error{fmt.Errorf("%s: %q is not the name of a route.streamingDomains entry (%s)", path, m.WritableOn, strings.Join(names, ", "))}
 }
 
 // validateTopicGroup applies the structural rules for a migration's topic
@@ -460,8 +661,28 @@ func validateOffsetSyncPause(path string, c *OffsetSyncPause) []error {
 	return nil
 }
 
-// validateSection requires exactly one of the three sections and applies that
-// section's rules.
+func validateReversibleOffsetSync(path string, c *ReversibleOffsetSync) []error {
+	if c == nil {
+		return nil
+	}
+	var errs []error
+	for _, side := range []struct{ name, value string }{{"source", c.Baseline.Source}, {"target", c.Baseline.Target}} {
+		p := path + ".baseline." + side.name
+		switch side.value {
+		case OffsetSyncBaselineEnabled, OffsetSyncBaselineDisabled:
+		case "":
+			if c.Pause {
+				errs = append(errs, fmt.Errorf("%s: required; must be %q or %q", p, OffsetSyncBaselineEnabled, OffsetSyncBaselineDisabled))
+			}
+		default:
+			errs = append(errs, fmt.Errorf("%s: must be %q or %q (got %q)", p, OffsetSyncBaselineEnabled, OffsetSyncBaselineDisabled, side.value))
+		}
+	}
+	return errs
+}
+
+// validateSection requires exactly one section and applies that section's
+// rules.
 func (s GatewaySpec) validateSection() []error {
 	set := s.setSections()
 	if len(set) != 1 {
@@ -491,6 +712,14 @@ func (s GatewaySpec) validateSection() []error {
 		p := "spec." + SectionDynamicToStaticConversion
 		m := s.DynamicToStaticConversion
 		errs = append(errs, validateRouteRef(p+".route", m.Route)...)
+		errs = append(errs, m.Policies.Validate(p+".policies")...)
+	case MigrationTypeReversibleStatic:
+		p := "spec." + SectionReversibleStaticMigration
+		m := s.ReversibleStaticMigration
+		errs = append(errs, validateReversibleRoute(p+".route", m.Route, s.Source.ClusterID, s.Target.ClusterID)...)
+		errs = append(errs, validateWritableOn(p+".writableOn", m)...)
+		errs = append(errs, validateReversibleOffsetSync(p+".consumerOffsetSync", m.ConsumerOffsetSync)...)
+		errs = append(errs, validateTopicGroup(p+".topicGroup", m.TopicGroup)...)
 		errs = append(errs, m.Policies.Validate(p+".policies")...)
 	}
 	return errs
