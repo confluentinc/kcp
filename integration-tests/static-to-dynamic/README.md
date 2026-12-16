@@ -52,8 +52,8 @@ consumer group deleted on both clusters.
 
 | File | Tests |
 |---|---|
-| `baseline_e2e_test.go` | `TestConversion_Baseline`: the dry run is feasible and writes nothing, execute converts to the canonical dynamic route, a `dynamicMigration` dry run on it passes every check, a re-run is nothing to do |
-| `refusal_e2e_test.go` | `TestRefusal_{TargetBound,MissingStagedAuth,FenceOnRoute,OffsetSyncOn,DynamicNotCanonical,PortStrategy}`: each refuses by its named precondition with the gateway CR spec unchanged |
+| `baseline_e2e_test.go` | `TestConversion_Baseline`: the dry run is feasible, runs the staged auth Secret check rather than skipping it, and writes nothing, execute converts to the canonical dynamic route, a `dynamicMigration` dry run on it passes every check, a re-run is nothing to do |
+| `refusal_e2e_test.go` | `TestRefusal_{TargetBound,MissingStagedAuth,MissingStagedSecret,FenceOnRoute,OffsetSyncOn,DynamicNotCanonical,PortStrategy}`: each refuses by its named precondition with the gateway CR spec unchanged |
 | `rollback_e2e_test.go` | `TestRollback_UnconfirmedConvertRestoresStaticRoute`: with short gateway timeouts (rollout mode 1s/1s; hot-reload mode rolloutTimeout 10s so the hot-reload smoke test still passes) the dynamic route lands unconfirmed, kcp restores the static route, and a plain re-run converts |
 | `continuous_e2e_test.go` | `TestContinuousClients_Conversion`: a 2-member classic group and a producer through the gateway across the conversion; no acknowledged record missed, nothing on the destination, offsets on the source only |
 
