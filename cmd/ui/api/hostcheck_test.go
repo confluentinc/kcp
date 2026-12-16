@@ -109,6 +109,17 @@ func TestHostAllowlistResponseFormat(t *testing.T) {
 		}
 	})
 
+	t.Run("page without a port in the Host escapes the placeholder", func(t *testing.T) {
+		rec := do("text/html", "192.168.1.20")
+		body := rec.Body.String()
+		if strings.Contains(body, "localhost:<port>") {
+			t.Errorf("page contains an unescaped <port> placeholder")
+		}
+		if !strings.Contains(body, "http://localhost:&lt;port&gt;") {
+			t.Errorf("page should show the escaped placeholder, got:\n%s", body)
+		}
+	})
+
 	t.Run("api clients get JSON", func(t *testing.T) {
 		for _, accept := range []string{"", "application/json", "*/*"} {
 			rec := do(accept, "attacker.example.com")

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"html"
 	"net"
 	"net/http"
 	"strconv"
@@ -76,7 +77,7 @@ func respondHostNotAllowed(c echo.Context) error {
 			"message": hostNotAllowedMessage,
 		})
 	}
-	return c.HTML(http.StatusForbidden, strings.ReplaceAll(hostNotAllowedPage, "{{URL}}", suggestedURL(c.Request().Host)))
+	return c.HTML(http.StatusForbidden, strings.ReplaceAll(hostNotAllowedPage, "{{URL}}", html.EscapeString(suggestedURL(c.Request().Host))))
 }
 
 // suggestedURL builds the address to suggest from the port of the refused
