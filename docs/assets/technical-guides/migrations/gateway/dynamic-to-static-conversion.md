@@ -143,7 +143,7 @@ Notes on the choices above:
 
 - A conversion manifest has no `topicGroup`, `consumerOffsetSync` block, `lagThreshold`, or `promoteBatchSize`. A conversion's scope is the cluster link, and it has no promote stage.
 - [`detectUnroutedCommitsDuration`](../../../migration-assets/cutover/policies.md#policies-detectunroutedcommitsduration) is off by default, like its producer counterpart in a migration. When set, it is also how long every topic on the route is blocked, so raising it lengthens the pause.
-- [`rolloutTimeout`](../../../migration-assets/cutover/policies.md#policies-rollouttimeout) defaults to no deadline, so a rollout that never converges waits indefinitely with traffic already fenced. Set one.
+- [`rolloutTimeout`](../../../migration-assets/cutover/policies.md#policies-rollouttimeout) defaults to no deadline, so a rollout that never converges waits indefinitely with traffic already fenced. Set one. Even with no deadline, a Ready Gateway pod that doesn't answer for 5 minutes also fails the wait.
 - [`offsetSyncConcurrency`](../../../migration-assets/cutover/policies.md#policies-offsetsyncconcurrency) matters only when you have many consumer groups. Each worker holds its own broker connection.
 
 The complete annotated manifest is [`gateway-route-conversion.yaml`](../../../gateway-examples/gateway-route-conversion.yaml). Every field, validation rule, and policy default is in the [migration manifest reference](../../../migration-assets/cutover/overview.md).

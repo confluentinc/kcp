@@ -209,6 +209,9 @@ type GatewayPodEndpoint struct {
 	Name  string
 	Ready bool
 
+	// UID tells a pod from a replacement created under the same name.
+	UID string
+
 	// Terminating is true once the pod has a DeletionTimestamp. It stays false
 	// until then, so a gateway that is not rolling never sees it set.
 	Terminating bool
@@ -241,6 +244,7 @@ func podsToEndpoints(pods []corev1.Pod) []GatewayPodEndpoint {
 		}
 		endpoints = append(endpoints, GatewayPodEndpoint{
 			Name:  pod.Name,
+			UID:   string(pod.UID),
 			Ready: isPodReady(pod),
 			// A terminal-phase pod (evicted, finished) runs nothing, so it is
 			// not "terminating and still serving" whatever its DeletionTimestamp.
