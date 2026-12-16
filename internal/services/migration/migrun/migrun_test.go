@@ -10,9 +10,10 @@ func TestSentinelsSurviveTheMove(t *testing.T) {
 		t.Errorf("ErrSwitchUnconfirmed = %q, want %q", got, want)
 	}
 	for got, want := range map[string]string{
-		RollbackPathAbortFence:       "abort_fence",
-		RollbackPathEarlierRunFence:  "earlier_run_fence",
-		RollbackPathUnconfirmedFence: "unconfirmed_fence",
+		RollbackPathAbortFence:         "abort_fence",
+		RollbackPathEarlierRunFence:    "earlier_run_fence",
+		RollbackPathUnconfirmedFence:   "unconfirmed_fence",
+		RollbackPathUnconfirmedConvert: "unconfirmed_convert",
 	} {
 		if got != want {
 			t.Errorf("rollback path = %q, want %q", got, want)

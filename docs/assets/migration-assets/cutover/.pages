@@ -5,6 +5,7 @@ nav:
   - Connections: connections.md
   - Migrations: migrations.md
   - Route Conversion: route-conversion.md
+  - Static-to-Dynamic Conversion: static-to-dynamic-conversion.md
   - Policies: policies.md
   - Credentials: credentials.md
   - Validation and Field Reference: validation-and-field-reference.md
