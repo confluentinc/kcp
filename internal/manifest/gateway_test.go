@@ -29,6 +29,7 @@ const (
 	dynamicMigrationBlock = "  dynamicMigration:\n" + routeRefBlock + topicGroupEntryBlock
 	staticMigrationBlock  = "  staticMigration:\n" + routeRefBlock + topicGroupEntryBlock
 	conversionBlock       = "  dynamicToStaticConversion:\n" + routeRefBlock
+	s2dConversionBlock    = "  staticToDynamicConversion:\n" + routeRefBlock
 )
 
 // gatewayDocBase is the canonical manifest up to and including spec.gateway;

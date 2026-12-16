@@ -89,6 +89,7 @@ func GenerateGateway() ([]byte, error) {
 	static := spec.Properties[manifest.SectionStaticMigration]
 	dynamic := spec.Properties[manifest.SectionDynamicMigration]
 	conv := spec.Properties[manifest.SectionDynamicToStaticConversion]
+	s2d := spec.Properties[manifest.SectionStaticToDynamicConversion]
 
 	source.Properties["type"].Enum = []any{manifest.SourceMSK, manifest.SourceApacheKafka}
 	target.Properties["type"].Enum = []any{manifest.TargetConfluentCloud, manifest.TargetConfluentPlatform}
@@ -106,16 +107,17 @@ func GenerateGateway() ([]byte, error) {
 	// gateway requires namespace and cr-name; kubeconfig is optional.
 	gateway.Required = []string{"namespace", "cr-name"}
 
-	// The migration type is the section present: exactly one of the three.
+	// The migration type is the section present: exactly one of the four.
 	spec.OneOf = []*jsonschema.Schema{
 		{Required: []string{manifest.SectionStaticMigration}},
 		{Required: []string{manifest.SectionDynamicMigration}},
 		{Required: []string{manifest.SectionDynamicToStaticConversion}},
+		{Required: []string{manifest.SectionStaticToDynamicConversion}},
 	}
 
 	// Pointer fields reflect as nullable; a section is an object (absent, not
 	// null, is how the other two are "not declared").
-	for _, sec := range []*jsonschema.Schema{static, dynamic, conv} {
+	for _, sec := range []*jsonschema.Schema{static, dynamic, conv, s2d} {
 		sec.Type = "object"
 		sec.Types = nil
 		route := sec.Properties["route"]
@@ -124,6 +126,7 @@ func GenerateGateway() ([]byte, error) {
 	static.Required = []string{"route", "topicGroup"}
 	dynamic.Required = []string{"route", "topicGroup"}
 	conv.Required = []string{"route"}
+	s2d.Required = []string{"route"}
 
 	// The item's required set is empty by reflection (both fields are
 	// omitempty); the "at least one of topics/topicPatterns" rule is not
@@ -148,11 +151,12 @@ func GenerateGateway() ([]byte, error) {
 	staticPolicy := static.Properties["policies"]
 	dynamicPolicy := dynamic.Properties["policies"]
 	convPolicy := conv.Properties["policies"]
+	s2dPolicy := s2d.Properties["policies"]
 	staticPolicy.Required = []string{"lagThreshold"}
 	dynamicPolicy.Required = []string{"lagThreshold"}
 
 	// Durations parse as "10m", not as an integer count.
-	for _, policy := range []*jsonschema.Schema{staticPolicy, dynamicPolicy, convPolicy} {
+	for _, policy := range []*jsonschema.Schema{staticPolicy, dynamicPolicy, convPolicy, s2dPolicy} {
 		for _, k := range []string{"rolloutTimeout", "detectUnroutedProducersDuration", "consumerOffsetSyncDrainDuration", "hotReloadTimeout", "detectUnroutedCommitsDuration"} {
 			p, ok := policy.Properties[k]
 			if !ok {
@@ -186,11 +190,12 @@ func GenerateGateway() ([]byte, error) {
 		gateway.Properties["kubeconfig"]: "Path to the Kubernetes config file to use for the migration. A leading ~/ is expanded.",
 		gateway.Properties["cr-name"]:    "NAME of the initial gateway custom resource in Kubernetes. Read live from the cluster on every run — this is an object name, not a file path.",
 
-		static:  "Declares a static (all-at-once) migration: every selected topic cuts over together across a static route. The live route must be static. Exactly one of staticMigration, dynamicMigration or dynamicToStaticConversion is required.",
-		dynamic: "Declares a dynamic (topic-based) migration: topics cut over incrementally across a dynamic route, promoting mirror topics at zero lag. The live route must be dynamic. Exactly one of staticMigration, dynamicMigration or dynamicToStaticConversion is required.",
-		conv:    "Declares a dynamic-to-static route conversion: after every topic on the cluster link has been migrated, convert the dynamic route to a static route bound to route.targetStreamingDomain, carrying consumer-group offsets across. The cluster link is the scope, with no topic selection: every mirror topic on the link must be promoted and routed to the target, and every source consumer group must have committed only on link topics, or the run is refused. Exactly one of staticMigration, dynamicMigration or dynamicToStaticConversion is required.",
+		static:  "Declares a static (all-at-once) migration: every selected topic cuts over together across a static route. The live route must be static. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion or staticToDynamicConversion is required.",
+		dynamic: "Declares a dynamic (topic-based) migration: topics cut over incrementally across a dynamic route, promoting mirror topics at zero lag. The live route must be dynamic. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion or staticToDynamicConversion is required.",
+		conv:    "Declares a dynamic-to-static route conversion: after every topic on the cluster link has been migrated, convert the dynamic route to a static route bound to route.targetStreamingDomain, carrying consumer-group offsets across. The cluster link is the scope, with no topic selection: every mirror topic on the link must be promoted and routed to the target, and every source consumer group must have committed only on link topics, or the run is refused. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion or staticToDynamicConversion is required.",
+		s2d:     "Declares a static-to-dynamic route conversion: convert the static route to a dynamic route over its current streaming domain and route.targetStreamingDomain, so topics can then migrate incrementally with a dynamicMigration. The live route must be static. No topics are selected and no data moves. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion or staticToDynamicConversion is required.",
 	}
-	for _, sec := range []*jsonschema.Schema{static, dynamic, conv} {
+	for _, sec := range []*jsonschema.Schema{static, dynamic, conv, s2d} {
 		route := sec.Properties["route"]
 		d[route] = "Names the route on the live Gateway CR to act on and the streaming domain it ends up bound to."
 		d[route.Properties["name"]] = "The spec.routes[].name of the route to fence and switch over. Must exist in the initial CR. On a static route it must carry no fence other than kcp's own."
@@ -208,7 +213,7 @@ func GenerateGateway() ([]byte, error) {
 	d[cos.Properties["pause"]] = "Disable the cluster link's consumer.offset.sync.enable during execute and restore it after switchover."
 	d[cos.Properties["baseline"]] = "The state of the cluster link's consumer.offset.sync.enable BEFORE this migration started (\"enabled\" or \"disabled\"). Required when pause is set; kcp restores sync to this value after the migration completes or fails."
 
-	for _, sec := range []*jsonschema.Schema{static, dynamic, conv} {
+	for _, sec := range []*jsonschema.Schema{static, dynamic, conv, s2d} {
 		policy := sec.Properties["policies"]
 		d[policy] = "Execute-time defaults, read fresh on every execute. Each can be overridden for a single run by the matching `kcp migration cutover execute` flag."
 		set := func(name, text string) {

@@ -43,12 +43,13 @@ type GatewaySpec struct {
 	Target      GatewayTarget      `yaml:"target" json:"target"`
 	ClusterLink GatewayClusterLink `yaml:"clusterLink" json:"clusterLink"`
 	Gateway     Gateway            `yaml:"gateway" json:"gateway"`
-	// Exactly one of the three sections is declared; it IS the migration type
+	// Exactly one of the four sections is declared; it IS the migration type
 	// (see MigrationType). The live Gateway CR's route mode is checked against
 	// it by the reconcile preconditions, never used to choose it.
 	StaticMigration           *StaticMigration           `yaml:"staticMigration,omitempty" json:"staticMigration,omitempty"`
 	DynamicMigration          *DynamicMigration          `yaml:"dynamicMigration,omitempty" json:"dynamicMigration,omitempty"`
 	DynamicToStaticConversion *DynamicToStaticConversion `yaml:"dynamicToStaticConversion,omitempty" json:"dynamicToStaticConversion,omitempty"`
+	StaticToDynamicConversion *StaticToDynamicConversion `yaml:"staticToDynamicConversion,omitempty" json:"staticToDynamicConversion,omitempty"`
 }
 
 // GatewayTarget is the destination envelope. It is deliberately NOT

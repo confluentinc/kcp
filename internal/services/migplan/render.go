@@ -22,6 +22,9 @@ type RenderView struct {
 	// link's, each promoted one reads "promoted", and the footer counts link topics instead of
 	// topics to migrate.
 	Conversion bool
+	// ToDynamic renders a static-to-dynamic conversion (spec.staticToDynamicConversion): it has no
+	// topics, so the report is the route checks and a one-outcome footer.
+	ToDynamic bool
 }
 
 // RenderReport writes the topic-centric plan to w: a header, the route checks
@@ -41,9 +44,13 @@ func RenderReport(w io.Writer, r reconcile.Report, v RenderView) {
 	bold := color.New(color.Bold)
 
 	if v.Route != "" {
-		if v.Conversion {
+		switch {
+		case v.ToDynamic:
+			// The route becomes dynamic on its source; the target domain is only added.
+			_, _ = fmt.Fprintln(w, bold.Sprintf("Conversion plan · route %q → dynamic on its source (adds %s)", v.Route, v.TargetDomain))
+		case v.Conversion:
 			_, _ = fmt.Fprintln(w, bold.Sprintf("Conversion plan · route %q → static on %s", v.Route, v.TargetDomain))
-		} else {
+		default:
 			_, _ = fmt.Fprintln(w, bold.Sprintf("Migration plan · route %q → %s", v.Route, v.TargetDomain))
 		}
 		_, _ = fmt.Fprintln(w)
@@ -73,7 +80,7 @@ func RenderReport(w io.Writer, r reconcile.Report, v RenderView) {
 	// pod check fails after topics are evaluated, so its refusal still shows
 	// them below.
 	topicsEvaluated := len(r.Migratable)+len(r.SwitchOnly)+len(r.AwaitStopped)+len(r.Unchanged)+len(r.FailFast) > 0
-	if failedGates > 0 && !topicsEvaluated {
+	if failedGates > 0 && !topicsEvaluated && !v.ToDynamic {
 		// No topic lines to attach warnings to, but a refusal's warnings can
 		// matter most (e.g. a route kcp left fenced): print them all.
 		for _, wn := range r.Warnings {
@@ -87,6 +94,8 @@ func RenderReport(w io.Writer, r reconcile.Report, v RenderView) {
 	// Topics — blocked first (what Omar must fix), then ready, then unchanged.
 	total := len(r.FailFast) + len(r.Migratable) + len(r.SwitchOnly) + len(r.AwaitStopped) + len(r.Unchanged)
 	switch {
+	case v.ToDynamic:
+		// No topics: the route checks and the footer are the whole report.
 	case !v.Conversion:
 		_, _ = fmt.Fprintln(w)
 		_, _ = fmt.Fprintf(w, "Topics · %d requested\n", total)
@@ -149,9 +158,12 @@ func RenderReport(w io.Writer, r reconcile.Report, v RenderView) {
 	// Footer — Terraform-style counts, blocked shown only when there are any.
 	nMig, nBlk, nUnch := len(r.Migratable), len(r.FailFast), len(r.Unchanged)
 	var parts []string
-	if v.Conversion {
+	switch {
+	case v.ToDynamic:
+		parts = toDynamicFooterParts(r)
+	case v.Conversion:
 		parts = conversionFooterParts(r, total)
-	} else {
+	default:
 		parts = append(parts, fmt.Sprintf("%d to migrate", nMig))
 		if nBlk > 0 {
 			parts = append(parts, fmt.Sprintf("%d blocked", nBlk))
@@ -175,7 +187,9 @@ func RenderReport(w io.Writer, r reconcile.Report, v RenderView) {
 	switch {
 	case r.Refused():
 		outcome = red.Sprint("(refused — no artifacts)")
-	case nMig == 0 && len(r.SwitchOnly) == 0 && len(r.AwaitStopped) == 0 && !r.RestoreOffsetSync && !r.ConvertToStatic:
+	case v.ToDynamic && !r.ConvertToDynamic:
+		outcome = faint.Sprint("(nothing to do)")
+	case !v.ToDynamic && nMig == 0 && len(r.SwitchOnly) == 0 && len(r.AwaitStopped) == 0 && !r.RestoreOffsetSync && !r.ConvertToStatic:
 		outcome = faint.Sprint("(nothing to do)")
 	default:
 		note := v.ArtifactNote
@@ -257,4 +271,16 @@ func unattachedWarnings(r reconcile.Report) []string {
 		}
 	}
 	return out
+}
+
+// toDynamicFooterParts is a static-to-dynamic conversion's one outcome: the
+// route to convert, or nothing (a refusal names no outcome).
+func toDynamicFooterParts(r reconcile.Report) []string {
+	switch {
+	case r.ConvertToDynamic:
+		return []string{"route to dynamic on its source"}
+	case r.Refused():
+		return []string{"route to dynamic"}
+	}
+	return []string{"route already dynamic on its source"}
 }

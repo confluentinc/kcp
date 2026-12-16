@@ -17,9 +17,13 @@ type fakeLinkReader struct {
 	err             error
 	cfgErr          error
 	linkErr         error
+	forbidMirrors   *testing.T // when set, listing mirror topics fails the test
 }
 
 func (f *fakeLinkReader) ListMirrorTopics(_ context.Context, _ clusterlink.Config) ([]clusterlink.MirrorTopic, error) {
+	if f.forbidMirrors != nil {
+		f.forbidMirrors.Error("ListMirrorTopics must not be called")
+	}
 	return f.mirrors, f.err
 }
 
@@ -160,5 +164,39 @@ func TestClusterLinkStatusLinkMirrorsKeepBothNamesAndTheRawStatus(t *testing.T) 
 	}
 	if ls.Mirrors["orders"] != reconcile.MirrorBad || ls.Mirrors["payments"] != reconcile.MirrorStopped {
 		t.Errorf("Mirrors = %v: the source-keyed map AAO and TBM read must be unchanged", ls.Mirrors)
+	}
+}
+
+func TestClusterLinkMetadata_ReadsNoMirrors(t *testing.T) {
+	f := &fakeLinkReader{
+		sourceClusterID: "src-1",
+		configs:         map[string]string{offsetSyncEnableConfig: "true"},
+		forbidMirrors:   t,
+	}
+	ls, err := NewClusterLinkStatus(f, clusterlink.Config{}).LinkMetadata(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ls.OffsetSyncEnabled || ls.SourceClusterID != "src-1" {
+		t.Errorf("got %+v, want offset sync on and source src-1", ls)
+	}
+	if len(ls.Mirrors) != 0 || len(ls.LinkMirrors) != 0 {
+		t.Errorf("metadata must carry no mirrors, got %+v", ls)
+	}
+}
+
+func TestClusterLinkMetadata_MissingLinkIsDescribeError(t *testing.T) {
+	f := &fakeLinkReader{linkErr: errors.New("not found"), forbidMirrors: t, err: errors.New("mirror list must not run")}
+	_, err := NewClusterLinkStatus(f, clusterlink.Config{}).LinkMetadata(context.Background())
+	if err == nil || err.Error() != "describing cluster link: not found" {
+		t.Fatalf("err = %v, want 'describing cluster link: not found'", err)
+	}
+}
+
+func TestClusterLinkMetadata_ConfigError(t *testing.T) {
+	f := &fakeLinkReader{cfgErr: errors.New("config boom"), forbidMirrors: t}
+	_, err := NewClusterLinkStatus(f, clusterlink.Config{}).LinkMetadata(context.Background())
+	if err == nil || err.Error() != "reading cluster-link configs: config boom" {
+		t.Fatalf("err = %v", err)
 	}
 }
