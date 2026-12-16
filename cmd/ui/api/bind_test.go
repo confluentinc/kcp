@@ -18,7 +18,7 @@ func TestEffectiveHost(t *testing.T) {
 }
 
 func TestIsLoopbackHost(t *testing.T) {
-	loopback := []string{"localhost", "LOCALHOST", "127.0.0.1", "::1"}
+	loopback := []string{"localhost", "LOCALHOST", "127.0.0.1", "127.0.0.2", "::1"}
 	for _, h := range loopback {
 		if !isLoopbackHost(h) {
 			t.Errorf("isLoopbackHost(%q) = false, want true", h)
@@ -63,7 +63,7 @@ func TestBrowserURL(t *testing.T) {
 
 func TestShouldWarnNonLocalBind(t *testing.T) {
 	// Loopback / default binds stay local — no warning.
-	noWarn := []string{"", "   ", "localhost", "127.0.0.1", "::1"}
+	noWarn := []string{"", "   ", "localhost", "127.0.0.1", "127.0.0.2", "::1"}
 	for _, h := range noWarn {
 		if shouldWarnNonLocalBind(h) {
 			t.Errorf("shouldWarnNonLocalBind(%q) = true, want false", h)
@@ -85,5 +85,26 @@ func TestNewUIStoresHost(t *testing.T) {
 	}
 	if ui.host != "0.0.0.0" {
 		t.Errorf("ui.host = %q, want %q", ui.host, "0.0.0.0")
+	}
+}
+
+func TestValidateBindHost(t *testing.T) {
+	ok := []string{"", "   ", "localhost", "LOCALHOST", "127.0.0.1", "::1", "127.0.0.2", "0:0:0:0:0:0:0:1", "0.0.0.0", "::"}
+	for _, h := range ok {
+		if err := ValidateBindHost(h); err != nil {
+			t.Errorf("ValidateBindHost(%q) = %v, want nil", h, err)
+		}
+	}
+	rejected := []string{"192.168.1.20", "10.0.0.5", "example.com", "kcp-box", "0.0.0.1", "128.0.0.1", "[::1]", "[::]", "localhost:5556", "127.0.0.1:80"}
+	for _, h := range rejected {
+		if err := ValidateBindHost(h); err == nil {
+			t.Errorf("ValidateBindHost(%q) = nil, want an error", h)
+		}
+	}
+}
+
+func TestNewUIRejectsUnsupportedHost(t *testing.T) {
+	if _, err := NewUI(nil, nil, nil, nil, UICmdOpts{Host: "192.168.1.20", Port: "5556"}); err == nil {
+		t.Error("NewUI with --host 192.168.1.20 = nil error, want an error")
 	}
 }
