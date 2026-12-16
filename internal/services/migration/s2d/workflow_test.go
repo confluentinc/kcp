@@ -37,12 +37,12 @@ func TestInitialize_RejectsWrongModeAndMissingArtifacts(t *testing.T) {
 	})
 	t.Run("refused", func(t *testing.T) {
 		config := &migrun.MigrationConfig{}
-		res := &migplan.Result{Mode: reconcile.ModeConvertToDynamic, Refused: true, Reasons: []string{"R4: the route is not static on the source"}}
+		res := &migplan.Result{Mode: reconcile.ModeConvertToDynamic, Refused: true, Reasons: []string{"the route is not static on the source"}}
 
 		err := gatewayActions(&mockGatewayService{}).Initialize(context.Background(), config, res)
 
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "R4: the route is not static on the source")
+		assert.Contains(t, err.Error(), "the route is not static on the source")
 		assert.Empty(t, config.SwitchoverYAML, "config is left alone")
 	})
 	for _, mode := range []reconcile.PlanMode{reconcile.ModeConvertToStatic, reconcile.ModeDynamic, reconcile.ModeStatic} {

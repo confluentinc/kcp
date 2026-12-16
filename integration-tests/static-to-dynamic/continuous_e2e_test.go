@@ -22,7 +22,7 @@ const (
 	drainFor  = 30 * time.Second // consumers drain after the producer stops
 )
 
-// TestContinuousClients_Conversion (AC22): a 2-member classic group and a
+// TestContinuousClients_Conversion: a 2-member classic group and a
 // producer on one topic run through the gateway across the conversion (which
 // rolls the gateway pods). Every acknowledged record is consumed; nothing
 // lands on the destination (a plain topic of the same name is created there,

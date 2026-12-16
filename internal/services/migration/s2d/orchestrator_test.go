@@ -50,7 +50,8 @@ func unconfirmedConvertGateway(rec *patchRecorder) *mockGatewayService {
 	return gw
 }
 
-// AC10.
+// An uninterrupted conversion: the plan-generation check first, then one whole-route convert patch guarded on
+// that generation, confirmed.
 func TestExecute_HappyPath(t *testing.T) {
 	var calls []string
 	var patches []gateway.RoutePatch
@@ -88,12 +89,12 @@ func TestExecute_HappyPath(t *testing.T) {
 func TestExecute_RefusedReconcilePlanFailsAndStaysUninitialized(t *testing.T) {
 	rec := &patchRecorder{}
 	run := newTestRun(rec.service())
-	res := &migplan.Result{Mode: "convert-to-dynamic", Refused: true, Reasons: []string{"R4: the route is not static on the source"}}
+	res := &migplan.Result{Mode: "convert-to-dynamic", Refused: true, Reasons: []string{"the route is not static on the source"}}
 
 	err := run.orch.Execute(context.Background(), res)
 
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "R4: the route is not static on the source")
+	assert.Contains(t, err.Error(), "the route is not static on the source")
 	assert.Equal(t, StateUninitialized, run.state())
 	assert.Empty(t, rec.patches)
 }
@@ -108,7 +109,7 @@ func TestExecute_MissingGatewayClientFailsBeforeAnyStep(t *testing.T) {
 	assert.Empty(t, run.out.String(), "no step header or step output may be printed")
 }
 
-// AC11.
+// A Gateway CR changed since the plan stops the run before any gateway write.
 func TestExecute_GatewayChangedStopsWithNoWrite(t *testing.T) {
 	gw := &mockGatewayService{
 		GetGatewayGenerationFn: func(context.Context, string, string) (int64, error) { return 7, nil },
@@ -138,7 +139,7 @@ func TestExecute_GatewayChangedStopsWithNoWrite(t *testing.T) {
 	assert.Equal(t, StateInitialized, run.state())
 }
 
-// AC12.
+// A convert that landed but was not confirmed is rolled back by restoring the static start route.
 func TestExecute_UnconfirmedConvertRestoresStaticRoute(t *testing.T) {
 	rec := &patchRecorder{}
 	run := newTestRun(unconfirmedConvertGateway(rec))
@@ -198,7 +199,7 @@ func TestExecute_RejectedConvertNamesTheOperatorsReason(t *testing.T) {
 	assert.Len(t, rec.patches, 2)
 }
 
-// AC13.
+// A convert that never reached the cluster is not rolled back: there is nothing to restore.
 func TestExecute_NotLandedDoesNotRestore(t *testing.T) {
 	var patches []gateway.RoutePatch
 	gw := &mockGatewayService{}
@@ -218,7 +219,7 @@ func TestExecute_NotLandedDoesNotRestore(t *testing.T) {
 	assert.Equal(t, StateInitialized, run.state())
 }
 
-// AC14.
+// A failed restore is reported alongside the convert failure.
 func TestExecute_RestoreFailureIsReported(t *testing.T) {
 	rec := &patchRecorder{}
 	gw := rec.service()
@@ -301,7 +302,7 @@ func stepFor(t *testing.T, event string) WorkflowStep {
 	return WorkflowStep{}
 }
 
-// AC16: the FSM names no gateway internals; it builds a gateway.Target and calls the Transitioner.
+// The FSM names no gateway internals; it builds a gateway.Target and calls the Transitioner.
 func TestS2DNamesNoGatewayInternals(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	require.NoError(t, err)

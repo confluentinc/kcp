@@ -63,7 +63,7 @@ func TestRouteChangeGoldens_ProbeCRs(t *testing.T) {
 	assert.Equal(t, routeChangeGolden(t, "switched_cr.yaml"), string(switched))
 }
 
-// AC15: the convert writes the same route patch whether the gateway hot-reloads or rolls; how it is confirmed
+// The convert writes the same route patch whether the gateway hot-reloads or rolls; how it is confirmed
 // is the Transitioner's business.
 func TestRouteChangeGoldens_ConvertPatchUnderEitherGatewayMode(t *testing.T) {
 	want := readPatchGolden(t, "switch_patch.golden")

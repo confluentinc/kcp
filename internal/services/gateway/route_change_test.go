@@ -43,7 +43,7 @@ var fsmChanges = map[string]struct{ fence, sw, unfence RouteEdit }{
 	"tbm": {EditRouteRules, EditRouteRules, EditRouteRules},
 	"d2s": {EditRouteRules, EditRoute, EditRouteRules},
 	// s2d is one whole-route replace; it has no fence.yaml, so the loops use
-	// switch.yaml for the fence slot (Task 6 passes the convert as both).
+	// switch.yaml for the fence slot (the s2d golden test passes the convert as both).
 	"s2d": {EditRoute, EditRoute, EditRoute},
 }
 

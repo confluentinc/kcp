@@ -50,7 +50,7 @@ func deepCopyRoute(t *testing.T, v map[string]any) map[string]any {
 	return out
 }
 
-// TestBuildConvertedDynamicRoute (AC7): the converted route equals the input
+// TestBuildConvertedDynamicRoute: the converted route equals the input
 // on every key except streamingDomain, mode, fence, streamingDomains and rules.
 func TestBuildConvertedDynamicRoute(t *testing.T) {
 	withMode := s2dRouteOf(t, loadS2DDoc(t))
