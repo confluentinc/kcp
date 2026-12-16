@@ -1,6 +1,6 @@
 module github.com/confluentinc/kcp
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/IBM/sarama v1.46.3
