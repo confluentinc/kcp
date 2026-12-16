@@ -370,7 +370,7 @@ poll:
 				if reason == nil {
 					reason = fmt.Errorf("probe outcome %s", result.Outcome)
 				}
-				silent.markSilent(endpoint.Name, reason, time.Now())
+				silent.markSilent(endpoint.Name, endpoint.UID, reason, time.Now())
 			default:
 				silent.markAnswered(endpoint.Name)
 			}

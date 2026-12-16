@@ -24,6 +24,7 @@ const ReadyPodSilentMargin = 5 * time.Minute
 var readyPodSilentMargin = ReadyPodSilentMargin
 
 type silentEntry struct {
+	uid       string
 	firstSeen time.Time
 	reason    error
 }
@@ -39,11 +40,12 @@ func newSilentPods() *silentPods {
 }
 
 // markSilent records a silent observation. The first-seen time is kept; the
-// stored reason is replaced with the latest.
-func (s *silentPods) markSilent(pod string, reason error, now time.Time) {
+// stored reason is replaced with the latest. A pod recreated under the same
+// name has a different uid and starts a fresh clock.
+func (s *silentPods) markSilent(pod, uid string, reason error, now time.Time) {
 	e, ok := s.silent[pod]
-	if !ok {
-		e.firstSeen = now
+	if !ok || e.uid != uid {
+		e = silentEntry{uid: uid, firstSeen: now}
 	}
 	e.reason = reason
 	s.silent[pod] = e
@@ -54,16 +56,17 @@ func (s *silentPods) markAnswered(pod string) {
 	delete(s.silent, pod)
 }
 
-// keepOnly drops entries for pods that are not listed or not Ready.
+// keepOnly drops entries for pods that are not listed, not Ready, or listed
+// under the same name with a different uid (a replacement).
 func (s *silentPods) keepOnly(endpoints []GatewayPodEndpoint) {
-	ready := map[string]bool{}
+	ready := map[string]string{}
 	for _, ep := range endpoints {
 		if ep.Ready {
-			ready[ep.Name] = true
+			ready[ep.Name] = ep.UID
 		}
 	}
-	for pod := range s.silent {
-		if !ready[pod] {
+	for pod, e := range s.silent {
+		if uid, ok := ready[pod]; !ok || uid != e.uid {
 			delete(s.silent, pod)
 		}
 	}

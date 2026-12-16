@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -688,6 +689,28 @@ func TestWaitForGatewayConfigID_SilentReadyPod(t *testing.T) {
 		require.Error(t, err)
 		assert.False(t, errors.Is(err, ErrReadyPodSilent), "got: %v", err)
 		assert.Contains(t, err.Error(), "timed out after")
+	})
+
+	t.Run("a same-name replacement starts a fresh clock", func(t *testing.T) {
+		const margin = 300 * time.Millisecond
+		withReadyPodSilentMargin(t, margin)
+		cs := twoReadyPods(completeGatewayDeployment(gw, ns, 2))
+		var replacedAt atomic.Int64
+		go func() {
+			time.Sleep(margin / 2)
+			ctx := context.Background()
+			_ = cs.CoreV1().Pods(ns).Delete(ctx, "gw-1", metav1.DeleteOptions{})
+			replacedAt.Store(time.Now().UnixNano())
+			_, _ = cs.CoreV1().Pods(ns).Create(ctx, gatewayPodWithIP("gw-1", ns, gw, "uid-1b", "10.0.1.1", true), metav1.CreateOptions{})
+		}()
+		prober := gw1Prober(want, func() ProbeResult { return unreachable })
+		err := waitForGatewayConfigID(context.Background(), cs, prober, ns, gw,
+			ConfigWaitOptions{ConfigID: want, PollInterval: testPollInterval, HotReloadTimeout: 5 * time.Second})
+		end := time.Now()
+		require.ErrorIs(t, err, ErrReadyPodSilent)
+		// The replacement's clock starts when it first appears silent, so the
+		// wait cannot end before a full margin has passed since the swap.
+		assert.GreaterOrEqual(t, end.Sub(time.Unix(0, replacedAt.Load())), margin-20*time.Millisecond)
 	})
 
 	t.Run("a garbled answer counts as silent", func(t *testing.T) {
