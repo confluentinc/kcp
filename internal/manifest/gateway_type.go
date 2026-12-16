@@ -159,7 +159,9 @@ func (p DynamicToStaticPolicies) EffectiveOffsetSyncConcurrency() int {
 // route conversion. It has no detection windows, no offset sync and no topic
 // selection: the conversion only rewrites the route.
 type StaticToDynamicPolicies struct {
-	// RolloutTimeout bounds the gateway rollout. 0 means no deadline.
+	// RolloutTimeout bounds the gateway rollout. 0 means no deadline, except
+	// that a replaced pod stuck past its termination deadline, or a Ready pod
+	// that stays silent on /config, still fails the wait.
 	RolloutTimeout time.Duration `yaml:"rolloutTimeout,omitempty" json:"rolloutTimeout,omitempty"`
 	CommonPolicies `yaml:",inline"`
 }
