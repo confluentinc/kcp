@@ -39,9 +39,10 @@ func readGoldenPatch(t *testing.T, fsm, name string) goldenPatch {
 
 // fsmChanges is how each FSM maps its artifacts onto RouteChange.
 var fsmChanges = map[string]struct{ fence, sw, unfence RouteEdit }{
-	"aao": {EditRouteFence, EditRoute, EditRoute},
-	"tbm": {EditRouteRules, EditRouteRules, EditRouteRules},
-	"d2s": {EditRouteRules, EditRoute, EditRouteRules},
+	"aao":        {EditRouteFence, EditRoute, EditRoute},
+	"tbm":        {EditRouteRules, EditRouteRules, EditRouteRules},
+	"d2s":        {EditRouteRules, EditRoute, EditRouteRules},
+	"reversible": {EditRouteFence, EditRoute, EditRoute},
 	// s2d is one whole-route replace; it has no fence.yaml, so the loops use
 	// switch.yaml for the fence slot (the s2d golden test passes the convert as both).
 	"s2d": {EditRoute, EditRoute, EditRoute},
