@@ -168,11 +168,20 @@ so the address you publish decides who can reach it:
   see how Docker publishes the port.
 
 Publishing to loopback keeps other machines out, but a web page in your own browser
-can still try to reach a local server by pointing its own domain name at
+can still try to read a local server by pointing its own domain name at
 `127.0.0.1` (DNS rebinding). To block this, the UI answers only requests addressed
-to `localhost`, `127.0.0.1`, or `::1`, and refuses any other host name with a 403
-error. Open the UI as `http://localhost:<port>`. This check doesn't replace
-publishing to loopback, because a client on your network can send any host name.
+to `localhost` or a loopback IP address such as `127.0.0.1` or `::1`, and refuses any
+other host name with a 403 error. Open the UI as `http://localhost:<port>`, even
+though the server inside the container listens on `0.0.0.0`. A browser shows a short
+page that names the address to use.
+
+This check has limits. It doesn't replace publishing to loopback, because a client
+on your network can send any host name. It also doesn't stop a web page from
+sending requests to `http://localhost:<port>` that it can't read the response to.
+
+`--host` accepts `localhost`, a loopback IP address, `0.0.0.0`, and `::`. kcp
+rejects any other value, such as the address of a network interface, at startup.
+Opening the UI from another machine isn't supported.
 
 To run on a non-default port, set the same value in both places — the publish
 mapping and `--port`:

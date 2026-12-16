@@ -48,6 +48,10 @@ type UI struct {
 }
 
 func NewUI(reportService ReportService, targetInfraHCLService hcl.TargetInfraGenerator, migrationInfraHCLService hcl.MigrationInfraGenerator, migrationScriptsHCLService hcl.MigrationScriptsGenerator, opts UICmdOpts) (*UI, error) {
+	if err := ValidateBindHost(opts.Host); err != nil {
+		return nil, err
+	}
+
 	ui := &UI{
 		reportService:              reportService,
 		targetInfraHCLService:      targetInfraHCLService,
@@ -110,7 +114,10 @@ const (
 	serverIdleTimeout       = 2 * time.Minute
 )
 
-func (ui *UI) Run() error {
+// newServer builds the echo server with its protections and all routes. Run
+// starts it, and tests call it to check what a real server does. The host
+// allowlist must be registered before any route, including the frontend handlers.
+func (ui *UI) newServer() *echo.Echo {
 	e := echo.New()
 	e.HideBanner = true
 	e.HidePort = true
@@ -153,10 +160,16 @@ func (ui *UI) Run() error {
 	e.POST("/assets/migration-scripts/schemas", ui.handleMigrateSchemasAssets)
 	e.POST("/assets/migration-scripts/glue-schemas", ui.handleMigrateGlueSchemasAssets)
 
+	return e
+}
+
+func (ui *UI) Run() error {
+	e := ui.newServer()
+
 	serverAddr := bindAddress(ui.host, ui.port)
 	fullURL := browserURL(ui.host, ui.port)
 	if shouldWarnNonLocalBind(ui.host) {
-		slog.Warn(fmt.Sprintf("The kcp UI has no authentication and is now reachable from other machines (bound to %s). In Docker, limit exposure with -p 127.0.0.1:%s:%s; otherwise use --host localhost.", serverAddr, ui.port, ui.port))
+		slog.Warn(fmt.Sprintf("The kcp UI has no authentication and is listening on all interfaces (%s). Only run it this way inside a container, and publish the port on loopback only (-p 127.0.0.1:%s:%s). On a regular machine use --host localhost.", serverAddr, ui.port, ui.port))
 	}
 	fmt.Printf("\nkcp ui is available at %s\n", color.New(color.FgGreen).Sprint(fullURL))
 

@@ -24,9 +24,9 @@ func NewUICmd() *cobra.Command {
 
 Runs entirely locally on ` + "`http://localhost:<port>`" + ` (default ` + "`5556`" + `); no data leaves your machine.
 
-By default the server binds to localhost and is reachable only from this machine. Inside a container, bind all interfaces with ` + "`--host 0.0.0.0`" + ` so the published port reaches the server, and publish the port on loopback only: ` + "`docker run -p 127.0.0.1:5556:5556 ... kcp ui --host 0.0.0.0`" + `. The UI has no authentication.
+By default the server binds to localhost and is reachable only from this machine. Inside a container, bind all interfaces with ` + "`--host 0.0.0.0`" + ` so the published port reaches the server, and publish the port on loopback only: ` + "`docker run -p 127.0.0.1:5556:5556 ... kcp ui --host 0.0.0.0`" + `. The UI has no authentication. Any other ` + "`--host`" + ` value is rejected at startup, and using the UI from another machine isn't supported.
 
-The UI answers only requests addressed to localhost, 127.0.0.1, or ::1, so open it as ` + "`http://localhost:<port>`" + `. This stops a web page from reaching the UI through DNS rebinding, which publishing the port on loopback does not prevent.`,
+The UI answers only requests addressed to localhost or a loopback IP address such as 127.0.0.1 or ::1, so open it as ` + "`http://localhost:<port>`" + `. This blocks DNS rebinding, where a web page in your browser points its own domain at 127.0.0.1 to read the UI's responses. Publishing the port on loopback does not prevent that. The check does not stop a web page from sending requests it cannot read the response to.`,
 		Example: `  # Default port (5556), localhost only
   kcp ui
 
@@ -44,7 +44,7 @@ The UI answers only requests addressed to localhost, 127.0.0.1, or ::1, so open 
 		RunE:          runStartUI,
 	}
 
-	cmd.Flags().StringVar(&host, "host", "localhost", "Host/interface to bind the UI server to. Use 0.0.0.0 inside a container so the published port reaches the server; the UI has no authentication, so publish the port on loopback only (for example Docker: -p 127.0.0.1:<port>:<port>)")
+	cmd.Flags().StringVar(&host, "host", "localhost", "Host/interface to bind the UI server to: localhost, a loopback IP address, or a wildcard (0.0.0.0, ::). Other values are rejected. Use 0.0.0.0 inside a container so the published port reaches the server; the UI has no authentication, so publish the port on loopback only (for example Docker: -p 127.0.0.1:<port>:<port>)")
 	cmd.Flags().StringVar(&port, "port", "5556", "Port to run the UI server on")
 	cmd.Flags().StringVar(&stateFile, "state-file", "", "Path to a KCP state file to pre-load")
 
