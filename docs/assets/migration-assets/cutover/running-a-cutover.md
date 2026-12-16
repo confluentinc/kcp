@@ -89,6 +89,9 @@ CLI flag can override for a single run, without editing the file.
   stays fenced until you re-run `execute`.
 - **No deadline by default.** `rolloutTimeout` defaults to no deadline, so a
   rollout that never converges waits indefinitely, with traffic already fenced.
+  Two cases still fail the wait: a replaced Gateway pod stuck past its
+  termination deadline, and a Ready Gateway pod that doesn't answer for
+  5 minutes.
 - **A refused plan changes nothing.** If reconcile refuses the plan (for
   example, a selected topic is not a mirror topic on the link), the whole run is
   refused before anything is fenced or changed. `--dry-run` shows the plan and

@@ -36,7 +36,7 @@ Limits that come from Confluent Gateway, such as dynamic routing being Early Acc
 | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | Lag before the fence                                     | None. The run stops after three consecutive offset read failures.                                                   |
 | Zero lag after the fence, and mirrors reaching `STOPPED` | None. kcp waits for exactly zero, whatever `lagThreshold` is, with the fence in place.                              |
-| Operator acceptance and Gateway rollout                  | [`rolloutTimeout`](../../../migration-assets/cutover/policies.md#policies-rollouttimeout). Default: no deadline.    |
+| Operator acceptance and Gateway rollout                  | [`rolloutTimeout`](../../../migration-assets/cutover/policies.md#policies-rollouttimeout). Default: no deadline, but a Ready pod that doesn't answer for 5 minutes fails the wait. |
 | Per-pod configuration wait (hot reload)                  | [`hotReloadTimeout`](../../../migration-assets/cutover/policies.md#policies-hotreloadtimeout). Default: 90 seconds. |
 
 ## How kcp verifies a Gateway change

@@ -95,7 +95,9 @@ type CommonPolicies struct {
 type StaticPolicies struct {
 	LagThreshold     int `yaml:"lagThreshold,omitempty" json:"lagThreshold,omitempty"`
 	PromoteBatchSize int `yaml:"promoteBatchSize,omitempty" json:"promoteBatchSize,omitempty"`
-	// RolloutTimeout bounds the gateway rollout. 0 means no deadline.
+	// RolloutTimeout bounds the gateway rollout. 0 means no deadline, except
+	// that a replaced pod stuck past its termination deadline, or a Ready pod
+	// that stays silent on /config, still fails the wait.
 	RolloutTimeout time.Duration `yaml:"rolloutTimeout,omitempty" json:"rolloutTimeout,omitempty"`
 	// DetectUnroutedProducersDuration opts in to the pre-switchover unrouted
 	// producer check; a detected increase aborts before switchover. 0 SKIPS the
@@ -113,7 +115,9 @@ type StaticPolicies struct {
 type DynamicPolicies struct {
 	LagThreshold     int `yaml:"lagThreshold,omitempty" json:"lagThreshold,omitempty"`
 	PromoteBatchSize int `yaml:"promoteBatchSize,omitempty" json:"promoteBatchSize,omitempty"`
-	// RolloutTimeout bounds the gateway rollout. 0 means no deadline.
+	// RolloutTimeout bounds the gateway rollout. 0 means no deadline, except
+	// that a replaced pod stuck past its termination deadline, or a Ready pod
+	// that stays silent on /config, still fails the wait.
 	RolloutTimeout time.Duration `yaml:"rolloutTimeout,omitempty" json:"rolloutTimeout,omitempty"`
 	// DetectUnroutedProducersDuration is the verify_fence monitoring window.
 	// 0 SKIPS the check; when set the minimum is 10s.
@@ -124,7 +128,9 @@ type DynamicPolicies struct {
 // DynamicToStaticPolicies are the execute-time knobs of a dynamic-to-static
 // route conversion.
 type DynamicToStaticPolicies struct {
-	// RolloutTimeout bounds the gateway rollout. 0 means no deadline.
+	// RolloutTimeout bounds the gateway rollout. 0 means no deadline, except
+	// that a replaced pod stuck past its termination deadline, or a Ready pod
+	// that stays silent on /config, still fails the wait.
 	RolloutTimeout time.Duration `yaml:"rolloutTimeout,omitempty" json:"rolloutTimeout,omitempty"`
 	// DetectUnroutedCommitsDuration is the gap between the two post-fence committed-offset snapshots,
 	// to catch a consumer committing to the source directly. 0 SKIPS the check; minimum 10s.
