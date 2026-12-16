@@ -98,6 +98,12 @@ func TestHostAllowlistResponseFormat(t *testing.T) {
 		if !strings.Contains(body, "http://localhost:5599") {
 			t.Errorf("page should suggest http://localhost:5599, got:\n%s", body)
 		}
+		if strings.Contains(body, "{{URL}}") {
+			t.Errorf("page still has an unreplaced placeholder")
+		}
+		if got := strings.Count(body, "http://localhost:5599"); got != 2 {
+			t.Errorf("page has the suggested URL %d times, want 2 (link and label)", got)
+		}
 		if strings.Contains(body, "192.168.1.20") {
 			t.Errorf("page must not echo the refused host")
 		}

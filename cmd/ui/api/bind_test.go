@@ -89,13 +89,13 @@ func TestNewUIStoresHost(t *testing.T) {
 }
 
 func TestValidateBindHost(t *testing.T) {
-	ok := []string{"", "   ", "localhost", "LOCALHOST", "127.0.0.1", "::1", "[::1]", "127.0.0.2", "[0:0:0:0:0:0:0:1]", "0.0.0.0", "::"}
+	ok := []string{"", "   ", "localhost", "LOCALHOST", "127.0.0.1", "::1", "127.0.0.2", "0:0:0:0:0:0:0:1", "0.0.0.0", "::"}
 	for _, h := range ok {
 		if err := ValidateBindHost(h); err != nil {
 			t.Errorf("ValidateBindHost(%q) = %v, want nil", h, err)
 		}
 	}
-	rejected := []string{"192.168.1.20", "10.0.0.5", "example.com", "kcp-box", "0.0.0.1", "128.0.0.1"}
+	rejected := []string{"192.168.1.20", "10.0.0.5", "example.com", "kcp-box", "0.0.0.1", "128.0.0.1", "[::1]", "[::]", "localhost:5556", "127.0.0.1:80"}
 	for _, h := range rejected {
 		if err := ValidateBindHost(h); err == nil {
 			t.Errorf("ValidateBindHost(%q) = nil, want an error", h)
