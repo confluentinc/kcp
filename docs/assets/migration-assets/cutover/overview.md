@@ -1,18 +1,21 @@
 # Cutover Migration Manifest Reference
 
 `kcp migration cutover execute` runs a cutover described by a single YAML manifest,
-`gateway-static-migration.yaml`, `gateway-dynamic-migration.yaml`, or
-`gateway-route-conversion.yaml`: it fences the route in Confluent Gateway,
+`gateway-static-migration.yaml`, `gateway-dynamic-migration.yaml`,
+`gateway-route-conversion.yaml`, or
+`gateway-static-to-dynamic-conversion.yaml`: it fences the route in Confluent Gateway,
 promotes the mirror topics on the cluster link in batches, and switches
 production traffic over to the destination.
 
 The manifest
-[declares which of three workflows it runs](#declare-the-migration-type):
+[declares which of four workflows it runs](#declare-the-migration-type):
 all at once on a static route (`spec.staticMigration`), topic by topic on a
-dynamic route (`spec.dynamicMigration`), or a
+dynamic route (`spec.dynamicMigration`), a
 [conversion of a dynamic route to static](route-conversion.md)
 (`spec.dynamicToStaticConversion`) after every topic on the cluster link is
-migrated. `kcp migration cutover lag-check` reads the same manifest to show
+migrated, or a
+[conversion of a static route to dynamic](static-to-dynamic-conversion.md)
+(`spec.staticToDynamicConversion`) before a topic-based migration. `kcp migration cutover lag-check` reads the same manifest to show
 replication lag on the cluster link.
 
 | Page | What it covers |
@@ -21,6 +24,7 @@ replication lag on the cluster link.
 | [Connection Settings in the Migration Manifest](connections.md) | `spec.source`, `spec.target`, `spec.clusterLink`, `spec.gateway` |
 | [Migration Sections in the Migration Manifest](migrations.md) | `route`, `topicGroup`, and `consumerOffsetSync` for static and dynamic migrations |
 | [Route Conversion Settings in the Migration Manifest](route-conversion.md) | `spec.dynamicToStaticConversion` |
+| [Static-to-Dynamic Route Conversion Settings in the Migration Manifest](static-to-dynamic-conversion.md) | `spec.staticToDynamicConversion` |
 | [Policies in the Migration Manifest](policies.md) | Per-run defaults and their override flags |
 | [Credentials in the Migration Manifest](credentials.md) | Apache Kafka® and REST credentials files |
 | [Migration Manifest Validation and Field Reference](validation-and-field-reference.md) | Validation rules and every field in one table |
@@ -36,6 +40,7 @@ A `GatewayMigration` manifest declares what it does by which one section of
 | `staticMigration` | Migrates topics together across a static route (all-at-once). | `static` | [`gateway-static-migration.yaml`](../../gateway-examples/gateway-static-migration.yaml) |
 | `dynamicMigration` | Migrates topics in batches across a dynamic route (topic-based). | `dynamic` | [`gateway-dynamic-migration.yaml`](../../gateway-examples/gateway-dynamic-migration.yaml) |
 | `dynamicToStaticConversion` | Converts a fully-migrated dynamic route to a static route. Topics stay the same. The route's mode changes. | `dynamic` | [`gateway-route-conversion.yaml`](../../gateway-examples/gateway-route-conversion.yaml) |
+| `staticToDynamicConversion` | Converts a static route bound to the source to the dynamic route a topic-based migration starts from. Topics stay on the source. The route's mode changes. | `static` | [`gateway-static-to-dynamic-conversion.yaml`](../../gateway-examples/gateway-static-to-dynamic-conversion.yaml) |
 
 A *migration* moves topic ownership from the source to the destination and
 leaves the route's mode unchanged. A *conversion* changes the route's mode and
@@ -63,10 +68,11 @@ spec:
   target: { ... } # required — cluster being migrated to
   clusterLink: { ... } # required — an ALREADY-EXISTING cluster link
   gateway: { ... } # required — namespace, kubeconfig, initial gateway CR name
-  # Exactly one of the next three — the declared migration type:
+  # Exactly one of the next four — the declared migration type:
   staticMigration: { ... } # route, topicGroup, consumerOffsetSync, policies
   dynamicMigration: { ... } # route, topicGroup, policies
   dynamicToStaticConversion: { ... } # route, policies (no topicGroup)
+  staticToDynamicConversion: { ... } # route, policies (no topicGroup)
 ```
 
 `apiVersion` must equal `kcp.confluent.io/v1alpha1` and `kind` must equal
@@ -74,7 +80,7 @@ spec:
 migration's identity, used as its `migration_id` in logs and output.
 `spec.source`, `spec.target`, `spec.clusterLink`, and `spec.gateway` are always
 required, as is exactly one of `spec.staticMigration`, `spec.dynamicMigration`,
-and `spec.dynamicToStaticConversion`. Each section's `policies` is optional.
+`spec.dynamicToStaticConversion`, and `spec.staticToDynamicConversion`. Each section's `policies` is optional.
 
 Every credentials field is a path to a credentials file. The manifest never
 holds secret material inline, and kcp does not substitute `${ENV_VAR}` references: a

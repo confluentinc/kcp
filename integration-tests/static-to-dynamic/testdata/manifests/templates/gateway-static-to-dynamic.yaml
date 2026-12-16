@@ -1,0 +1,105 @@
+# Gateway for the static-to-dynamic suite, in the shape a
+# spec.staticToDynamicConversion converts from: one route, static on the
+# source domain, with the destination's swap auth already staged on it.
+# setup.sh renders it into .state/<mode>/rendered/ (placeholder substitution)
+# and applies it; run.sh copies the rendered file into the runner pod, and each
+# test's reset puts this route back from it.
+#
+# Clients really talk to this gateway. The route uses the host (SNI) broker
+# identification strategy with client TLS (client-tls is the self-signed
+# keystore setup.sh creates, and the runner pod trusts it through the
+# s2d-gw-truststore secret): a dynamic route requires both, so a conversion
+# refuses a route without them. security.cluster carries both legs: the source
+# is passthrough (PLAINTEXT), the destination is swap auth (the client is
+# anonymous; the gateway presents testuser/testpassword from the file-store), so
+# the route is staged for the destination before it is converted.
+#
+# hotReload.enabled is __HOT_RELOAD_ENABLED__: true in the hot-reload mode,
+# false in the rollout mode (see state.sh).
+apiVersion: platform.confluent.io/v1beta1
+kind: Gateway
+metadata:
+  name: __GATEWAY_NAME__
+  namespace: confluent
+  labels:
+    app.kubernetes.io/name: confluent-for-kubernetes
+    app.kubernetes.io/managed-by: kcp-e2e-static-to-dynamic
+spec:
+  replicas: __REPLICAS__
+  image:
+    application: __GATEWAY_IMAGE__
+    init: __INIT_IMAGE__
+    pullPolicy: IfNotPresent
+  # Not a value kcp would generate (kcp-<hex>), so an assertion that kcp changed
+  # it cannot pass by coincidence.
+  configId: s2d-initial
+  hotReload:
+    enabled: __HOT_RELOAD_ENABLED__
+  podTemplate:
+    envVars:
+      - name: GATEWAY_ROOT_LOG_LEVEL
+        value: INFO
+      # Enterprise licence: without it the hot-reload config watcher never starts
+      # and every configId bump is silently dropped. setup.sh fails fast on the
+      # trial-mode log line when hot reload is on.
+      - name: GATEWAY_LICENSES
+        valueFrom:
+          secretKeyRef:
+            name: gateway-license
+            key: license.txt
+  # Backs the route's security.cluster.destination-domain swap auth.
+  secretStores:
+    - name: file-store
+      provider:
+        type: File
+        configSecretRef: file-store-config
+        clientCredentialsRef: file-store-noauth-credentials
+  streamingDomains:
+    - name: source-domain
+      type: kafka
+      kafkaCluster:
+        bootstrapServers:
+          - id: SOURCE
+            endpoint: PLAINTEXT://__SOURCE_BOOTSTRAP__
+        nodeIdRanges:
+          - name: pool-1
+            start: 0
+            end: 5
+    - name: destination-domain
+      type: kafka
+      kafkaCluster:
+        bootstrapServers:
+          - id: DESTINATION
+            endpoint: SASL_SSL://__DEST_BOOTSTRAP__
+            tls:
+              secretRef: destination-kafka-tls
+        nodeIdRanges:
+          - name: pool-1
+            start: 0
+            end: 5
+  routes:
+    - name: __ROUTE_NAME__
+      endpoint: bootstrap.gw.local:9595
+      brokerIdentificationStrategy:
+        type: host
+        pattern: "broker$(nodeId).gw.local"
+      mode: static
+      streamingDomain:
+        name: source-domain
+        bootstrapServerId: SOURCE
+      security:
+        client:
+          authentication:
+            type: none
+          tls:
+            secretRef: client-tls
+        cluster:
+          source-domain:
+            auth: passthrough
+          destination-domain:
+            auth: swap
+            secretStore: file-store
+            authentication:
+              type: plain
+              jaasConfigPassThrough:
+                secretRef: plain-jaas

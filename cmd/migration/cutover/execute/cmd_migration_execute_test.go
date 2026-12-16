@@ -125,7 +125,7 @@ func fixtureForMode(t *testing.T, mode string) fixture {
 	switch mode {
 	case "dynamic":
 		return dynamicFixture(t)
-	case "convert":
+	case "convert-to-static":
 		return convertFixture(t)
 	}
 	return newFixture(t, nil)
@@ -676,6 +676,26 @@ func TestExecute_DryRun_IgnoresInapplicableEnvPolicy(t *testing.T) {
 	assert.Contains(t, err.Error(), "--offset-sync-concurrency", "the explicit flag is still rejected")
 }
 
+// An env-derived value for a flag the declared s2d type does not have is not
+// rejected (it is a shell-wide default); the explicit flag is.
+func TestExecute_DryRun_StaticToDynamic_IgnoresInapplicableEnvPolicy(t *testing.T) {
+	f := newFixture(t, func(doc string) string {
+		old := "  staticMigration:\n    route:\n      name: migration-route\n      targetStreamingDomain: confluent-cloud\n    topicGroup:\n      - topicPatterns:\n          - '.*'\n"
+		require.Contains(t, doc, old)
+		return strings.Replace(doc, old, "  staticToDynamicConversion:\n    route:\n      name: migration-route\n      targetStreamingDomain: confluent-cloud\n", 1)
+	})
+	t.Setenv("LAG_THRESHOLD", "5")
+
+	_, err := runExecute(t, "--migration-yaml", f.manifestPath, "--dry-run")
+	require.Error(t, err, "reconcile still fails against the fixture's unreachable kubeconfig")
+	assert.Contains(t, err.Error(), "failed to produce the reconcile plan",
+		"an env-derived inapplicable value must not be rejected as a flag")
+
+	_, err = runExecute(t, "--migration-yaml", f.manifestPath, "--dry-run", "--lag-threshold=5")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--lag-threshold", "the explicit flag is still rejected")
+}
+
 // TestExecute_DryRun_FailsAtReconcile proves --dry-run reaches migplan.Reconcile
 // and nothing else — it runs no FSM transition.
 func TestExecute_DryRun_FailsAtReconcile(t *testing.T) {
@@ -823,7 +843,7 @@ func TestExecutePlan_ConversionRunsTheConvertBranch(t *testing.T) {
 // A completed conversion re-runs as nothing to do, reported in conversion terms.
 func TestExecutePlan_ConversionNothingToDo(t *testing.T) {
 	var builds serviceBuilds
-	res := &migplan.Result{Route: "migration-route", Mode: "convert", NothingToDo: true}
+	res := &migplan.Result{Route: "migration-route", Mode: "convert-to-static", NothingToDo: true}
 
 	out, err := runExecutePlan(t, convertFixture(t), res, countingDeps(stubDeps(nil, nil), &builds))
 
@@ -852,6 +872,8 @@ func gatewayOf(t *testing.T, mt manifest.MigrationType) *manifest.GatewayMigrati
 		g.Spec.DynamicMigration = &manifest.DynamicMigration{Route: route, TopicGroup: tg}
 	case manifest.MigrationTypeDynamicToStatic:
 		g.Spec.DynamicToStaticConversion = &manifest.DynamicToStaticConversion{Route: route}
+	case manifest.MigrationTypeStaticToDynamic:
+		g.Spec.StaticToDynamicConversion = &manifest.StaticToDynamicConversion{Route: route}
 	}
 	return g
 }
@@ -869,6 +891,8 @@ func TestApplyPolicyOverrides_RejectsInapplicableFlag(t *testing.T) {
 		{"consumer-offset-sync-drain-duration", "5s", manifest.MigrationTypeDynamic},
 		{"detect-unrouted-commits-duration", "30s", manifest.MigrationTypeStatic},
 		{"offset-sync-concurrency", "4", manifest.MigrationTypeDynamic},
+		{"lag-threshold", "1", manifest.MigrationTypeStaticToDynamic},
+		{"detect-unrouted-commits-duration", "30s", manifest.MigrationTypeStaticToDynamic},
 	}
 	for _, c := range cases {
 		t.Run(c.flag+"/"+string(c.mt), func(t *testing.T) {
@@ -912,6 +936,19 @@ func TestApplyPolicyOverrides_AppliesToTheDeclaredSection(t *testing.T) {
 	assert.Equal(t, 20*time.Second, g.Spec.DynamicToStaticConversion.Policies.DetectUnroutedCommitsDuration)
 }
 
+func TestApplyPolicyOverrides_StaticToDynamic(t *testing.T) {
+	cmd := newExecuteCmd(t)
+	require.NoError(t, cmd.Flags().Set("rollout-timeout", "3m"))
+	require.NoError(t, cmd.Flags().Set("hot-reload-timeout", "45s"))
+	require.NoError(t, cmd.Flags().Set("gateway-config-port", "9181"))
+	g := gatewayOf(t, manifest.MigrationTypeStaticToDynamic)
+	require.NoError(t, applyPolicyOverrides(cmd, g))
+	p := g.Spec.StaticToDynamicConversion.Policies
+	assert.Equal(t, 3*time.Minute, p.RolloutTimeout)
+	assert.Equal(t, 45*time.Second, p.HotReloadTimeout)
+	assert.Equal(t, 9181, p.GatewayConfigPort)
+}
+
 // An explicit 0 is meaningful (promote all / no deadline / skip) and must win
 // over the manifest default; an unset flag must leave the default alone.
 func TestApplyPolicyOverrides_ZeroStillOverrides(t *testing.T) {
@@ -927,7 +964,7 @@ func TestApplyPolicyOverrides_ZeroStillOverrides(t *testing.T) {
 func TestExecutePlan_UnknownTypeErrors(t *testing.T) {
 	cmd := newExecuteCmd(t)
 	err := executePlan(cmd, &manifest.GatewayMigration{}, &migrun.MigrationConfig{}, &migplan.Result{Mode: "static"}, executorDependencies{})
-	require.ErrorContains(t, err, "exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion")
+	require.ErrorContains(t, err, "exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion, staticToDynamicConversion")
 }
 
 func TestExecutePlan_ResultModeMustMatchDeclaredType(t *testing.T) {

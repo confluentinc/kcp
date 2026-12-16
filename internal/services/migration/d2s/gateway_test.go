@@ -112,7 +112,7 @@ func testConfig() *migrun.MigrationConfig {
 func convertResult() *migplan.Result {
 	return &migplan.Result{
 		Route:             "migration-route",
-		Mode:              "convert",
+		Mode:              "convert-to-static",
 		GatewayYAML:       testGatewayYAML,
 		FenceYAML:         testFenceYAML,
 		SwitchoverYAML:    testSwitchoverYAML,

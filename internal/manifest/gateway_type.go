@@ -6,19 +6,20 @@ import (
 	"time"
 )
 
-// MigrationType is the migration an operator declared, by which of the three
+// MigrationType is the migration an operator declared, by which of the four
 // mutually exclusive spec sections the manifest carries. The values match the
 // section names, and the static/dynamic vocabulary of the Gateway CRD's route
 // modes. Mapping to the state-machine packages: STATIC is AAO
 // (internal/services/migration), DYNAMIC is TBM
 // (internal/services/migration/tbm), DYNAMIC_TO_STATIC is d2s
-// (internal/services/migration/d2s).
+// (internal/services/migration/d2s), STATIC_TO_DYNAMIC is s2d.
 type MigrationType string
 
 const (
 	MigrationTypeStatic          MigrationType = "STATIC"
 	MigrationTypeDynamic         MigrationType = "DYNAMIC"
 	MigrationTypeDynamicToStatic MigrationType = "DYNAMIC_TO_STATIC"
+	MigrationTypeStaticToDynamic MigrationType = "STATIC_TO_DYNAMIC"
 )
 
 // The spec section keys, one per migration type.
@@ -26,9 +27,10 @@ const (
 	SectionStaticMigration           = "staticMigration"
 	SectionDynamicMigration          = "dynamicMigration"
 	SectionDynamicToStaticConversion = "dynamicToStaticConversion"
+	SectionStaticToDynamicConversion = "staticToDynamicConversion"
 )
 
-var sectionKeys = []string{SectionStaticMigration, SectionDynamicMigration, SectionDynamicToStaticConversion}
+var sectionKeys = []string{SectionStaticMigration, SectionDynamicMigration, SectionDynamicToStaticConversion, SectionStaticToDynamicConversion}
 
 // SectionKey returns the spec key that declares t, or "" for an unknown type.
 func (t MigrationType) SectionKey() string {
@@ -39,6 +41,8 @@ func (t MigrationType) SectionKey() string {
 		return SectionDynamicMigration
 	case MigrationTypeDynamicToStatic:
 		return SectionDynamicToStaticConversion
+	case MigrationTypeStaticToDynamic:
+		return SectionStaticToDynamicConversion
 	}
 	return ""
 }
@@ -151,6 +155,17 @@ func (p DynamicToStaticPolicies) EffectiveOffsetSyncConcurrency() int {
 	return p.OffsetSyncConcurrency
 }
 
+// StaticToDynamicPolicies are the execute-time knobs of a static-to-dynamic
+// route conversion. It has no detection windows, no offset sync and no topic
+// selection: the conversion only rewrites the route.
+type StaticToDynamicPolicies struct {
+	// RolloutTimeout bounds the gateway rollout. 0 means no deadline, except
+	// that a replaced pod stuck past its termination deadline, or a Ready pod
+	// that stays silent on /config, still fails the wait.
+	RolloutTimeout time.Duration `yaml:"rolloutTimeout,omitempty" json:"rolloutTimeout,omitempty"`
+	CommonPolicies `yaml:",inline"`
+}
+
 // StaticMigration migrates topics across a static route (AAO): every selected
 // topic cuts over together.
 type StaticMigration struct {
@@ -178,6 +193,14 @@ type DynamicToStaticConversion struct {
 	Policies DynamicToStaticPolicies `yaml:"policies,omitempty" json:"policies,omitempty"`
 }
 
+// StaticToDynamicConversion converts a static route to a dynamic route over the
+// route's current streaming domain and Route.TargetStreamingDomain, so topics can
+// then migrate incrementally. It selects no topics and moves no data.
+type StaticToDynamicConversion struct {
+	Route    RouteRef                `yaml:"route" json:"route"`
+	Policies StaticToDynamicPolicies `yaml:"policies,omitempty" json:"policies,omitempty"`
+}
+
 // setSections returns the keys of the sections present, in canonical order.
 func (s GatewaySpec) setSections() []string {
 	var set []string
@@ -189,6 +212,9 @@ func (s GatewaySpec) setSections() []string {
 	}
 	if s.DynamicToStaticConversion != nil {
 		set = append(set, SectionDynamicToStaticConversion)
+	}
+	if s.StaticToDynamicConversion != nil {
+		set = append(set, SectionStaticToDynamicConversion)
 	}
 	return set
 }
@@ -205,8 +231,10 @@ func (s GatewaySpec) MigrationType() MigrationType {
 		return MigrationTypeStatic
 	case s.DynamicMigration != nil:
 		return MigrationTypeDynamic
-	default:
+	case s.DynamicToStaticConversion != nil:
 		return MigrationTypeDynamicToStatic
+	default:
+		return MigrationTypeStaticToDynamic
 	}
 }
 
@@ -219,6 +247,8 @@ func (s GatewaySpec) DeclaredRoute() RouteRef {
 		return s.DynamicMigration.Route
 	case MigrationTypeDynamicToStatic:
 		return s.DynamicToStaticConversion.Route
+	case MigrationTypeStaticToDynamic:
+		return s.StaticToDynamicConversion.Route
 	}
 	return RouteRef{}
 }
@@ -233,6 +263,8 @@ func (s GatewaySpec) DeclaredCommonPolicies() CommonPolicies {
 		return s.DynamicMigration.Policies.CommonPolicies
 	case MigrationTypeDynamicToStatic:
 		return s.DynamicToStaticConversion.Policies.CommonPolicies
+	case MigrationTypeStaticToDynamic:
+		return s.StaticToDynamicConversion.Policies.CommonPolicies
 	}
 	return CommonPolicies{}
 }
@@ -271,6 +303,8 @@ func (s GatewaySpec) ValidatePolicies() []error {
 		return s.DynamicMigration.Policies.Validate("spec." + SectionDynamicMigration + ".policies")
 	case MigrationTypeDynamicToStatic:
 		return s.DynamicToStaticConversion.Policies.Validate("spec." + SectionDynamicToStaticConversion + ".policies")
+	case MigrationTypeStaticToDynamic:
+		return s.StaticToDynamicConversion.Policies.Validate("spec." + SectionStaticToDynamicConversion + ".policies")
 	}
 	return nil
 }
@@ -285,6 +319,8 @@ func (s GatewaySpec) PolicyLogArgs() []any {
 		return s.DynamicMigration.Policies.LogArgs()
 	case MigrationTypeDynamicToStatic:
 		return s.DynamicToStaticConversion.Policies.LogArgs()
+	case MigrationTypeStaticToDynamic:
+		return s.StaticToDynamicConversion.Policies.LogArgs()
 	}
 	return nil
 }
@@ -321,6 +357,10 @@ func (p DynamicToStaticPolicies) LogArgs() []any {
 		"detect_unrouted_commits_duration", p.DetectUnroutedCommitsDuration,
 		"offset_sync_concurrency", p.EffectiveOffsetSyncConcurrency(),
 	}, p.logArgs()...)
+}
+
+func (p StaticToDynamicPolicies) LogArgs() []any {
+	return append([]any{"rollout_timeout", p.RolloutTimeout}, p.logArgs()...)
 }
 
 // --- validation ---
@@ -403,6 +443,11 @@ func (p DynamicToStaticPolicies) Validate(path string) []error {
 	return append(errs, p.validate(path)...)
 }
 
+// Validate checks the static-to-dynamic conversion policies.
+func (p StaticToDynamicPolicies) Validate(path string) []error {
+	return append(validateRollout(path, p.RolloutTimeout), p.validate(path)...)
+}
+
 func validateRouteRef(path string, r RouteRef) []error {
 	var errs []error
 	if blank(r.Name) {
@@ -466,7 +511,7 @@ func validateOffsetSyncPause(path string, c *OffsetSyncPause) []error {
 	return nil
 }
 
-// validateSection requires exactly one of the three sections and applies that
+// validateSection requires exactly one of the four sections and applies that
 // section's rules.
 func (s GatewaySpec) validateSection() []error {
 	set := s.setSections()
@@ -496,6 +541,11 @@ func (s GatewaySpec) validateSection() []error {
 	case MigrationTypeDynamicToStatic:
 		p := "spec." + SectionDynamicToStaticConversion
 		m := s.DynamicToStaticConversion
+		errs = append(errs, validateRouteRef(p+".route", m.Route)...)
+		errs = append(errs, m.Policies.Validate(p+".policies")...)
+	case MigrationTypeStaticToDynamic:
+		p := "spec." + SectionStaticToDynamicConversion
+		m := s.StaticToDynamicConversion
 		errs = append(errs, validateRouteRef(p+".route", m.Route)...)
 		errs = append(errs, m.Policies.Validate(p+".policies")...)
 	}

@@ -366,3 +366,36 @@ func TestRenderReportShowsCheckEvidence(t *testing.T) {
 		t.Errorf("evidence must render under its check; got:\n%s", out)
 	}
 }
+
+func TestRenderReport_ToDynamic(t *testing.T) {
+	pre := []reconcile.PreconditionResult{{Name: "route is static on the source domain", OK: true}}
+	cases := []struct {
+		name string
+		r    reconcile.Report
+		want string
+	}{
+		{"feasible", reconcile.Report{Preconditions: pre, ConvertToDynamic: true}, "Plan: route to dynamic on its source  (plan ready)"},
+		{"nothing to do", reconcile.Report{Preconditions: pre}, "Plan: route already dynamic on its source  (nothing to do)"},
+		{"refused", reconcile.Report{Preconditions: []reconcile.PreconditionResult{{Name: "route has client TLS", OK: false, Detail: "no"}}}, "Plan: route to dynamic  (refused — no artifacts)"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			RenderReport(&buf, tc.r, RenderView{Route: "migration-route", TargetDomain: "cc", ArtifactNote: "plan ready", ToDynamic: true})
+			out := buf.String()
+			if !strings.Contains(out, tc.want) {
+				t.Errorf("missing %q; got:\n%s", tc.want, out)
+			}
+			// The route becomes dynamic on its SOURCE; the header must not suggest
+			// traffic moves to the target domain.
+			if header := `Conversion plan · route "migration-route" → dynamic on its source (adds cc)`; !strings.Contains(out, header) {
+				t.Errorf("missing header %q; got:\n%s", header, out)
+			}
+			for _, unwanted := range []string{"route to static", "link topic", "Migration plan", "Topics", "dynamic on cc"} {
+				if strings.Contains(out, unwanted) {
+					t.Errorf("must not say %q; got:\n%s", unwanted, out)
+				}
+			}
+		})
+	}
+}

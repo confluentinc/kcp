@@ -112,3 +112,27 @@ func TestSwitchUnconfirmedWarning(t *testing.T) {
 		})
 	}
 }
+
+func TestConvertUnconfirmedTexts(t *testing.T) {
+	assert.Equal(t, "dynamic route applied but unconfirmed; static route not restored", UnconfirmedConvertStopped)
+
+	timeout := fmt.Errorf("failed during convert: %w", errors.New("timed out"))
+	rejected := fmt.Errorf("failed during convert: %w: %w", errors.New("convert could not be confirmed"),
+		&GatewayRejectedError{Reason: "InvalidSpec", Message: "route not found"})
+
+	assert.Equal(t,
+		"failed during convert: timed out; the dynamic route reached the Gateway CR but was not confirmed on every Gateway pod \u2014 restoring the static route (both routes send every topic to the source, so restoring is safe)",
+		ConvertUnconfirmedWarning(timeout))
+	assert.Equal(t,
+		"failed during convert: convert could not be confirmed: gateway \"\" was rejected by the Confluent operator: route not found (reason: InvalidSpec, condition: , generation: 0, observedGeneration: 0); Confluent operator rejected the dynamic route (reason: InvalidSpec) \u2014 it never took effect \u2014 restoring the static route (both routes send every topic to the source, so restoring is safe)",
+		ConvertUnconfirmedWarning(rejected))
+}
+
+func TestConvertRestoreFailed(t *testing.T) {
+	stepFailure := errors.New("failed during convert: timed out")
+	restoreErr := errors.New("patch refused")
+	err := ConvertRestoreFailed(stepFailure, restoreErr)
+	assert.Equal(t, "failed during convert: timed out; additionally, restoring the static route failed: patch refused; the Gateway CR may hold the static or the dynamic route. Re-run kcp: it finishes the conversion from either shape", err.Error())
+	assert.ErrorIs(t, err, stepFailure)
+	assert.ErrorIs(t, err, restoreErr)
+}

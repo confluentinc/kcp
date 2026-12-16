@@ -1,0 +1,75 @@
+# Fixture for the static-to-dynamic conversion tests: the route-conversion e2e
+# gateway (integration-tests/route-conversion/testdata/manifests/templates/
+# gateway-route-conversion.yaml) with its placeholders filled in and its route
+# made static on the source domain, as the s2d e2e reset leaves it: host (SNI)
+# broker identification, client TLS, and swap auth to the destination pre-staged
+# under security.cluster.destination-domain.
+apiVersion: platform.confluent.io/v1beta1
+kind: Gateway
+metadata:
+  name: gateway
+  namespace: confluent
+spec:
+  replicas: 2
+  image:
+    application: confluentinc/cpc-gateway:1.0.0
+    init: confluentinc/confluent-init-container:3.0.0
+    pullPolicy: IfNotPresent
+  configId: rc-initial
+  hotReload:
+    enabled: true
+  secretStores:
+    - name: file-store
+      provider:
+        type: File
+        configSecretRef: file-store-config
+        clientCredentialsRef: file-store-noauth-credentials
+  streamingDomains:
+    - name: source-domain
+      type: kafka
+      kafkaCluster:
+        bootstrapServers:
+          - id: SOURCE
+            endpoint: PLAINTEXT://source-kafka:9092
+        nodeIdRanges:
+          - name: pool-1
+            start: 0
+            end: 5
+    - name: destination-domain
+      type: kafka
+      kafkaCluster:
+        bootstrapServers:
+          - id: DESTINATION
+            endpoint: SASL_SSL://destination-kafka:9093
+            tls:
+              secretRef: destination-kafka-tls
+        nodeIdRanges:
+          - name: pool-1
+            start: 0
+            end: 5
+  routes:
+    - name: migration-route
+      endpoint: bootstrap.gw.local:9595
+      brokerIdentificationStrategy:
+        type: host
+        pattern: "broker$(nodeId).gw.local"
+      mode: static
+      streamingDomain:
+        name: source-domain
+        bootstrapServerId: SOURCE
+      security:
+        client:
+          authentication:
+            type: none
+          tls:
+            secretRef: client-tls
+        cluster:
+          source-domain:
+            auth: passthrough
+          destination-domain:
+            auth: swap
+            secretStore: file-store
+            authentication:
+              type: plain
+              jaasConfigPassThrough:
+                secretRef: plain-jaas

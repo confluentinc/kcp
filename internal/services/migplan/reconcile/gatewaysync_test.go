@@ -234,3 +234,39 @@ func TestGatewaySyncConvert(t *testing.T) {
 		}
 	})
 }
+
+func TestGatewaySync_StaticToDynamicAlreadyDone(t *testing.T) {
+	t.Run("nothing to do, cannot tell", func(t *testing.T) {
+		gw := canonicalS2DGateway(t, nil)
+		if p := s2dPlan(gw); !p.NothingToDo {
+			t.Fatalf("fixture must be nothing to do without the verdict, got %+v", p.Report)
+		}
+		gw.Sync = testSync(SyncCannotTell)
+		p := s2dPlan(gw)
+		if !p.Report.Refused() || p.NothingToDo {
+			t.Fatalf("a completed conversion must be refused on cannot tell, got %+v", p)
+		}
+		if d := mustSyncPrecondition(t, p).Detail; !strings.HasSuffix(d, "this plan treats the conversion as already done") {
+			t.Fatalf("Detail = %q", d)
+		}
+	})
+	t.Run("convertible, cannot tell is advisory", func(t *testing.T) {
+		gw := s2dGateway(t, nil)
+		gw.Sync = testSync(SyncCannotTell)
+		p := s2dPlan(gw)
+		if p.Report.Refused() || p.Artifacts == nil || !p.Report.ConvertToDynamic {
+			t.Fatalf("a conversion from scratch must not be refused on cannot tell, got %+v", p.Report)
+		}
+		if pc := mustSyncPrecondition(t, p); !pc.Skipped {
+			t.Fatalf("pod check = %+v, want a skip", pc)
+		}
+	})
+	t.Run("convertible, out of sync", func(t *testing.T) {
+		gw := s2dGateway(t, nil)
+		gw.Sync = testSync(SyncOutOfSync)
+		p := s2dPlan(gw)
+		if !p.Report.Refused() || p.Report.ConvertToDynamic || p.Artifacts != nil {
+			t.Fatalf("out of sync must refuse the conversion, got %+v", p)
+		}
+	})
+}

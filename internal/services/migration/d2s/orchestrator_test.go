@@ -71,7 +71,7 @@ func TestD2SOrchestrator_Execute_WalksEveryStepFromUninitialized(t *testing.T) {
 func TestD2SOrchestrator_Execute_RefusedReconcilePlanFailsAndStaysUninitialized(t *testing.T) {
 	rec := &patchRecorder{}
 	run := newTestRun(rec.service(), cleanWorld().deps())
-	res := &migplan.Result{Mode: "convert", Refused: true, Reasons: []string{"orders: its mirror is ACTIVE, not promoted"}}
+	res := &migplan.Result{Mode: "convert-to-static", Refused: true, Reasons: []string{"orders: its mirror is ACTIVE, not promoted"}}
 
 	err := run.execute(context.Background(), res)
 
