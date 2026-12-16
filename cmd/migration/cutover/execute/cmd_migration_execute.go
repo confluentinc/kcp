@@ -101,7 +101,7 @@ func newMigrationExecuteCmd(deps executorDependencies) *cobra.Command {
 	// zero value — meaningful for all of these — is not confused with "unset".
 	cmd.Flags().IntVar(&lagThresholdOverride, "lag-threshold", 0, "Override policies.lagThreshold (staticMigration, dynamicMigration, reversibleStaticMigration): per-topic replication lag (the sum of that topic's partition lags) tolerated before fencing. Every selected topic must be at or below it; 0 means fully caught up. For reversibleStaticMigration, the lag is read from the mirror topics on the cluster being made writable.")
 	cmd.Flags().IntVar(&promoteBatchSizeOverride, "promote-batch-size", 0, "Override policies.promoteBatchSize (staticMigration, dynamicMigration): max mirror topics promoted per batch. 0 promotes all at once.")
-	cmd.Flags().DurationVar(&rolloutTimeoutOverride, "rollout-timeout", 0, fmt.Sprintf("Override policies.rolloutTimeout (all migration types): max wait for the operator to report the gateway Ready, and for the replaced gateway pods to be gone, during fence and switchover (e.g. 10m). 0 means no deadline, but a replaced pod stuck more than %ds past its termination deadline still fails the wait.", int(gateway.ReplacedPodOverdueMargin/time.Second)))
+	cmd.Flags().DurationVar(&rolloutTimeoutOverride, "rollout-timeout", 0, fmt.Sprintf("Override policies.rolloutTimeout (all migration types): max wait for the operator to report the gateway Ready, and for the replaced gateway pods to be gone, during fence and switchover (e.g. 10m). 0 means no deadline, but a replaced pod stuck more than %ds past its termination deadline still fails the wait, and so does a Ready gateway pod that does not answer for %d minutes.", int(gateway.ReplacedPodOverdueMargin/time.Second), int(gateway.ReadyPodSilentMargin/time.Minute)))
 	cmd.Flags().DurationVar(&detectUnroutedProducersDurationOverride, "detect-unrouted-producers-duration", 0, "Override policies.detectUnroutedProducersDuration (staticMigration, dynamicMigration): window to monitor source offsets after fencing for producers bypassing the gateway. 0 skips the check; minimum 10s when set.")
 	cmd.Flags().DurationVar(&consumerOffsetSyncDrainDurationOverride, "consumer-offset-sync-drain-duration", 0, "Override policies.consumerOffsetSyncDrainDuration (staticMigration and reversibleStaticMigration): wait after fencing before disabling the link's consumer offset sync. Has no effect unless consumerOffsetSync.pause is set. 0 means no wait.")
 	cmd.Flags().DurationVar(&hotReloadTimeoutOverride, "hot-reload-timeout", 0, fmt.Sprintf("Override policies.hotReloadTimeout (all migration types): max wait for every gateway pod to report the new config revision when the gateway supports hot-reload. Unlike --rollout-timeout this is never unbounded: a hot-reload moves no Kubernetes signal, so 0 uses the built-in %ds budget rather than waiting forever.", int(gateway.DefaultHotReloadTimeout/time.Second)))
@@ -255,6 +255,11 @@ func executePlan(
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Route conversion completed: %s — nothing to do: the route is already static on its target domain\n", config.MigrationId)
 			return nil
 		}
+		if t == manifest.MigrationTypeStaticToDynamic {
+			slog.Info("nothing to do: the route is already dynamic on its source domain", "migration_id", config.MigrationId)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Route conversion completed: %s — nothing to do: the route is already dynamic on its source domain\n", config.MigrationId)
+			return nil
+		}
 		slog.Info("nothing to do: no topic in the migration still needs migrating", "migration_id", config.MigrationId)
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Migration completed: %s — nothing to do: no topic in it still needs migrating\n", config.MigrationId)
 		return nil
@@ -265,6 +270,8 @@ func executePlan(
 		return runDynamicBranch(cmd, g, config, reconcileResult, deps)
 	case manifest.MigrationTypeDynamicToStatic:
 		return runConvertBranch(cmd, g, config, reconcileResult, deps)
+	case manifest.MigrationTypeStaticToDynamic:
+		return runToDynamicBranch(cmd, g, config, reconcileResult, deps)
 	case manifest.MigrationTypeStatic:
 		return runStaticBranch(cmd, g, config, reconcileResult, deps)
 	case manifest.MigrationTypeReversibleStatic:
@@ -283,7 +290,9 @@ func planModeFor(t manifest.MigrationType) reconcile.PlanMode {
 	case manifest.MigrationTypeDynamic:
 		return reconcile.ModeDynamic
 	case manifest.MigrationTypeDynamicToStatic:
-		return reconcile.ModeConvert
+		return reconcile.ModeConvertToStatic
+	case manifest.MigrationTypeStaticToDynamic:
+		return reconcile.ModeConvertToDynamic
 	case manifest.MigrationTypeReversibleStatic:
 		return reconcile.ModeReversibleStatic
 	}
@@ -328,11 +337,11 @@ func bindEnvAndMarkDerived(cmd *cobra.Command, _ []string) error {
 var policyFlagTypes = map[string][]manifest.MigrationType{
 	"lag-threshold":                       {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic, manifest.MigrationTypeReversibleStatic},
 	"promote-batch-size":                  {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic},
-	"rollout-timeout":                     {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic, manifest.MigrationTypeDynamicToStatic, manifest.MigrationTypeReversibleStatic},
+	"rollout-timeout":                     {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic, manifest.MigrationTypeDynamicToStatic, manifest.MigrationTypeStaticToDynamic, manifest.MigrationTypeReversibleStatic},
 	"detect-unrouted-producers-duration":  {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic},
 	"consumer-offset-sync-drain-duration": {manifest.MigrationTypeStatic, manifest.MigrationTypeReversibleStatic},
-	"hot-reload-timeout":                  {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic, manifest.MigrationTypeDynamicToStatic, manifest.MigrationTypeReversibleStatic},
-	"gateway-config-port":                 {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic, manifest.MigrationTypeDynamicToStatic, manifest.MigrationTypeReversibleStatic},
+	"hot-reload-timeout":                  {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic, manifest.MigrationTypeDynamicToStatic, manifest.MigrationTypeStaticToDynamic, manifest.MigrationTypeReversibleStatic},
+	"gateway-config-port":                 {manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic, manifest.MigrationTypeDynamicToStatic, manifest.MigrationTypeStaticToDynamic, manifest.MigrationTypeReversibleStatic},
 	"detect-unrouted-commits-duration":    {manifest.MigrationTypeDynamicToStatic},
 	"offset-sync-concurrency":             {manifest.MigrationTypeDynamicToStatic, manifest.MigrationTypeReversibleStatic},
 }
@@ -421,6 +430,12 @@ func applyPolicyOverrides(cmd *cobra.Command, g *manifest.GatewayMigration) erro
 		}
 		if changed("offset-sync-concurrency") {
 			p.OffsetSyncConcurrency = offsetSyncConcurrencyOverride
+		}
+		overrideCommon(cmd, &p.CommonPolicies)
+	case manifest.MigrationTypeStaticToDynamic:
+		p := &g.Spec.StaticToDynamicConversion.Policies
+		if changed("rollout-timeout") {
+			p.RolloutTimeout = rolloutTimeoutOverride
 		}
 		overrideCommon(cmd, &p.CommonPolicies)
 	case manifest.MigrationTypeReversibleStatic:

@@ -23,7 +23,7 @@ global_job_config:
     commands:
       - sem-version node 24.6.0
       - npm install -g yarn@1.22.22
-      - sem-version go 1.26.11
+      - sem-version go 1.26.12
       - export "GOPATH=$(go env GOPATH)"
       - export "SEMAPHORE_GIT_DIR=${GOPATH}/src/github.com/confluentinc/${SEMAPHORE_PROJECT_NAME}"
       - export "PATH=${GOPATH}/bin:${PATH}"
@@ -290,7 +290,7 @@ blocks:
           value: 'ghcr.io/aquasecurity/trivy-db,public.ecr.aws/aquasecurity/trivy-db'
       prologue:
         commands:
-          - sem-version go 1.26.11
+          - sem-version go 1.26.12
           - export "GOPATH=$(go env GOPATH)"
           - export "SEMAPHORE_GIT_DIR=${GOPATH}/src/github.com/confluentinc/${SEMAPHORE_PROJECT_NAME}"
           - export "PATH=${GOPATH}/bin:${PATH}"
@@ -679,6 +679,76 @@ blocks:
             - bash integration-tests/lib/dump-diagnostics.sh kcp-e2e-reversible-static confluent integration-tests/reversible-static/.reports/diagnostics
             - '[ -d integration-tests/reversible-static/.reports ] && artifact push job integration-tests/reversible-static/.reports --destination "reversible-static-reports" || true'
             - make test-reversible-static-teardown
+        on_pass:
+          commands:
+            - cache store minikube-cache ~/.minikube/cache/
+
+  - name: 'integration: static-to-dynamic e2e'
+    dependencies: ['resolve frontend dependencies', 'resolve go dependencies']
+    task:
+      agent:
+        machine:
+          # As the route-conversion block: two CP Kafka clusters + gateway JVMs +
+          # operator, plus the client JVMs in the runner pod; setup.sh sizes
+          # minikube at 12 GiB / 4 CPU.
+          type: s1-prod-ubuntu24-04-amd64-2
+      env_vars:
+        # GCP workload-identity federation and the same licence as the
+        # route-conversion block, read from GCP Secret Manager by setup.sh
+        # (../lib/cp-e2e-env.sh) and never materialised in the pipeline.
+        - name: PROJECT_ID
+          value: "kcp-prod"
+        - name: PROJECT_NUMBER
+          value: "118281707876"
+        - name: POOL_ID
+          value: "kcp-idp-pool"
+        - name: PROVIDER_ID
+          value: "kcp-idp-provider"
+        - name: SERVICE_ACCOUNT_EMAIL
+          value: "semaphore-kcp@kcp-prod.iam.gserviceaccount.com"
+        - name: GATEWAY_LICENSE_GCP_SECRET
+          value: "kcp-gateway-license"
+      prologue:
+        commands:
+          # Minikube + a K8s-1.30 kubectl are not pre-installed (same as the other e2e blocks).
+          - curl -LO https://storage.googleapis.com/minikube/releases/v1.35.0/minikube-linux-amd64
+          - sudo install minikube-linux-amd64 /usr/local/bin/minikube
+          - curl -LO "https://dl.k8s.io/release/v1.30.0/bin/linux/amd64/kubectl"
+          - sudo install kubectl /usr/local/bin/kubectl
+          - command -v helm >/dev/null 2>&1 || (curl -fsSL https://raw.githubusercontent.com/helm/helm/v3.16.4/scripts/get-helm-3 | DESIRED_VERSION=v3.16.4 bash)
+          - command -v gcloud >/dev/null 2>&1 || curl https://sdk.cloud.google.com | bash -s -- --disable-prompts
+          - export PATH="${HOME}/google-cloud-sdk/bin:${PATH}"
+          - export POOL_URI="projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/${POOL_ID}/providers/${PROVIDER_ID}"
+          - echo "${SEMAPHORE_OIDC_TOKEN}" > /tmp/oidc_token
+          - gcloud iam workload-identity-pools create-cred-config "${POOL_URI}" --service-account="${SERVICE_ACCOUNT_EMAIL}" --output-file="${HOME}/semaphore/creds.json" --credential-source-file=/tmp/oidc_token --credential-source-type="text"
+          - export GOOGLE_APPLICATION_CREDENTIALS="${HOME}/semaphore/creds.json"
+          - gcloud auth login --cred-file="${HOME}/semaphore/creds.json" --project="${PROJECT_ID}"
+          - cache restore minikube-cache
+      jobs:
+        # One job per gateway mode, run in parallel on separate agents;
+        # GATEWAY_MODE selects the mode for setup, run and teardown alike. The
+        # conversion rolls the gateway pods in both; the modes prove kcp
+        # confirms it with hot reload on and off.
+        - name: 'static-to-dynamic e2e'
+          matrix:
+            - env_var: GATEWAY_MODE
+              values: ['hot-reload', 'rollout']
+          commands:
+            - cache restore frontend-dependencies
+            - cache restore go-mod-cache
+            - cache restore go-build-cache
+            - cd cmd/ui/frontend && yarn install && yarn build && cd -
+            - make test-static-to-dynamic-setup
+            - make test-static-to-dynamic-run
+      epilogue:
+        always:
+          commands:
+            # The per-test evidence (manifests, kcp's full output, client logs and
+            # the delivery verdict), plus the operator, gateway and canary evidence
+            # the tests do not capture, for a failed run.
+            - bash integration-tests/lib/dump-diagnostics.sh "kcp-e2e-s2d-${GATEWAY_MODE}" confluent "integration-tests/static-to-dynamic/.reports/${GATEWAY_MODE}/diagnostics"
+            - '[ -d integration-tests/static-to-dynamic/.reports ] && artifact push job integration-tests/static-to-dynamic/.reports --destination "static-to-dynamic-reports-${GATEWAY_MODE}" || true'
+            - make test-static-to-dynamic-teardown
         on_pass:
           commands:
             - cache store minikube-cache ~/.minikube/cache/

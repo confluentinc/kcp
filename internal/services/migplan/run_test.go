@@ -29,14 +29,21 @@ func gm(name, target string, tgs []manifest.TopicGroupEntry) *manifest.GatewayMi
 // asConversion turns g into a dynamicToStaticConversion on the same route.
 func asConversion(g *manifest.GatewayMigration) {
 	route := g.Spec.DeclaredRoute()
-	g.Spec.StaticMigration, g.Spec.DynamicMigration = nil, nil
+	g.Spec.StaticMigration, g.Spec.DynamicMigration, g.Spec.StaticToDynamicConversion = nil, nil, nil
 	g.Spec.DynamicToStaticConversion = &manifest.DynamicToStaticConversion{Route: route}
+}
+
+// asS2DConversion turns g into a staticToDynamicConversion on the same route.
+func asS2DConversion(g *manifest.GatewayMigration) {
+	route := g.Spec.DeclaredRoute()
+	g.Spec.StaticMigration, g.Spec.DynamicMigration, g.Spec.DynamicToStaticConversion = nil, nil, nil
+	g.Spec.StaticToDynamicConversion = &manifest.StaticToDynamicConversion{Route: route}
 }
 
 // asStatic turns g into a staticMigration with the same route and topic group.
 func asStatic(g *manifest.GatewayMigration) {
 	route, tg := g.Spec.DeclaredRoute(), g.Spec.DeclaredTopicGroup()
-	g.Spec.DynamicMigration, g.Spec.DynamicToStaticConversion = nil, nil
+	g.Spec.DynamicMigration, g.Spec.DynamicToStaticConversion, g.Spec.StaticToDynamicConversion = nil, nil, nil
 	g.Spec.StaticMigration = &manifest.StaticMigration{Route: route, TopicGroup: tg}
 }
 
@@ -431,13 +438,19 @@ func TestBuildReconcileInput_TypePerSection(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, reconcile.TypeDynamicToStatic, in.Type)
 	require.Empty(t, in.Topics, "a conversion carries no topic selection")
+
+	asS2DConversion(g)
+	in, err = buildReconcileInput(g)
+	require.NoError(t, err)
+	require.Equal(t, reconcile.TypeStaticToDynamic, in.Type)
+	require.Empty(t, in.Topics, "a conversion carries no topic selection")
 }
 
 func TestBuildReconcileInput_NoDeclaredTypeErrors(t *testing.T) {
 	g := gm("migration-route", "cc", []manifest.TopicGroupEntry{{Topics: strs("t1")}})
 	g.Spec.DynamicMigration = nil
 	_, err := buildReconcileInput(g)
-	require.ErrorContains(t, err, "exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion")
+	require.ErrorContains(t, err, "exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion, staticToDynamicConversion")
 }
 
 // TestBuildGatewaySourcePodCheck: the pod check is wired only when asked for,
@@ -716,4 +729,13 @@ func TestNewResult_CarriesReversal(t *testing.T) {
 	assert.Same(t, rev, r.Reversal)
 	assert.Equal(t, reconcile.ModeReversibleStatic, r.Mode)
 	assert.Nil(t, newResult(&reconcile.Plan{Mode: reconcile.ModeStatic}).Reversal)
+}
+
+func TestNewResult_CarriesRestoreRoute(t *testing.T) {
+	plan := &reconcile.Plan{Mode: reconcile.ModeConvertToDynamic, Artifacts: &reconcile.Artifacts{
+		SwitchoverRules: []byte("route: converted\n"), RestoreRoute: []byte("route: start\n"), RollbackAllowed: true}}
+	r := newResult(plan)
+	if r.RestoreRouteYAML != "route: start\n" || r.SwitchoverYAML != "route: converted\n" || r.Mode != reconcile.ModeConvertToDynamic {
+		t.Errorf("result = %+v", r)
+	}
 }

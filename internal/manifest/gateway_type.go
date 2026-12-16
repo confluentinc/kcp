@@ -12,14 +12,15 @@ import (
 // modes. Mapping to the state-machine packages: STATIC is AAO
 // (internal/services/migration), DYNAMIC is TBM
 // (internal/services/migration/tbm), DYNAMIC_TO_STATIC is d2s
-// (internal/services/migration/d2s). REVERSIBLE_STATIC has no state machine
-// yet: it reconciles and dry-runs only.
+// (internal/services/migration/d2s), STATIC_TO_DYNAMIC is s2d, and
+// REVERSIBLE_STATIC is rs (internal/services/migration/rs).
 type MigrationType string
 
 const (
 	MigrationTypeStatic           MigrationType = "STATIC"
 	MigrationTypeDynamic          MigrationType = "DYNAMIC"
 	MigrationTypeDynamicToStatic  MigrationType = "DYNAMIC_TO_STATIC"
+	MigrationTypeStaticToDynamic  MigrationType = "STATIC_TO_DYNAMIC"
 	MigrationTypeReversibleStatic MigrationType = "REVERSIBLE_STATIC"
 )
 
@@ -28,12 +29,13 @@ const (
 	SectionStaticMigration           = "staticMigration"
 	SectionDynamicMigration          = "dynamicMigration"
 	SectionDynamicToStaticConversion = "dynamicToStaticConversion"
+	SectionStaticToDynamicConversion = "staticToDynamicConversion"
 	SectionReversibleStaticMigration = "reversibleStaticMigration"
 )
 
 // sectionKeys is in canonical order; a new section goes last, so messages that
 // list the older sections keep their prefix.
-var sectionKeys = []string{SectionStaticMigration, SectionDynamicMigration, SectionDynamicToStaticConversion, SectionReversibleStaticMigration}
+var sectionKeys = []string{SectionStaticMigration, SectionDynamicMigration, SectionDynamicToStaticConversion, SectionStaticToDynamicConversion, SectionReversibleStaticMigration}
 
 // NoSectionDeclaredError is the error for a manifest that declares no single
 // migration section.
@@ -50,6 +52,8 @@ func (t MigrationType) SectionKey() string {
 		return SectionDynamicMigration
 	case MigrationTypeDynamicToStatic:
 		return SectionDynamicToStaticConversion
+	case MigrationTypeStaticToDynamic:
+		return SectionStaticToDynamicConversion
 	case MigrationTypeReversibleStatic:
 		return SectionReversibleStaticMigration
 	}
@@ -108,7 +112,9 @@ type CommonPolicies struct {
 type StaticPolicies struct {
 	LagThreshold     int `yaml:"lagThreshold,omitempty" json:"lagThreshold,omitempty"`
 	PromoteBatchSize int `yaml:"promoteBatchSize,omitempty" json:"promoteBatchSize,omitempty"`
-	// RolloutTimeout bounds the gateway rollout. 0 means no deadline.
+	// RolloutTimeout bounds the gateway rollout. 0 means no deadline, except
+	// that a replaced pod stuck past its termination deadline, or a Ready pod
+	// that stays silent on /config, still fails the wait.
 	RolloutTimeout time.Duration `yaml:"rolloutTimeout,omitempty" json:"rolloutTimeout,omitempty"`
 	// DetectUnroutedProducersDuration opts in to the pre-switchover unrouted
 	// producer check; a detected increase aborts before switchover. 0 SKIPS the
@@ -126,7 +132,9 @@ type StaticPolicies struct {
 type DynamicPolicies struct {
 	LagThreshold     int `yaml:"lagThreshold,omitempty" json:"lagThreshold,omitempty"`
 	PromoteBatchSize int `yaml:"promoteBatchSize,omitempty" json:"promoteBatchSize,omitempty"`
-	// RolloutTimeout bounds the gateway rollout. 0 means no deadline.
+	// RolloutTimeout bounds the gateway rollout. 0 means no deadline, except
+	// that a replaced pod stuck past its termination deadline, or a Ready pod
+	// that stays silent on /config, still fails the wait.
 	RolloutTimeout time.Duration `yaml:"rolloutTimeout,omitempty" json:"rolloutTimeout,omitempty"`
 	// DetectUnroutedProducersDuration is the verify_fence monitoring window.
 	// 0 SKIPS the check; when set the minimum is 10s.
@@ -137,7 +145,9 @@ type DynamicPolicies struct {
 // DynamicToStaticPolicies are the execute-time knobs of a dynamic-to-static
 // route conversion.
 type DynamicToStaticPolicies struct {
-	// RolloutTimeout bounds the gateway rollout. 0 means no deadline.
+	// RolloutTimeout bounds the gateway rollout. 0 means no deadline, except
+	// that a replaced pod stuck past its termination deadline, or a Ready pod
+	// that stays silent on /config, still fails the wait.
 	RolloutTimeout time.Duration `yaml:"rolloutTimeout,omitempty" json:"rolloutTimeout,omitempty"`
 	// DetectUnroutedCommitsDuration is the gap between the two post-fence committed-offset snapshots,
 	// to catch a consumer committing to the source directly. 0 SKIPS the check; minimum 10s.
@@ -160,6 +170,17 @@ func effectiveOffsetSyncConcurrency(n int) int {
 		return DefaultOffsetSyncConcurrency
 	}
 	return n
+}
+
+// StaticToDynamicPolicies are the execute-time knobs of a static-to-dynamic
+// route conversion. It has no detection windows, no offset sync and no topic
+// selection: the conversion only rewrites the route.
+type StaticToDynamicPolicies struct {
+	// RolloutTimeout bounds the gateway rollout. 0 means no deadline, except
+	// that a replaced pod stuck past its termination deadline, or a Ready pod
+	// that stays silent on /config, still fails the wait.
+	RolloutTimeout time.Duration `yaml:"rolloutTimeout,omitempty" json:"rolloutTimeout,omitempty"`
+	CommonPolicies `yaml:",inline"`
 }
 
 // StaticMigration migrates topics across a static route (AAO): every selected
@@ -187,6 +208,14 @@ type DynamicMigration struct {
 type DynamicToStaticConversion struct {
 	Route    RouteRef                `yaml:"route" json:"route"`
 	Policies DynamicToStaticPolicies `yaml:"policies,omitempty" json:"policies,omitempty"`
+}
+
+// StaticToDynamicConversion converts a static route to a dynamic route over the
+// route's current streaming domain and Route.TargetStreamingDomain, so topics can
+// then migrate incrementally. It selects no topics and moves no data.
+type StaticToDynamicConversion struct {
+	Route    RouteRef                `yaml:"route" json:"route"`
+	Policies StaticToDynamicPolicies `yaml:"policies,omitempty" json:"policies,omitempty"`
 }
 
 // ReversibleStreamingDomain pins a gateway streaming domain to the cluster it
@@ -288,6 +317,9 @@ func (s GatewaySpec) setSections() []string {
 	if s.DynamicToStaticConversion != nil {
 		set = append(set, SectionDynamicToStaticConversion)
 	}
+	if s.StaticToDynamicConversion != nil {
+		set = append(set, SectionStaticToDynamicConversion)
+	}
 	if s.ReversibleStaticMigration != nil {
 		set = append(set, SectionReversibleStaticMigration)
 	}
@@ -308,6 +340,8 @@ func (s GatewaySpec) MigrationType() MigrationType {
 		return MigrationTypeDynamic
 	case s.DynamicToStaticConversion != nil:
 		return MigrationTypeDynamicToStatic
+	case s.StaticToDynamicConversion != nil:
+		return MigrationTypeStaticToDynamic
 	case s.ReversibleStaticMigration != nil:
 		return MigrationTypeReversibleStatic
 	}
@@ -325,6 +359,8 @@ func (s GatewaySpec) DeclaredRoute() RouteRef {
 		return s.DynamicMigration.Route
 	case MigrationTypeDynamicToStatic:
 		return s.DynamicToStaticConversion.Route
+	case MigrationTypeStaticToDynamic:
+		return s.StaticToDynamicConversion.Route
 	case MigrationTypeReversibleStatic:
 		m := s.ReversibleStaticMigration
 		return RouteRef{Name: m.Route.Name, TargetStreamingDomain: m.WritableOn}
@@ -342,6 +378,8 @@ func (s GatewaySpec) DeclaredCommonPolicies() CommonPolicies {
 		return s.DynamicMigration.Policies.CommonPolicies
 	case MigrationTypeDynamicToStatic:
 		return s.DynamicToStaticConversion.Policies.CommonPolicies
+	case MigrationTypeStaticToDynamic:
+		return s.StaticToDynamicConversion.Policies.CommonPolicies
 	case MigrationTypeReversibleStatic:
 		return s.ReversibleStaticMigration.Policies.CommonPolicies
 	}
@@ -384,6 +422,8 @@ func (s GatewaySpec) ValidatePolicies() []error {
 		return s.DynamicMigration.Policies.Validate("spec." + SectionDynamicMigration + ".policies")
 	case MigrationTypeDynamicToStatic:
 		return s.DynamicToStaticConversion.Policies.Validate("spec." + SectionDynamicToStaticConversion + ".policies")
+	case MigrationTypeStaticToDynamic:
+		return s.StaticToDynamicConversion.Policies.Validate("spec." + SectionStaticToDynamicConversion + ".policies")
 	case MigrationTypeReversibleStatic:
 		return s.ReversibleStaticMigration.Policies.Validate("spec." + SectionReversibleStaticMigration + ".policies")
 	}
@@ -400,6 +440,8 @@ func (s GatewaySpec) PolicyLogArgs() []any {
 		return s.DynamicMigration.Policies.LogArgs()
 	case MigrationTypeDynamicToStatic:
 		return s.DynamicToStaticConversion.Policies.LogArgs()
+	case MigrationTypeStaticToDynamic:
+		return s.StaticToDynamicConversion.Policies.LogArgs()
 	case MigrationTypeReversibleStatic:
 		return s.ReversibleStaticMigration.Policies.LogArgs()
 	}
@@ -438,6 +480,10 @@ func (p DynamicToStaticPolicies) LogArgs() []any {
 		"detect_unrouted_commits_duration", p.DetectUnroutedCommitsDuration,
 		"offset_sync_concurrency", p.EffectiveOffsetSyncConcurrency(),
 	}, p.logArgs()...)
+}
+
+func (p StaticToDynamicPolicies) LogArgs() []any {
+	return append([]any{"rollout_timeout", p.RolloutTimeout}, p.logArgs()...)
 }
 
 func (p ReversibleStaticPolicies) LogArgs() []any {
@@ -540,6 +586,11 @@ func (p ReversibleStaticPolicies) Validate(path string) []error {
 		errs = append(errs, fmt.Errorf("%s.consumerOffsetSyncDrainDuration: must not be negative (0 means no wait)", path))
 	}
 	return append(errs, p.validate(path)...)
+}
+
+// Validate checks the static-to-dynamic conversion policies.
+func (p StaticToDynamicPolicies) Validate(path string) []error {
+	return append(validateRollout(path, p.RolloutTimeout), p.validate(path)...)
 }
 
 func validateOffsetSyncConcurrency(path string, n int) []error {
@@ -711,6 +762,11 @@ func (s GatewaySpec) validateSection() []error {
 	case MigrationTypeDynamicToStatic:
 		p := "spec." + SectionDynamicToStaticConversion
 		m := s.DynamicToStaticConversion
+		errs = append(errs, validateRouteRef(p+".route", m.Route)...)
+		errs = append(errs, m.Policies.Validate(p+".policies")...)
+	case MigrationTypeStaticToDynamic:
+		p := "spec." + SectionStaticToDynamicConversion
+		m := s.StaticToDynamicConversion
 		errs = append(errs, validateRouteRef(p+".route", m.Route)...)
 		errs = append(errs, m.Policies.Validate(p+".policies")...)
 	case MigrationTypeReversibleStatic:

@@ -104,7 +104,8 @@ type ConfigWaitOptions struct {
 	// drives a rollout to completion. Ctrl-C ends kcp with the gateway as it is
 	// (fenced, if the fence was applied) and a re-run continues from there. A
 	// replaced pod overdue past its deletion deadline by ReplacedPodOverdueMargin
-	// fails the wait whatever this timeout.
+	// fails the wait whatever this timeout, and so does a Ready pod that has not
+	// answered GET /config for ReadyPodSilentMargin.
 	RollTimeout time.Duration
 
 	OnProgress func(ConfigWaitProgress)
@@ -119,11 +120,7 @@ func (s *K8sService) WaitForGatewayConfigID(ctx context.Context, namespace, gate
 	}
 
 	pods := clientset.CoreV1().Pods(namespace)
-	probe := func(ctx context.Context, endpoint GatewayPodEndpoint) (ProbeResult, error) {
-		ctx, cancel := context.WithTimeout(ctx, configProbeRequestTimeout)
-		defer cancel()
-		return probeGatewayConfig(ctx, pods, endpoint.Name, opts.Port)
-	}
+	probe := k8sConfigProber(pods, opts.Port, configProbeRequestTimeout)
 
 	return waitForGatewayConfigID(ctx, clientset, probe, namespace, gatewayName, opts)
 }
@@ -200,10 +197,33 @@ func waitForGatewayConfigID(ctx context.Context, clientset kubernetes.Interface,
 		return time.Since(start) >= hotReloadTimeout
 	}
 
+	// budgetDeadline is when the currently-observed mechanism's budget ends, and
+	// false when that budget is unbounded (a roll with no RollTimeout).
+	budgetDeadline := func() (time.Time, bool) {
+		if mechanism == MechanismPodRoll {
+			if opts.RollTimeout <= 0 {
+				return time.Time{}, false
+			}
+			return start.Add(opts.RollTimeout), true
+		}
+		return start.Add(hotReloadTimeout), true
+	}
+
 	// Retained for the timeout message, which reports counts rather than pod
 	// identities.
 	var lastProgress ConfigWaitProgress
 
+	// lastUnanswered names the pod that did not yield a configId on the most
+	// recent pass, and why. The timeout message carries it: without it, a hung pod
+	// reads the same as a change CFK rejected.
+	var lastUnanswered string
+
+	// silent tracks how long each Ready pod has gone without answering GET
+	// /config. A pod silent for readyPodSilentMargin fails the wait whatever the
+	// budget: on a roll with no RollTimeout it would otherwise wait forever.
+	silent := newSilentPods()
+
+poll:
 	for !budgetExpired() {
 		select {
 		case <-ctx.Done():
@@ -225,6 +245,8 @@ func waitForGatewayConfigID(ctx context.Context, clientset kubernetes.Interface,
 			return overdueError(namespace, pod, by)
 		}
 		endpoints := podsToEndpoints(gatewayPods)
+		// A pod that left, or is no longer Ready, restarts its clock if it comes back.
+		silent.keepOnly(endpoints)
 
 		dep, err := resolveGatewayDeployment(ctx, clientset, namespace, gatewayName)
 		if err != nil {
@@ -251,23 +273,66 @@ func waitForGatewayConfigID(ctx context.Context, clientset kubernetes.Interface,
 				"generation", dep.Generation, "rollTimeout", opts.RollTimeout)
 		}
 
+		// Counted over every endpoint before any probe runs, so a pass the budget
+		// cuts short still reports the cluster as it is, not as far as it got.
 		readyCount := 0
-		atWant := 0
-		absentCount := 0
 		terminatingCount := 0
 		for _, endpoint := range endpoints {
 			if endpoint.Terminating {
 				terminatingCount++
 			}
+			if endpoint.Ready {
+				readyCount++
+			}
+		}
+		atWant := 0
+		absentCount := 0
+		unanswered := ""
+
+		// progress is this pass's observations as they stand now.
+		progress := func(converged bool) ConfigWaitProgress {
+			return ConfigWaitProgress{
+				Want:            want,
+				PodsTotal:       len(endpoints),
+				PodsReady:       readyCount,
+				PodsAtWant:      atWant,
+				PodsTerminating: terminatingCount,
+				RolloutComplete: rolloutComplete,
+				Mechanism:       mechanism,
+				Elapsed:         time.Since(start),
+				Converged:       converged,
+			}
+		}
+
+		for _, endpoint := range endpoints {
 			// Not-ready pods are not probed: a pod still starting has nothing
 			// meaningful to report, and requiring it would deadlock a roll.
 			if !endpoint.Ready {
 				continue
 			}
-			readyCount++
 
-			result, err := probe(ctx, endpoint)
+			// Probes run one after another and each may hang for the full
+			// request timeout, so a pass can outlast the budget. Cap each probe at
+			// what is left of it.
+			probeCtx, cancelProbe := ctx, context.CancelFunc(func() {})
+			if deadline, bounded := budgetDeadline(); bounded {
+				probeCtx, cancelProbe = context.WithDeadline(ctx, deadline)
+			}
+			result, err := probe(probeCtx, endpoint)
+			// Read before cancelProbe, which ends probeCtx whatever happened.
+			budgetEnded := probeCtx.Err() != nil
+			cancelProbe()
 			if err != nil {
+				// Only the budget ended, mid-probe, with the caller's context still
+				// live: report it as the timeout it is. A per-request timeout comes
+				// back as ProbeUnreachable (probeVerdict) and the wait keeps polling.
+				if ctx.Err() == nil && budgetEnded {
+					lastUnanswered = fmt.Sprintf("%s did not answer GET %s before the wait ended", endpoint.Name, GatewayConfigEndpointPath)
+					lastProgress = progress(false)
+					break poll
+				}
+				// Anything else abandons the wait: the caller's own context ended, or
+				// the prober failed outright.
 				return fmt.Errorf("failed to probe the gateway config endpoint: %w", err)
 			}
 
@@ -279,14 +344,19 @@ func waitForGatewayConfigID(ctx context.Context, clientset kubernetes.Interface,
 				// mixed-image roll is in progress — an image change is itself a
 				// rolling change — and the pods still coming up may well serve it.
 				absentCount++
+				silent.markAnswered(endpoint.Name)
 				slog.Debug("gateway pod does not serve the config endpoint", "pod", endpoint.Name, "addr", result.Addr)
 			case ProbeApplied:
+				// Any answer, even an old configId, shows the process is serving
+				// /config, so it restarts the silent clock.
+				silent.markAnswered(endpoint.Name)
 				if result.ConfigID == want {
 					atWant++
 				} else {
 					slog.Debug("gateway pod still reports a previous configId", "pod", endpoint.Name, "addr", result.Addr, "got", result.ConfigID, "want", want)
 				}
 			case ProbeNeverSet:
+				silent.markAnswered(endpoint.Name)
 				slog.Debug("gateway pod reports no applied configId yet", "pod", endpoint.Name, "addr", result.Addr)
 			case ProbeUnreachable, ProbeUnexpected:
 				// Kept non-terminal on purpose. A pod that has just gone Ready can
@@ -294,7 +364,22 @@ func waitForGatewayConfigID(ctx context.Context, clientset kubernetes.Interface,
 				// belongs to the init-time capability probe, not to a
 				// mid-migration wait that would flap on a transient.
 				slog.Debug("gateway config endpoint probe did not yield a configId", "pod", endpoint.Name, "outcome", result.Outcome, "error", result.Err)
+				unanswered = fmt.Sprintf("%s did not answer GET %s: %v", endpoint.Name, GatewayConfigEndpointPath, result.Err)
+				// Non-terminal per probe, but not forever: silentPods bounds it.
+				reason := result.Err
+				if reason == nil {
+					reason = fmt.Errorf("probe outcome %s", result.Outcome)
+				}
+				silent.markSilent(endpoint.Name, endpoint.UID, reason, time.Now())
+			default:
+				silent.markAnswered(endpoint.Name)
 			}
+		}
+		lastUnanswered = unanswered
+
+		if pod, d, reason, ok := silent.overdue(time.Now()); ok {
+			slog.Warn("ready gateway pod is not answering", "pod", pod, "silentFor", d.Round(time.Second), "reason", reason)
+			return silentPodError(namespace, pod, d, reason)
 		}
 
 		// Unanimous 404: the image does not serve /config, so this will never
@@ -311,17 +396,7 @@ func waitForGatewayConfigID(ctx context.Context, clientset kubernetes.Interface,
 			terminatingWait.enter(ctx, "gateway.wait_terminating_pods", attribute.Int("kcp.gateway.pods.terminating_at_start", terminatingCount))
 		}
 
-		lastProgress = ConfigWaitProgress{
-			Want:            want,
-			PodsTotal:       len(endpoints),
-			PodsReady:       readyCount,
-			PodsAtWant:      atWant,
-			PodsTerminating: terminatingCount,
-			RolloutComplete: rolloutComplete,
-			Mechanism:       mechanism,
-			Elapsed:         time.Since(start),
-			Converged:       converged,
-		}
+		lastProgress = progress(converged)
 		if opts.OnProgress != nil {
 			opts.OnProgress(lastProgress)
 		}
@@ -339,10 +414,13 @@ func waitForGatewayConfigID(ctx context.Context, clientset kubernetes.Interface,
 		}
 	}
 
-	spent := hotReloadTimeout
-	if mechanism == MechanismPodRoll {
-		spent = opts.RollTimeout
+	// The time actually spent, not the configured budget: a probe hanging at the
+	// end of a pass is cut at the budget, but the wait may still have started late.
+	spent := time.Since(start).Round(100 * time.Millisecond)
+	unansweredNote := ""
+	if lastUnanswered != "" {
+		unansweredNote = "; " + lastUnanswered
 	}
-	return fmt.Errorf("timed out after %s waiting for the gateway to apply the configId on every pod: %d of %d ready pods report it, %d terminating, deployment rollout complete=%t, observed mechanism=%s. Treat this as a failure rather than as still propagating — a change rejected by CFK's canary is indistinguishable from one still in flight until the deadline",
-		spent, lastProgress.PodsAtWant, lastProgress.PodsReady, lastProgress.PodsTerminating, lastProgress.RolloutComplete, mechanism)
+	return fmt.Errorf("timed out after %s waiting for the gateway to apply the configId on every pod: %d of %d ready pods report it, %d terminating, deployment rollout complete=%t, observed mechanism=%s%s. Treat this as a failure rather than as still propagating — a change rejected by CFK's canary is indistinguishable from one still in flight until the deadline",
+		spent, lastProgress.PodsAtWant, lastProgress.PodsReady, lastProgress.PodsTerminating, lastProgress.RolloutComplete, mechanism, unansweredNote)
 }

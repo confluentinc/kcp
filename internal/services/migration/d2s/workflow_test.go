@@ -32,7 +32,7 @@ func TestInitialize_CopiesTheConversionArtifactsOntoConfig(t *testing.T) {
 
 func TestInitialize_RefusedPlanFailsWithReasonsAndLeavesConfigAlone(t *testing.T) {
 	config := &migrun.MigrationConfig{}
-	res := &migplan.Result{Mode: "convert", Refused: true, Reasons: []string{"orders: its mirror is ACTIVE, not promoted"}}
+	res := &migplan.Result{Mode: "convert-to-static", Refused: true, Reasons: []string{"orders: its mirror is ACTIVE, not promoted"}}
 
 	err := gatewayActions(&mockGatewayService{}).Initialize(context.Background(), config, res)
 

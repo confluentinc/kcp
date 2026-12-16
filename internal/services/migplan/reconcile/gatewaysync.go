@@ -71,6 +71,7 @@ func stripToRefusal(plan *Plan) {
 	plan.Report.RestoreOffsetSync = false
 	plan.Report.ConvertToStatic = false
 	plan.Reversal = nil
+	plan.Report.ConvertToDynamic = false
 }
 
 // gatewayStepsAlreadyDone lists the gateway-side steps the plan counts as
@@ -90,7 +91,7 @@ func gatewayStepsAlreadyDone(plan *Plan) []string {
 		}
 		return done
 	}
-	convert := plan.Mode == ModeConvert
+	convert := plan.Mode == ModeConvertToStatic
 	if n := len(plan.Report.Unchanged); n > 0 {
 		if convert {
 			done = append(done, fmt.Sprintf("%d link topic(s) routed to the target", n))
@@ -98,7 +99,7 @@ func gatewayStepsAlreadyDone(plan *Plan) []string {
 			done = append(done, fmt.Sprintf("%d topic(s) on the target", n))
 		}
 	}
-	if convert && plan.NothingToDo {
+	if (convert || plan.Mode == ModeConvertToDynamic) && plan.NothingToDo {
 		done = append(done, "the conversion")
 	}
 	return done

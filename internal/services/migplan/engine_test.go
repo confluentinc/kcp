@@ -35,9 +35,20 @@ func (f *fakeLister) ClusterID(context.Context) (string, error)    { return f.cl
 type fakeLink struct {
 	ls  *LinkStatus
 	err error
+	// statusCalls and metadataCalls count which read the engine chose.
+	statusCalls   int
+	metadataCalls int
 }
 
-func (f *fakeLink) LinkStatus(context.Context) (*LinkStatus, error) { return f.ls, f.err }
+func (f *fakeLink) LinkStatus(context.Context) (*LinkStatus, error) {
+	f.statusCalls++
+	return f.ls, f.err
+}
+
+func (f *fakeLink) LinkMetadata(context.Context) (*LinkStatus, error) {
+	f.metadataCalls++
+	return f.ls, f.err
+}
 
 type fakeSecretChecker struct {
 	missing    []string
@@ -557,7 +568,7 @@ func TestEngineRun_ConversionUsesBothGroupListers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plan.Mode != "convert" {
+	if plan.Mode != "convert-to-static" {
 		t.Fatalf("Mode = %q, want convert", plan.Mode)
 	}
 	if !plan.Report.Refused() {
@@ -904,6 +915,8 @@ func TestReconciliationEngine_Run_SecretsGateFollowsTheDeclaredTypeAndRouteMode(
 		{"static declared on a static route consults the provider", reconcile.TypeStatic, staticGatewayConfig(), true, ""},
 		{"static declared on a dynamic route never consults the provider", reconcile.TypeStatic, dynGatewayConfig(), false, "route is static"},
 		{"dynamic declared on a static route never consults the provider", reconcile.TypeDynamic, staticGatewayConfig(), false, "route is dynamic"},
+		{"static-to-dynamic declared on a static route consults the provider", reconcile.TypeStaticToDynamic, staticGatewayConfig(), true, "route has client TLS"},
+		{"static-to-dynamic declared on a dynamic route never consults the provider", reconcile.TypeStaticToDynamic, dynGatewayConfig(), false, "dynamic route is kcp's starting shape"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -984,4 +997,75 @@ func TestEngineRun_AFailedCommittedTopicsFetchEndsItsSpanWithError(t *testing.T)
 
 	s := tracingtest.Find(t, tracingtest.Spans(rec), "migplan.committed_topics")
 	assert.Equal(t, codes.Error, s.Status().Code)
+}
+
+const s2dFixture = "reconcile/testdata/s2d-static-gateway.yaml"
+
+var s2dIn = reconcile.ReconcileInput{Type: reconcile.TypeStaticToDynamic, Route: "migration-route", TargetDomain: "destination-domain"}
+
+// forbiddenLister fails the test on any topic listing: a static-to-dynamic
+// conversion moves nothing, so it lists no topics. ClusterID is allowed.
+type forbiddenLister struct {
+	t  *testing.T
+	id string
+}
+
+func (f *forbiddenLister) ListTopics(context.Context) ([]string, error) {
+	f.t.Helper()
+	f.t.Fatal("a static-to-dynamic conversion must not list topics")
+	return nil, nil
+}
+func (f *forbiddenLister) ClusterID(context.Context) (string, error) { return f.id, nil }
+
+func s2dEngine(t *testing.T, link *fakeLink, secrets *fakeSecretChecker) *ReconciliationEngine {
+	t.Helper()
+	// No group listers are wired: reaching for one would panic on a nil interface.
+	return NewReconciliationEngine(NewGatewayFile(s2dFixture, "migration-route"),
+		&forbiddenLister{t: t}, &forbiddenLister{t: t}, link, secrets)
+}
+
+func TestReconciliationEngine_Run_StaticToDynamic(t *testing.T) {
+	secrets := &fakeSecretChecker{}
+	eng := s2dEngine(t, &fakeLink{ls: &LinkStatus{}}, secrets)
+	plan, err := eng.Run(context.Background(), s2dIn)
+	require.NoError(t, err)
+	require.False(t, plan.Report.Refused(), "%+v", plan.Report.Preconditions)
+	assert.Equal(t, reconcile.ModeConvertToDynamic, plan.Mode)
+	assert.True(t, plan.Report.ConvertToDynamic)
+	require.NotNil(t, plan.Artifacts)
+	assert.NotEmpty(t, plan.Artifacts.SwitchoverRules)
+	assert.NotEmpty(t, plan.Artifacts.RestoreRoute)
+	assert.NotEmpty(t, plan.GatewayYAML)
+	assert.NotNil(t, secrets.calledWith, "a static route's staged secrets are checked")
+}
+
+func TestEngineRun_StaticToDynamicListsNoTopicsOrGroups(t *testing.T) {
+	// forbiddenLister fails on ListTopics; the nil group listers would panic.
+	link := &fakeLink{ls: &LinkStatus{}}
+	eng := s2dEngine(t, link, &fakeSecretChecker{})
+	_, err := eng.Run(context.Background(), s2dIn)
+	require.NoError(t, err)
+	// The mirror-listing read (LinkStatus) is never used; only metadata is.
+	assert.Zero(t, link.statusCalls, "s2d must not read the link's mirror topics")
+	assert.Equal(t, 1, link.metadataCalls)
+}
+
+func TestEngineRun_StaticToDynamicLinkDescribeError(t *testing.T) {
+	link := &fakeLink{err: errors.New("describing cluster link: boom")}
+	eng := s2dEngine(t, link, &fakeSecretChecker{})
+	_, err := eng.Run(context.Background(), s2dIn)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "describing cluster link")
+	assert.Zero(t, link.statusCalls, "s2d must not read the link's mirror topics")
+}
+
+func TestEngineRun_StaticToDynamicSpansItsFacts(t *testing.T) {
+	rec := tracingtest.Install(t)
+	ctx, parent := tracing.Start(context.Background(), "test", "migplan.reconcile")
+	_, err := s2dEngine(t, &fakeLink{ls: &LinkStatus{}}, &fakeSecretChecker{}).Run(ctx, s2dIn)
+	parent.End()
+	require.NoError(t, err)
+	spans := tracingtest.Spans(rec)
+	children := tracingtest.Children(spans, tracingtest.Find(t, spans, "migplan.reconcile"))
+	assert.Equal(t, []string{"migplan.gather_facts"}, tracingtest.Names(children))
 }

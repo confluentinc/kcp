@@ -106,7 +106,7 @@ pre-commit-install: ## Install git pre-commit hooks
 # Tests
 # ==============================================================================
 
-.PHONY: test-go test-tf-validation examples test-playwright test-go-coverage test-go-coverage-ui test-integration test-integration-no-migration test-migration test-migration-setup test-migration-teardown test-migration-hot-reload test-migration-hot-reload-setup test-migration-hot-reload-run test-migration-hot-reload-teardown test-migration-tbm test-migration-tbm-setup test-migration-tbm-run test-migration-tbm-teardown test-idempotent-fsm test-idempotent-fsm-setup test-idempotent-fsm-run test-idempotent-fsm-teardown test-route-conversion test-route-conversion-setup test-route-conversion-run test-route-conversion-teardown test-reversible-static test-reversible-static-setup test-reversible-static-run test-reversible-static-teardown test-retries test-retries-setup test-retries-run test-retries-teardown otel-up otel-down test-tracing test-tracing-setup test-tracing-run test-tracing-teardown test-osk-scan test-msk-emulator test-consumer-group-scan test-kafka-connect test-schema-registry test-env-up-migrate test-env-down-migrate test-migrate test-migrate-report test-migrate-cloud test-migrate-cloud-report test-migrate-acls test-migrate-acls-live test-env-up-migplan test-env-down-migplan test-migplan test-env-up-migplan-reversible test-env-down-migplan-reversible test-migplan-reversible
+.PHONY: test-go test-tf-validation examples test-playwright test-go-coverage test-go-coverage-ui test-integration test-integration-no-migration test-migration test-migration-setup test-migration-teardown test-migration-hot-reload test-migration-hot-reload-setup test-migration-hot-reload-run test-migration-hot-reload-teardown test-migration-tbm test-migration-tbm-setup test-migration-tbm-run test-migration-tbm-teardown test-idempotent-fsm test-idempotent-fsm-setup test-idempotent-fsm-run test-idempotent-fsm-teardown test-route-conversion test-route-conversion-setup test-route-conversion-run test-route-conversion-teardown test-static-to-dynamic test-static-to-dynamic-setup test-static-to-dynamic-run test-static-to-dynamic-teardown test-reversible-static test-reversible-static-setup test-reversible-static-run test-reversible-static-teardown test-retries test-retries-setup test-retries-run test-retries-teardown otel-up otel-down test-tracing test-tracing-setup test-tracing-run test-tracing-teardown test-osk-scan test-msk-emulator test-consumer-group-scan test-kafka-connect test-schema-registry test-env-up-migrate test-env-down-migrate test-migrate test-migrate-report test-migrate-cloud test-migrate-cloud-report test-migrate-acls test-migrate-acls-live test-env-up-migplan test-env-down-migplan test-migplan test-env-up-migplan-reversible test-env-down-migplan-reversible test-migplan-reversible
 
 test-go: build-frontend ## Run Go unit tests (excludes Terraform validation; see test-tf-validation)
 	go test $(GOTEST_FLAGS) ./...
@@ -213,6 +213,19 @@ test-reversible-static-run: ## Run the reversible-static E2E against an already-
 
 test-reversible-static-teardown: ## Tear down the reversible-static E2E cluster
 	@bash integration-tests/reversible-static/teardown.sh
+
+test-static-to-dynamic: test-static-to-dynamic-setup ## Run the s2d static-to-dynamic live E2E (own cluster; needs a CP Enterprise licence + AWS creds). GATEWAY_MODE=hot-reload|rollout
+	@trap 'echo ""; echo "Tearing down static-to-dynamic E2E infrastructure..."; bash integration-tests/static-to-dynamic/teardown.sh' EXIT; \
+	bash integration-tests/static-to-dynamic/run.sh
+
+test-static-to-dynamic-setup: ## Set up the static-to-dynamic cluster (GATEWAY_MODE=hot-reload default, or rollout; Minikube profile kcp-e2e-s2d-<mode>)
+	@bash integration-tests/static-to-dynamic/setup.sh
+
+test-static-to-dynamic-run: ## Run the static-to-dynamic E2E against an already-provisioned cluster (no teardown). GATEWAY_MODE picks it. Arg: a -test.run selector
+	@bash integration-tests/static-to-dynamic/run.sh "$(RUN)"
+
+test-static-to-dynamic-teardown: ## Tear down one mode's static-to-dynamic E2E cluster (GATEWAY_MODE=hot-reload default, or rollout)
+	@bash integration-tests/static-to-dynamic/teardown.sh
 
 test-retries: test-retries-setup ## Run the retries live E2E: kcp migration cutover execute through clusters that disappear mid-run (own cluster; needs a CP Enterprise licence + AWS creds)
 	@trap 'echo ""; echo "Tearing down retries E2E infrastructure..."; bash integration-tests/retries/teardown.sh' EXIT; \

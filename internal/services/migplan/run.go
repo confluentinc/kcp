@@ -38,6 +38,10 @@ type Result struct {
 	Refused        bool     // true ⇔ infeasible; the three above are empty
 	Reasons        []string // why, when Refused (failed checks + blocked topics)
 
+	// RestoreRouteYAML is, for a static-to-dynamic conversion, the start-of-run
+	// static route as a whole {route: …}: what a rollback puts back.
+	RestoreRouteYAML string
+
 	// RestoreOffsetSync is reconcile.Report.RestoreOffsetSync: a static run
 	// must set the link's consumer offset sync back to the manifest's baseline
 	// after the switch. Can be true with no topic left to migrate.
@@ -84,7 +88,7 @@ type Result struct {
 	Report reconcile.Report
 
 	// Mode describes the artifact shape ("dynamic",
-	// "static" or "convert"), mirroring reconcile.Plan.Mode; it is cross-checked
+	// "static" or "convert-to-static"), mirroring reconcile.Plan.Mode; it is cross-checked
 	// against the declared type by the caller. It tells a caller how to
 	// interpret the artifacts (see reconcile.Plan.Mode): whole
 	// rules: blocks for dynamic; a {fence: …} block and whole {route: …}
@@ -295,6 +299,7 @@ func newResult(plan *reconcile.Plan) *Result {
 		r.AwaitStopped = plan.Artifacts.AwaitStopped
 		r.FenceYAML = string(plan.Artifacts.FenceRules)
 		r.SwitchoverYAML = string(plan.Artifacts.SwitchoverRules)
+		r.RestoreRouteYAML = string(plan.Artifacts.RestoreRoute)
 		r.RollbackFenceYAML = string(plan.Artifacts.RollbackFenceRules)
 		r.RollbackAllowed = plan.Artifacts.RollbackAllowed
 		r.FencedAtStart = plan.Artifacts.FencedAtStart
@@ -414,6 +419,9 @@ func buildReconcileInput(g *manifest.GatewayMigration) (reconcile.ReconcileInput
 	switch t {
 	case manifest.MigrationTypeDynamicToStatic:
 		in.Type = reconcile.TypeDynamicToStatic
+		return in, nil
+	case manifest.MigrationTypeStaticToDynamic:
+		in.Type = reconcile.TypeStaticToDynamic
 		return in, nil
 	case manifest.MigrationTypeStatic:
 		in.Type = reconcile.TypeStatic

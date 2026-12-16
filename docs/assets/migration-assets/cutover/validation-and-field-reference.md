@@ -25,8 +25,8 @@ Key rules, beyond whether each field is required or optional:
 - `spec.source.type` and `spec.target.type` must be one of their listed enum
   values.
 - Every `bootstrapServers` entry must be `host:port`.
-- Exactly one of `spec.staticMigration`, `spec.dynamicMigration`, and
-  `spec.dynamicToStaticConversion` must be set. A manifest still using
+- Exactly one of `spec.staticMigration`, `spec.dynamicMigration`,
+  `spec.dynamicToStaticConversion`, and `spec.staticToDynamicConversion` must be set. A manifest still using
   `spec.route` or `spec.defaultPolicies` is rejected with a hint to move to the
   new shape.
 - `spec.staticMigration.consumerOffsetSync.baseline` is required when `pause`
@@ -40,8 +40,8 @@ Key rules, beyond whether each field is required or optional:
 - `spec.gateway.namespace` and `cr-name` must not be blank. The retired
   `crs` and `routes` keys must not be set at all (they fail the strict decode).
 - The declared section's `route.name` and `route.targetStreamingDomain` must
-  not be blank. A migration's `topicGroup` must have exactly one entry. A
-  `dynamicToStaticConversion` has no `topicGroup` field.
+  not be blank. A migration's `topicGroup` must have exactly one entry. Neither
+  `dynamicToStaticConversion` nor `staticToDynamicConversion` has a `topicGroup` field.
 - Each entry must set at least one of `topics` or `topicPatterns` (both is
   allowed). Neither present is rejected. If present, `topics` and `topicPatterns`
   must be non-empty with no blank entries. Each `topicPatterns` entry must
@@ -97,6 +97,11 @@ REST credentials files. `lag-check` reads only the REST one.
 | `spec.<section>.policies.gatewayConfigPort`               | int            | no                                                     | `0`                                          | `>= 0` (all)                                                 |
 | `spec.dynamicToStaticConversion.policies.detectUnroutedCommitsDuration` | duration | no                                                 | `0s`                                         | `0s`, or `>= 10s`                                            |
 | `spec.dynamicToStaticConversion.policies.offsetSyncConcurrency` | int      | no                                                     | `0`                                          | `>= 0`                                                       |
+| `spec.staticToDynamicConversion.route.name`               | string         | yes                                                    | —                                            | must exist in the initial CR, as a static route on the source |
+| `spec.staticToDynamicConversion.route.targetStreamingDomain` | string      | yes                                                    | —                                            | declared in the initial CR's `spec.streamingDomains` with one bootstrap server ID |
+| `spec.staticToDynamicConversion.policies.rolloutTimeout`  | duration       | no                                                     | `0s`                                         | `>= 0s`                                                      |
+| `spec.staticToDynamicConversion.policies.hotReloadTimeout` | duration      | no                                                     | `0s`                                         | `>= 0s`                                                      |
+| `spec.staticToDynamicConversion.policies.gatewayConfigPort` | int          | no                                                     | `0`                                          | `>= 0`                                                       |
 
 ## Related content
 

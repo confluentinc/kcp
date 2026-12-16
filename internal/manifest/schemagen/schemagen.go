@@ -89,6 +89,7 @@ func GenerateGateway() ([]byte, error) {
 	static := spec.Properties[manifest.SectionStaticMigration]
 	dynamic := spec.Properties[manifest.SectionDynamicMigration]
 	conv := spec.Properties[manifest.SectionDynamicToStaticConversion]
+	s2d := spec.Properties[manifest.SectionStaticToDynamicConversion]
 	rev := spec.Properties[manifest.SectionReversibleStaticMigration]
 
 	source.Properties["type"].Enum = []any{manifest.SourceMSK, manifest.SourceApacheKafka, manifest.SourceConfluentPlatform, manifest.SourceConfluentCloud}
@@ -113,12 +114,13 @@ func GenerateGateway() ([]byte, error) {
 		{Required: []string{manifest.SectionStaticMigration}},
 		{Required: []string{manifest.SectionDynamicMigration}},
 		{Required: []string{manifest.SectionDynamicToStaticConversion}},
+		{Required: []string{manifest.SectionStaticToDynamicConversion}},
 		{Required: []string{manifest.SectionReversibleStaticMigration}},
 	}
 
 	// Pointer fields reflect as nullable; a section is an object (absent, not
 	// null, is how the others are "not declared").
-	for _, sec := range []*jsonschema.Schema{static, dynamic, conv, rev} {
+	for _, sec := range []*jsonschema.Schema{static, dynamic, conv, s2d, rev} {
 		sec.Type = "object"
 		sec.Types = nil
 	}
@@ -134,6 +136,7 @@ func GenerateGateway() ([]byte, error) {
 	static.Required = []string{"route", "topicGroup"}
 	dynamic.Required = []string{"route", "topicGroup"}
 	conv.Required = []string{"route"}
+	s2d.Required = []string{"route"}
 	rev.Required = []string{"route", "writableOn", "topicGroup"}
 
 	// The item's required set is empty by reflection (both fields are
@@ -164,13 +167,14 @@ func GenerateGateway() ([]byte, error) {
 	staticPolicy := static.Properties["policies"]
 	dynamicPolicy := dynamic.Properties["policies"]
 	convPolicy := conv.Properties["policies"]
+	s2dPolicy := s2d.Properties["policies"]
 	revPolicy := rev.Properties["policies"]
 	staticPolicy.Required = []string{"lagThreshold"}
 	dynamicPolicy.Required = []string{"lagThreshold"}
 	revPolicy.Required = []string{"lagThreshold"}
 
 	// Durations parse as "10m", not as an integer count.
-	for _, policy := range []*jsonschema.Schema{staticPolicy, dynamicPolicy, convPolicy, revPolicy} {
+	for _, policy := range []*jsonschema.Schema{staticPolicy, dynamicPolicy, convPolicy, s2dPolicy, revPolicy} {
 		for _, k := range []string{"rolloutTimeout", "detectUnroutedProducersDuration", "consumerOffsetSyncDrainDuration", "hotReloadTimeout", "detectUnroutedCommitsDuration"} {
 			p, ok := policy.Properties[k]
 			if !ok {
@@ -207,9 +211,9 @@ func GenerateGateway() ([]byte, error) {
 		gateway.Properties["kubeconfig"]: "Path to the Kubernetes config file to use for the migration. A leading ~/ is expanded.",
 		gateway.Properties["cr-name"]:    "NAME of the initial gateway custom resource in Kubernetes. Read live from the cluster on every run — this is an object name, not a file path.",
 
-		static:                                   "Declares a static (all-at-once) migration: every selected topic cuts over together across a static route. The live route must be static. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion or reversibleStaticMigration is required.",
-		dynamic:                                  "Declares a dynamic (topic-based) migration: topics cut over incrementally across a dynamic route, promoting mirror topics at zero lag. The live route must be dynamic. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion or reversibleStaticMigration is required.",
-		rev:                                      "Declares a reversible static migration: topics and their clients move across a static route by reversing each mirror on a bidirectional cluster link instead of promoting it, so every topic stays mirrored back and the move can be undone. The live route must be static, and the cluster link must be bidirectional, with consumer offset sync off on both copies unless consumerOffsetSync is set. A run waits for mirror lag, fences the route, copies the in-scope consumer groups' committed offsets to the writableOn cluster, reverses the selected mirror topics so they become writable there, then switches the route to that cluster and lifts the fence. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion or reversibleStaticMigration is required.",
+		static:                                   "Declares a static (all-at-once) migration: every selected topic cuts over together across a static route. The live route must be static. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion, staticToDynamicConversion or reversibleStaticMigration is required.",
+		dynamic:                                  "Declares a dynamic (topic-based) migration: topics cut over incrementally across a dynamic route, promoting mirror topics at zero lag. The live route must be dynamic. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion, staticToDynamicConversion or reversibleStaticMigration is required.",
+		rev:                                      "Declares a reversible static migration: topics and their clients move across a static route by reversing each mirror on a bidirectional cluster link instead of promoting it, so every topic stays mirrored back and the move can be undone. The live route must be static, and the cluster link must be bidirectional, with consumer offset sync off on both copies unless consumerOffsetSync is set. A run waits for mirror lag, fences the route, copies the in-scope consumer groups' committed offsets to the writableOn cluster, reverses the selected mirror topics so they become writable there, then switches the route to that cluster and lifts the fence. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion, staticToDynamicConversion or reversibleStaticMigration is required.",
 		rev.Properties["writableOn"]:             "The name of the route.streamingDomains entry whose cluster the selected topics must be writable on, and the route bound to, when the run ends. Set it to the other entry's name to flip back; nothing else changes.",
 		revRoute:                                 "Names the static route on the live Gateway CR to move, and which cluster each of its two streaming domains reaches.",
 		revRoute.Properties["name"]:              "The spec.routes[].name of the static route to fence and switch. Must exist in the initial CR, and carry no fence other than kcp's own.",
@@ -217,9 +221,10 @@ func GenerateGateway() ([]byte, error) {
 		revDomains.Items.Properties["name"]:      "Name of a streaming domain declared in the initial CR's spec.streamingDomains. The route must carry pre-staged auth for it.",
 		revDomains.Items.Properties["clusterId"]: "The cluster this domain reaches: spec.source.clusterId or spec.target.clusterId.",
 		rev.Properties["topicGroup"]:             "The topic selection that moves on this route. Exactly one entry today. It must cover every mirror topic on the cluster link, on either cluster, or the run is refused.",
-		conv:                                     "Declares a dynamic-to-static route conversion: after every topic on the cluster link has been migrated, convert the dynamic route to a static route bound to route.targetStreamingDomain, carrying consumer-group offsets across. The cluster link is the scope, with no topic selection: every mirror topic on the link must be promoted and routed to the target, and every source consumer group must have committed only on link topics, or the run is refused. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion or reversibleStaticMigration is required.",
+		conv:                                     "Declares a dynamic-to-static route conversion: after every topic on the cluster link has been migrated, convert the dynamic route to a static route bound to route.targetStreamingDomain, carrying consumer-group offsets across. The cluster link is the scope, with no topic selection: every mirror topic on the link must be promoted and routed to the target, and every source consumer group must have committed only on link topics, or the run is refused. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion, staticToDynamicConversion or reversibleStaticMigration is required.",
+		s2d:                                      "Declares a static-to-dynamic route conversion: convert the static route to a dynamic route over its current streaming domain and route.targetStreamingDomain, so topics can then migrate incrementally with a dynamicMigration. The live route must be static. No topics are selected and no data moves. Exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion, staticToDynamicConversion or reversibleStaticMigration is required.",
 	}
-	for _, sec := range []*jsonschema.Schema{static, dynamic, conv} {
+	for _, sec := range []*jsonschema.Schema{static, dynamic, conv, s2d} {
 		route := sec.Properties["route"]
 		d[route] = "Names the route on the live Gateway CR to act on and the streaming domain it ends up bound to."
 		d[route.Properties["name"]] = "The spec.routes[].name of the route to fence and switch over. Must exist in the initial CR. On a static route it must carry no fence other than kcp's own."
@@ -242,7 +247,7 @@ func GenerateGateway() ([]byte, error) {
 	d[cos.Properties["pause"]] = "Disable the cluster link's consumer.offset.sync.enable during execute and restore it after switchover."
 	d[cos.Properties["baseline"]] = "The state of the cluster link's consumer.offset.sync.enable BEFORE this migration started (\"enabled\" or \"disabled\"). Required when pause is set; kcp restores sync to this value after the migration completes or fails."
 
-	for _, sec := range []*jsonschema.Schema{static, dynamic, conv, rev} {
+	for _, sec := range []*jsonschema.Schema{static, dynamic, conv, s2d, rev} {
 		policy := sec.Properties["policies"]
 		d[policy] = "Execute-time defaults, read fresh on every execute. Each can be overridden for a single run by the matching `kcp migration cutover execute` flag."
 		set := func(name, text string) {
@@ -252,7 +257,7 @@ func GenerateGateway() ([]byte, error) {
 		}
 		set("lagThreshold", "Total topic replication lag threshold (sum of all partition lags) before proceeding with the migration.")
 		set("promoteBatchSize", "Maximum number of mirror topics to promote per batch. 0 (the default) promotes all topics at once. When set (>0), each batch is promoted and confirmed STOPPED before the next batch is submitted.")
-		set("rolloutTimeout", fmt.Sprintf("Maximum time to wait for the Confluent operator to report the gateway as Ready, and for the gateway pods it replaced to be gone, during fence and switchover, as a duration (e.g. 10m). 0 (the default) means no deadline — the wait runs until the operator converges or the user cancels, except that a replaced pod still listed more than %ds past its termination deadline fails the wait.", int(gwsvc.ReplacedPodOverdueMargin/time.Second)))
+		set("rolloutTimeout", fmt.Sprintf("Maximum time to wait for the Confluent operator to report the gateway as Ready, and for the gateway pods it replaced to be gone, during fence and switchover, as a duration (e.g. 10m). 0 (the default) means no deadline — the wait runs until the operator converges or the user cancels, except that a replaced pod still listed more than %ds past its termination deadline fails the wait, and so does a Ready gateway pod that does not answer for %d minutes.", int(gwsvc.ReplacedPodOverdueMargin/time.Second), int(gwsvc.ReadyPodSilentMargin/time.Minute)))
 		set("detectUnroutedProducersDuration", "Time to monitor source offsets after fencing to detect producers still writing directly to the source cluster (bypassing the gateway); a detected increase aborts the migration before switchover. 0 (the default) skips the check; minimum 10s if set.")
 		set("consumerOffsetSyncDrainDuration", "How long to wait after fencing before disabling the cluster link's consumer.offset.sync.enable. The fence freezes source consumer offsets, so this drain lets the link propagate the final offsets to the destination, reducing (best-effort, not guaranteed) messages reprocessed after switchover. Has no effect unless consumerOffsetSync.pause is set. 0 (the default) disables the wait.")
 		set("hotReloadTimeout", fmt.Sprintf("Maximum time to wait for every gateway pod to report the new config revision when the gateway supports hot-reload, as a duration (e.g. 90s). Unlike rolloutTimeout this is never unbounded: a hot-reload moves no Kubernetes signal, so 0 (the default) uses the built-in %ds budget rather than waiting forever.", int(gwsvc.DefaultHotReloadTimeout/time.Second)))

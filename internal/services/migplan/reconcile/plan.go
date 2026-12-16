@@ -112,6 +112,12 @@ type Report struct {
 	// fence, sync offsets, and switch the route to static. Never true for a
 	// refused or nothing-to-do conversion, or a topic migration.
 	ConvertToStatic bool
+
+	// ConvertToDynamic is true when a static-to-dynamic conversion
+	// (ReconcileStaticToDynamic) has work: switch the static route to kcp's
+	// starting dynamic route. Never true for a refused or nothing-to-do
+	// conversion, or a topic migration.
+	ConvertToDynamic bool
 }
 
 // Refused reports whether the run must emit no artifacts: any failed
@@ -153,6 +159,11 @@ type Artifacts struct {
 	// AwaitStopped + SwitchOnly), sorted: the topics the fence check watches
 	// for producers writing straight to the source.
 	MigrateTopics []string
+
+	// RestoreRoute is the start-of-run route as a whole {route: …}, set only
+	// by a static-to-dynamic conversion: a rollback replaces the converted
+	// route with it.
+	RestoreRoute []byte
 }
 
 type Plan struct {
@@ -179,14 +190,16 @@ type Plan struct {
 	GatewayGeneration int64
 
 	// Mode is the strategy this plan was reconciled under ("dynamic",
-	// "static" or "convert"), so a caller knows how to interpret the
+	// "static", "convert-to-static" or "convert-to-dynamic"), so a caller knows how to interpret the
 	// artifacts. Dynamic: every one is a whole rules: block, set on the named
 	// route's rules. Static: FenceRules is a {fence: …} block set on the named
 	// route; SwitchoverRules and RollbackFenceRules are a whole {route: …} that
 	// replaces the named route (both remove the fence, which a field patch
 	// cannot). Convert: FenceRules and RollbackFenceRules are whole rules:
 	// blocks; SwitchoverRules is a whole {route: …} — the route converted to
-	// static. Never "apply this as the whole CR."
+	// static. Convert to dynamic: SwitchoverRules is a whole {route: …}, the
+	// route converted to dynamic, and RestoreRoute the start-of-run static
+	// route, also whole. Never "apply this as the whole CR."
 	Mode PlanMode
 
 	// Reversal is a reversible static plan's sides and topic lists; nil for

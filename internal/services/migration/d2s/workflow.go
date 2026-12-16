@@ -162,7 +162,7 @@ func (a *D2SActions) Initialize(ctx context.Context, config *migrun.MigrationCon
 	if res.Refused {
 		return fmt.Errorf("reconcile plan refused:\n%s", strings.Join(res.Reasons, "\n"))
 	}
-	if res.Mode != reconcile.ModeConvert {
+	if res.Mode != reconcile.ModeConvertToStatic {
 		return fmt.Errorf("the d2s state machine runs a route conversion only; reconcile planned mode %q", res.Mode)
 	}
 	var missing []string

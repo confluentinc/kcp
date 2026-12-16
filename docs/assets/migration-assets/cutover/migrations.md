@@ -1,7 +1,7 @@
 # Migration Sections in the Migration Manifest
 
-Each of `spec.staticMigration`, `spec.dynamicMigration`, and
-`spec.dynamicToStaticConversion` names the route to fence and switch over and
+Each of `spec.staticMigration`, `spec.dynamicMigration`,
+`spec.dynamicToStaticConversion`, and `spec.staticToDynamicConversion` names the route to fence and switch over and
 the target streaming domain it switches to. The two migrations also carry the
 topic selection. `<section>` below stands for whichever one the manifest
 declares.
@@ -11,12 +11,13 @@ declares.
 | Field                   | Type       | Required | Notes                                                                                                                              |
 | ----------------------- | ---------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | `name`{ #route-name }                  | string     | yes      | A `spec.routes[].name` in the initial Gateway custom resource (CR) to fence and switch over. Must be non-blank (checked when the manifest is read) and exist in the CR (checked at reconcile).                            |
-| `targetStreamingDomain`{ #route-targetstreamingdomain } | string     | yes      | The streaming domain this route switches to. On a static route it must be declared in the initial CR's `spec.streamingDomains` with exactly one bootstrap server ID, and the route must already carry pre-staged `security.cluster.<domain>` auth for it (a `secretStore` and an `authentication` block, with the referenced Secrets present). On a dynamic route it must be one of the two domains the route binds. For a conversion (`dynamicToStaticConversion`) it must be one of the two domains the dynamic route binds, and that binding must carry a `bootstrapServerId`: the static route binds to it.    |
+| `targetStreamingDomain`{ #route-targetstreamingdomain } | string     | yes      | The streaming domain this route switches to. On a static route it must be declared in the initial CR's `spec.streamingDomains` with exactly one bootstrap server ID, and the route must already carry pre-staged `security.cluster.<domain>` auth for it (a `secretStore` and an `authentication` block, with the referenced Secrets present). On a dynamic route it must be one of the two domains the route binds. For a conversion (`dynamicToStaticConversion`) it must be one of the two domains the dynamic route binds, and that binding must carry a `bootstrapServerId`: the static route binds to it. For a `staticToDynamicConversion` it must be declared in the initial CR's `spec.streamingDomains` with exactly one bootstrap server ID, and the route must already carry pre-staged `security.cluster.<domain>` auth for it: the converted route binds it beside the source.    |
 
 ## `spec.<staticMigration|dynamicMigration>.topicGroup`
 
 Required for both migrations. A `dynamicToStaticConversion` has none (the
-cluster link is its scope). A list validated to exactly one entry
+cluster link is its scope), and neither does a `staticToDynamicConversion`
+(it selects no topics). A list validated to exactly one entry
 (one route, one migration per file).
 
 | Field           | Type       | Required | Notes                                                                                                            |
@@ -76,6 +77,7 @@ Optional, static migrations only.
 
 - [Policies in the migration manifest](policies.md)
 - [Route conversion settings in the migration manifest](route-conversion.md)
+- [Static-to-dynamic route conversion settings in the migration manifest](static-to-dynamic-conversion.md)
 - [Run a migration cutover](running-a-cutover.md)
 - [Migrate with a static Gateway route](../../technical-guides/migrations/gateway/static-migration.md)
 - [Migrate with a dynamic Gateway route](../../technical-guides/migrations/gateway/dynamic-migration.md)

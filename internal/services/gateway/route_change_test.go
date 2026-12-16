@@ -43,6 +43,25 @@ var fsmChanges = map[string]struct{ fence, sw, unfence RouteEdit }{
 	"tbm":        {EditRouteRules, EditRouteRules, EditRouteRules},
 	"d2s":        {EditRouteRules, EditRoute, EditRouteRules},
 	"reversible": {EditRouteFence, EditRoute, EditRoute},
+	// s2d is one whole-route replace; it has no fence.yaml, so the loops use
+	// switch.yaml for the fence slot (the s2d golden test passes the convert as both).
+	"s2d": {EditRoute, EditRoute, EditRoute},
+}
+
+// fenceArtifact is the artifact file for an FSM's fence slot.
+func fenceArtifact(fsm string) string {
+	if fsm == "s2d" {
+		return "switch.yaml"
+	}
+	return "fence.yaml"
+}
+
+// fenceGolden is the patch golden for an FSM's fence slot.
+func fenceGolden(fsm string) string {
+	if fsm == "s2d" {
+		return "switch_patch.golden"
+	}
+	return "fence_patch.golden"
 }
 
 func TestRouteChange_Patch(t *testing.T) {
@@ -53,7 +72,7 @@ func TestRouteChange_Patch(t *testing.T) {
 			artifact string
 			golden   string
 		}{
-			{"fence", edits.fence, "fence.yaml", "fence_patch.golden"},
+			{"fence", edits.fence, fenceArtifact(fsm), fenceGolden(fsm)},
 			{"switch", edits.sw, "switch.yaml", "switch_patch.golden"},
 			{"unfence", edits.unfence, "rollback.yaml", "unfence_patch.golden"},
 		} {
@@ -101,7 +120,7 @@ func TestRouteChange_ApplyTo(t *testing.T) {
 	for fsm, edits := range fsmChanges {
 		cr := readGolden(t, fsm, "cr.yaml")
 		t.Run(fsm+"/fenced", func(t *testing.T) {
-			got, err := RouteChange{Edit: edits.fence, Artifact: readGolden(t, fsm, "fence.yaml")}.ApplyTo(cr, "migration-route")
+			got, err := RouteChange{Edit: edits.fence, Artifact: readGolden(t, fsm, fenceArtifact(fsm))}.ApplyTo(cr, "migration-route")
 			require.NoError(t, err)
 			assert.Equal(t, string(readGolden(t, fsm, "fenced_cr.yaml")), string(got))
 		})

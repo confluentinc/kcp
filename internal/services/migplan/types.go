@@ -30,6 +30,11 @@ type TopicLister interface {
 // link-level consumer-offset-sync setting.
 type LinkStatusProvider interface {
 	LinkStatus(ctx context.Context) (*LinkStatus, error)
+	// LinkMetadata is the cheap read: only OffsetSyncEnabled and
+	// SourceClusterID are set, with no mirror listing. A conversion that moves
+	// no topics uses it. It fails first, with "describing cluster link", when
+	// the link does not exist.
+	LinkMetadata(ctx context.Context) (*LinkStatus, error)
 }
 
 // LinkStatus is the cluster-link view the engine needs. Mirrors is keyed by the

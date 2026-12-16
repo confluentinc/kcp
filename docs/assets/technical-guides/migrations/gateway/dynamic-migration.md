@@ -144,7 +144,7 @@ spec:
 
 kcp checks the route on every run, before anything is fenced, and `--dry-run` reports it. It needs exactly two bound domains, `coordination.group` set to the source, and the manifest's `targetStreamingDomain` to be one of the two. Routing conditions must compile as anchored full-match regular expressions.
 
-To build the route yourself, see the CFK documentation for [routes](https://docs.confluent.io/operator/current/gateway/co-gateway-deploy.html#configure-routes), [routing rules](https://docs.confluent.io/operator/current/gateway/co-gateway-deploy.html#configure-routing-rules-early-access), [authentication swapping](https://docs.confluent.io/operator/current/gateway/co-gateway-security.html#configure-authentication-swapping), and [secret stores](https://docs.confluent.io/operator/current/gateway/co-gateway-security.html#secret-store-configuration). See also [Migrate Topics with Topic-Based Routing](https://docs.confluent.io/operator/current/gateway/co-gateway-topic-based-routing.html).
+If your route is static, [convert it to dynamic with kcp](static-to-dynamic-conversion.md). To build the route yourself, see the CFK documentation for [routes](https://docs.confluent.io/operator/current/gateway/co-gateway-deploy.html#configure-routes), [routing rules](https://docs.confluent.io/operator/current/gateway/co-gateway-deploy.html#configure-routing-rules-early-access), [authentication swapping](https://docs.confluent.io/operator/current/gateway/co-gateway-security.html#configure-authentication-swapping), and [secret stores](https://docs.confluent.io/operator/current/gateway/co-gateway-security.html#secret-store-configuration). See also [Migrate Topics with Topic-Based Routing](https://docs.confluent.io/operator/current/gateway/co-gateway-topic-based-routing.html).
 
 ### 2. Plan the batches
 
@@ -211,7 +211,7 @@ Notes on the choices above:
 - `topicGroup` takes literal [`topics`](../../../migration-assets/cutover/migrations.md#topicgroup-topics), anchored [`topicPatterns`](../../../migration-assets/cutover/migrations.md#topicgroup-topicpatterns), or both (the union), and has no default.
 - Patterns are resolved against the source on every run. A topic created since an interrupted run can change the batch, and kcp then treats the earlier fence as someone else's. Prefer literal `topics` for a batch you might need to resume, or finish the interrupted batch first.
 - [`detectUnroutedProducersDuration`](../../../migration-assets/cutover/policies.md#policies-detectunroutedproducersduration) is off by default. If you can't rule out producers bypassing the Gateway, turn it on.
-- [`rolloutTimeout`](../../../migration-assets/cutover/policies.md#policies-rollouttimeout) defaults to no deadline, so a rollout that never converges waits indefinitely with traffic already fenced. Set one.
+- [`rolloutTimeout`](../../../migration-assets/cutover/policies.md#policies-rollouttimeout) defaults to no deadline, so a rollout that never converges waits indefinitely with traffic already fenced. Set one. Even with no deadline, a Ready Gateway pod that doesn't answer for 5 minutes also fails the wait.
 
 The complete annotated manifest is [`gateway-dynamic-migration.yaml`](../../../gateway-examples/gateway-dynamic-migration.yaml). Every field, validation rule, and policy default is in the [migration manifest reference](../../../migration-assets/cutover/overview.md).
 

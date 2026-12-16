@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,6 +13,8 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes"
 )
 
 const (
@@ -444,4 +447,304 @@ func TestWaitForGatewayConfigID_OverdueTerminatingPodFailsFast(t *testing.T) {
 	assert.True(t, errors.Is(err, ErrReplacedPodOverdue))
 	assert.Contains(t, err.Error(), "node-b")
 	assert.Less(t, time.Since(start), time.Second)
+}
+
+// timeoutFetch builds a configFetcher keyed by pod name. A pod listed in
+// hangCalls blocks until its request context ends for that many calls (-1:
+// every call), then answers want. onFetch, when set, runs before each fetch.
+type timeoutFetch struct {
+	mu        sync.Mutex
+	want      string
+	hangCalls map[string]int
+	calls     map[string]int
+	onFetch   func(podName string)
+}
+
+func (f *timeoutFetch) fetch(ctx context.Context, podName string) (ProbeResult, error) {
+	f.mu.Lock()
+	f.calls[podName]++
+	n := f.calls[podName]
+	hang := f.hangCalls[podName]
+	onFetch := f.onFetch
+	f.mu.Unlock()
+	if onFetch != nil {
+		onFetch(podName)
+	}
+	if hang < 0 || n <= hang {
+		<-ctx.Done()
+		return ProbeResult{}, ctx.Err()
+	}
+	return ProbeResult{Addr: podName, Outcome: ProbeApplied, ConfigID: f.want}, nil
+}
+
+func (f *timeoutFetch) callCount(podName string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls[podName]
+}
+
+func TestWaitForGatewayConfigID_ProbeTimeout(t *testing.T) {
+	const ns, gw, want = "confluent", "test-gateway", "kcp-new"
+	twoPods := func() kubernetes.Interface {
+		return newFakeClientset(
+			completeGatewayDeployment(gw, ns, 2),
+			gatewayPodWithIP("gw-1", ns, gw, "uid-1", "10.0.1.1", true),
+			gatewayPodWithIP("gw-2", ns, gw, "uid-2", "10.0.1.2", true),
+		)
+	}
+	opts := ConfigWaitOptions{ConfigID: want, PollInterval: testPollInterval, HotReloadTimeout: testWaitTimeout}
+
+	t.Run("a single timed-out probe does not end the wait", func(t *testing.T) {
+		f := &timeoutFetch{want: want, hangCalls: map[string]int{"gw-1": 1}, calls: map[string]int{}}
+		err := waitForGatewayConfigID(context.Background(), twoPods(), newConfigProber(20*time.Millisecond, f.fetch), ns, gw, opts)
+		require.NoError(t, err)
+		assert.GreaterOrEqual(t, f.callCount("gw-1"), 2, "the timed-out pod must be probed again")
+	})
+
+	t.Run("a pod that always times out still hits the wait deadline", func(t *testing.T) {
+		f := &timeoutFetch{want: want, hangCalls: map[string]int{"gw-1": -1}, calls: map[string]int{}}
+		err := waitForGatewayConfigID(context.Background(), twoPods(), newConfigProber(20*time.Millisecond, f.fetch), ns, gw, opts)
+		require.Error(t, err)
+		assert.False(t, errors.Is(err, context.DeadlineExceeded), "the wait's own deadline, not a probe's, must end it: %v", err)
+		assert.Contains(t, err.Error(), "timed out after")
+	})
+
+	t.Run("hung pods cannot push the wait past its budget", func(t *testing.T) {
+		// Three pods that never answer, each probe allowed 200ms, against a 300ms
+		// budget. Probed one after another, a single pass would take 600ms: the
+		// budget has to cut the pass short, not just be checked between passes.
+		threePods := newFakeClientset(
+			completeGatewayDeployment(gw, ns, 3),
+			gatewayPodWithIP("gw-1", ns, gw, "uid-1", "10.0.1.1", true),
+			gatewayPodWithIP("gw-2", ns, gw, "uid-2", "10.0.1.2", true),
+			gatewayPodWithIP("gw-3", ns, gw, "uid-3", "10.0.1.3", true),
+		)
+		f := &timeoutFetch{want: want, hangCalls: map[string]int{"gw-1": -1, "gw-2": -1, "gw-3": -1}, calls: map[string]int{}}
+		budget := 300 * time.Millisecond
+
+		start := time.Now()
+		err := waitForGatewayConfigID(context.Background(), threePods, newConfigProber(200*time.Millisecond, f.fetch), ns, gw,
+			ConfigWaitOptions{ConfigID: want, PollInterval: testPollInterval, HotReloadTimeout: budget})
+		elapsed := time.Since(start)
+
+		require.Error(t, err)
+		assert.False(t, errors.Is(err, context.DeadlineExceeded), "the wait's own budget must end it, reported as a timeout: %v", err)
+		assert.Contains(t, err.Error(), "timed out after")
+		assert.Less(t, elapsed, budget+100*time.Millisecond, "a pass must not run on past the budget")
+		// The pass was cut short, but the message still describes the cluster: all
+		// three pods are Ready, none answered, and the Deployment is complete.
+		assert.Contains(t, err.Error(), "0 of 3 ready pods report it")
+		assert.Contains(t, err.Error(), "0 terminating")
+		assert.Contains(t, err.Error(), "deployment rollout complete=true")
+	})
+
+	t.Run("the timeout message names the pod that did not answer", func(t *testing.T) {
+		f := &timeoutFetch{want: want, hangCalls: map[string]int{"gw-1": -1}, calls: map[string]int{}}
+		err := waitForGatewayConfigID(context.Background(), twoPods(), newConfigProber(20*time.Millisecond, f.fetch), ns, gw, opts)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "gw-1", "the operator must be pointed at the pod that hung")
+		assert.Contains(t, err.Error(), "did not answer")
+		assert.NotContains(t, err.Error(), "gw-2", "a pod that answered is not the problem")
+	})
+
+	t.Run("parent cancelled mid-probe abandons the wait", func(t *testing.T) {
+		parent, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		f := &timeoutFetch{want: want, hangCalls: map[string]int{"gw-1": -1}, calls: map[string]int{},
+			onFetch: func(pod string) {
+				if pod == "gw-1" {
+					cancel()
+				}
+			}}
+		start := time.Now()
+		err := waitForGatewayConfigID(parent, twoPods(), newConfigProber(time.Second, f.fetch), ns, gw, opts)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, context.Canceled)
+		assert.Less(t, time.Since(start), testWaitTimeout)
+	})
+}
+
+// withReadyPodSilentMargin shortens the silent-pod margin for one test.
+func withReadyPodSilentMargin(t *testing.T, d time.Duration) {
+	t.Helper()
+	original := readyPodSilentMargin
+	readyPodSilentMargin = d
+	t.Cleanup(func() { readyPodSilentMargin = original })
+}
+
+// TestWaitForGatewayConfigID_SilentReadyPod: a Ready pod that does not answer
+// GET /config for readyPodSilentMargin fails the wait, whatever the budget. A
+// pod that answers, even with an old or no configId, never trips it.
+func TestWaitForGatewayConfigID_SilentReadyPod(t *testing.T) {
+	const ns, gw, want = "confluent", "test-gateway", "kcp-new"
+	twoReadyPods := func(dep runtime.Object) kubernetes.Interface {
+		return newFakeClientset(
+			dep,
+			gatewayPodWithIP("gw-1", ns, gw, "uid-1", "10.0.1.1", true),
+			gatewayPodWithIP("gw-2", ns, gw, "uid-2", "10.0.1.2", true),
+		)
+	}
+	// gw1Prober answers gw-2 with gw2ID and gw-1 with whatever gw1 returns.
+	gw1Prober := func(gw2ID string, gw1 func() ProbeResult) podProber {
+		var mu sync.Mutex
+		return func(_ context.Context, e GatewayPodEndpoint) (ProbeResult, error) {
+			if e.Name != "gw-1" {
+				return ProbeResult{Addr: e.Name, Outcome: ProbeApplied, ConfigID: gw2ID}, nil
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			r := gw1()
+			r.Addr = e.Name
+			return r, nil
+		}
+	}
+	unreachable := ProbeResult{Outcome: ProbeUnreachable, Err: errors.New("proxy refused")}
+
+	t.Run("roll mode with no deadline fails a pod silent past the margin", func(t *testing.T) {
+		withReadyPodSilentMargin(t, 150*time.Millisecond)
+		cs := twoReadyPods(newGatewayDeployment(gw, ns, 2, withObservedGeneration(2), withReplicas(2),
+			withUpdatedReplicas(2), withAvailableReplicas(2), withReadyReplicas(2)))
+		prober := gw1Prober(want, func() ProbeResult { return unreachable })
+
+		start := time.Now()
+		err := waitForGatewayConfigID(context.Background(), cs, prober, ns, gw, ConfigWaitOptions{
+			ConfigID: want, PollInterval: testPollInterval,
+			BaselineDeploymentGeneration: 1, RollTimeout: 0, HotReloadTimeout: 5 * time.Second,
+		})
+		require.Error(t, err)
+		assert.True(t, errors.Is(err, ErrReadyPodSilent), "got: %v", err)
+		assert.Contains(t, err.Error(), "gw-1")
+		assert.Contains(t, err.Error(), "proxy refused")
+		assert.NotContains(t, err.Error(), "gw-2", "a pod that answered is not the problem")
+		assert.Less(t, time.Since(start), 2*time.Second)
+	})
+
+	t.Run("a pod silent for less than the margin then answering converges", func(t *testing.T) {
+		withReadyPodSilentMargin(t, 5*time.Second)
+		calls := 0
+		prober := gw1Prober(want, func() ProbeResult {
+			calls++
+			if calls <= 3 {
+				return unreachable
+			}
+			return ProbeResult{Outcome: ProbeApplied, ConfigID: want}
+		})
+		err := waitForGatewayConfigID(context.Background(), twoReadyPods(completeGatewayDeployment(gw, ns, 2)), prober, ns, gw,
+			ConfigWaitOptions{ConfigID: want, PollInterval: testPollInterval, HotReloadTimeout: 5 * time.Second})
+		require.NoError(t, err)
+	})
+
+	t.Run("the clock restarts after an answer", func(t *testing.T) {
+		// gw-1 is silent in stretches of ~90ms, each ended by one answer with an
+		// old configId. Its total silence outlasts the 300ms margin but no single
+		// stretch does, so only the budget may end the wait.
+		withReadyPodSilentMargin(t, 300*time.Millisecond)
+		lastAnswer := time.Now()
+		prober := gw1Prober(want, func() ProbeResult {
+			if time.Since(lastAnswer) < 90*time.Millisecond {
+				return unreachable
+			}
+			lastAnswer = time.Now()
+			return ProbeResult{Outcome: ProbeApplied, ConfigID: "kcp-old"}
+		})
+		err := waitForGatewayConfigID(context.Background(), twoReadyPods(completeGatewayDeployment(gw, ns, 2)), prober, ns, gw,
+			ConfigWaitOptions{ConfigID: want, PollInterval: testPollInterval, HotReloadTimeout: 700 * time.Millisecond})
+		require.Error(t, err)
+		assert.False(t, errors.Is(err, ErrReadyPodSilent), "an answer must restart the clock: %v", err)
+		assert.Contains(t, err.Error(), "timed out after")
+	})
+
+	t.Run("an answering pod with an old configId never trips it", func(t *testing.T) {
+		withReadyPodSilentMargin(t, 100*time.Millisecond)
+		prober := gw1Prober(want, func() ProbeResult { return ProbeResult{Outcome: ProbeApplied, ConfigID: "kcp-old"} })
+		err := waitForGatewayConfigID(context.Background(), twoReadyPods(completeGatewayDeployment(gw, ns, 2)), prober, ns, gw,
+			ConfigWaitOptions{ConfigID: want, PollInterval: testPollInterval, HotReloadTimeout: 400 * time.Millisecond})
+		require.Error(t, err)
+		assert.False(t, errors.Is(err, ErrReadyPodSilent), "got: %v", err)
+		assert.Contains(t, err.Error(), "timed out after")
+	})
+
+	t.Run("a never-set pod never trips it", func(t *testing.T) {
+		withReadyPodSilentMargin(t, 100*time.Millisecond)
+		prober := gw1Prober(want, func() ProbeResult { return ProbeResult{Outcome: ProbeNeverSet} })
+		err := waitForGatewayConfigID(context.Background(), twoReadyPods(completeGatewayDeployment(gw, ns, 2)), prober, ns, gw,
+			ConfigWaitOptions{ConfigID: want, PollInterval: testPollInterval, HotReloadTimeout: 400 * time.Millisecond})
+		require.Error(t, err)
+		assert.False(t, errors.Is(err, ErrReadyPodSilent), "got: %v", err)
+		assert.Contains(t, err.Error(), "timed out after")
+	})
+
+	t.Run("a not-Ready pod is never probed or counted", func(t *testing.T) {
+		// gw-1 is not Ready, so it is never probed; gw-2 keeps the wait running
+		// past the margin by reporting an old configId.
+		withReadyPodSilentMargin(t, 100*time.Millisecond)
+		cs := newFakeClientset(
+			completeGatewayDeployment(gw, ns, 2),
+			gatewayPodWithIP("gw-1", ns, gw, "uid-1", "10.0.1.1", false),
+			gatewayPodWithIP("gw-2", ns, gw, "uid-2", "10.0.1.2", true),
+		)
+		prober := gw1Prober("kcp-old", func() ProbeResult { return unreachable })
+		err := waitForGatewayConfigID(context.Background(), cs, prober, ns, gw,
+			ConfigWaitOptions{ConfigID: want, PollInterval: testPollInterval, HotReloadTimeout: 400 * time.Millisecond})
+		require.Error(t, err)
+		assert.False(t, errors.Is(err, ErrReadyPodSilent), "got: %v", err)
+		assert.Contains(t, err.Error(), "timed out after")
+	})
+
+	t.Run("a same-name replacement starts a fresh clock", func(t *testing.T) {
+		const margin = 300 * time.Millisecond
+		withReadyPodSilentMargin(t, margin)
+		cs := twoReadyPods(completeGatewayDeployment(gw, ns, 2))
+		var replacedAt atomic.Int64
+		go func() {
+			time.Sleep(margin / 2)
+			ctx := context.Background()
+			_ = cs.CoreV1().Pods(ns).Delete(ctx, "gw-1", metav1.DeleteOptions{})
+			replacedAt.Store(time.Now().UnixNano())
+			_, _ = cs.CoreV1().Pods(ns).Create(ctx, gatewayPodWithIP("gw-1", ns, gw, "uid-1b", "10.0.1.1", true), metav1.CreateOptions{})
+		}()
+		prober := gw1Prober(want, func() ProbeResult { return unreachable })
+		err := waitForGatewayConfigID(context.Background(), cs, prober, ns, gw,
+			ConfigWaitOptions{ConfigID: want, PollInterval: testPollInterval, HotReloadTimeout: 5 * time.Second})
+		end := time.Now()
+		require.ErrorIs(t, err, ErrReadyPodSilent)
+		// The replacement's clock starts when it first appears silent, so the
+		// wait cannot end before a full margin has passed since the swap.
+		assert.GreaterOrEqual(t, end.Sub(time.Unix(0, replacedAt.Load())), margin-20*time.Millisecond)
+	})
+
+	t.Run("a garbled answer counts as silent", func(t *testing.T) {
+		withReadyPodSilentMargin(t, 150*time.Millisecond)
+		prober := gw1Prober(want, func() ProbeResult {
+			return ProbeResult{Outcome: ProbeUnexpected, Err: errors.New("invalid character 'x'")}
+		})
+		err := waitForGatewayConfigID(context.Background(), twoReadyPods(completeGatewayDeployment(gw, ns, 2)), prober, ns, gw,
+			ConfigWaitOptions{ConfigID: want, PollInterval: testPollInterval, HotReloadTimeout: 5 * time.Second})
+		require.Error(t, err)
+		assert.True(t, errors.Is(err, ErrReadyPodSilent), "got: %v", err)
+		assert.Contains(t, err.Error(), "gw-1")
+		assert.Contains(t, err.Error(), "invalid character")
+	})
+
+	t.Run("a cancelled parent context still returns the context error", func(t *testing.T) {
+		withReadyPodSilentMargin(t, 150*time.Millisecond)
+		parent, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		start := time.Now()
+		prober := func(ctx context.Context, e GatewayPodEndpoint) (ProbeResult, error) {
+			if e.Name != "gw-1" {
+				return ProbeResult{Addr: e.Name, Outcome: ProbeApplied, ConfigID: want}, nil
+			}
+			if time.Since(start) >= 50*time.Millisecond {
+				cancel()
+				return ProbeResult{}, ctx.Err()
+			}
+			return ProbeResult{Addr: e.Name, Outcome: ProbeUnreachable, Err: errors.New("proxy refused")}, nil
+		}
+		err := waitForGatewayConfigID(parent, twoReadyPods(completeGatewayDeployment(gw, ns, 2)), prober, ns, gw,
+			ConfigWaitOptions{ConfigID: want, PollInterval: testPollInterval, HotReloadTimeout: 5 * time.Second})
+		require.Error(t, err)
+		assert.ErrorIs(t, err, context.Canceled)
+		assert.False(t, errors.Is(err, ErrReadyPodSilent), "got: %v", err)
+	})
 }

@@ -64,5 +64,5 @@ spec:
       # min 10s when set.
       detectUnroutedCommitsDuration: 30s
       offsetSyncConcurrency: 0 # workers reading and writing offsets; 0 = built-in 8
-      rolloutTimeout: 10m # 0 = no deadline
+      rolloutTimeout: 10m # 0 = no deadline (a stuck replaced pod or a silent Ready pod still fails the wait)
       hotReloadTimeout: 90s # 0 = built-in 90s budget; never unbounded

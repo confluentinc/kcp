@@ -54,20 +54,8 @@ func CheckStaticPreconditions(in ReconcileInput, gw *GatewayConfig, link LinkFac
 		res = append(res, pass(staticFenceCheckName))
 	}
 
-	domains := staticDomainBootstrapIDs(gw)
-	ids2, declared := domains[in.TargetDomain]
-	var bootstrapServerID string
-	switch {
-	case !declared:
-		res = append(res, fail("target domain is declared", fmt.Sprintf("targetStreamingDomain %q is not declared in the gateway CR's spec.streamingDomains", in.TargetDomain)))
-	case len(ids2) == 1:
-		for id := range ids2 {
-			bootstrapServerID = id
-		}
-		res = append(res, pass("target domain declares exactly one bootstrap server id"))
-	default:
-		res = append(res, fail("target domain declares exactly one bootstrap server id", fmt.Sprintf("streaming domain %q declares %d bootstrap server ids; kcp cannot pick one for a multi-homed domain", in.TargetDomain, len(ids2))))
-	}
+	targetCheck, bootstrapServerID := targetDomainBootstrapCheck(in, gw)
+	res = append(res, targetCheck)
 	view.BootstrapServerID = bootstrapServerID
 
 	routesToTarget := false
@@ -80,20 +68,7 @@ func CheckStaticPreconditions(in ReconcileInput, gw *GatewayConfig, link LinkFac
 	// re-reconciles to a no-op. An already-bound route whose mirror is NOT stopped
 	// still FailFasts ("routes to target but its mirror is not yet promoted").
 
-	if p := stagedAuthProblem(in.Route, rc.Raw, in.TargetDomain); p != "" {
-		res = append(res, fail("route carries pre-staged auth for the target domain", p))
-	} else {
-		res = append(res, pass("route carries pre-staged auth for the target domain"))
-	}
-
-	switch {
-	case secretCheckSkipped != "":
-		res = append(res, skip("staged auth secrets exist", secretCheckSkipped))
-	case len(missingSecrets) > 0:
-		res = append(res, fail("staged auth secrets exist", fmt.Sprintf("secret(s) %s referenced by route %q's staged auth for %q do not exist", strings.Join(missingSecrets, ", "), in.Route, in.TargetDomain)))
-	default:
-		res = append(res, pass("staged auth secrets exist"))
-	}
+	res = append(res, stagedAuthCheck(in, rc), stagedSecretsCheck(in, missingSecrets, secretCheckSkipped))
 
 	res = append(res, checkLinkOneWay(link.Mode))
 	res = checkClusterIdentities(res, in, ids)
@@ -105,6 +80,49 @@ func CheckStaticPreconditions(in ReconcileInput, gw *GatewayConfig, link LinkFac
 		}
 	}
 	return res, view, ok
+}
+
+// targetDomainBootstrapCheck checks that the target domain is declared in the
+// CR's spec.streamingDomains with exactly one bootstrap server id, and returns
+// that id ("" unless the check passed).
+func targetDomainBootstrapCheck(in ReconcileInput, gw *GatewayConfig) (PreconditionResult, string) {
+	ids, declared := staticDomainBootstrapIDs(gw)[in.TargetDomain]
+	switch {
+	case !declared:
+		return fail("target domain is declared", fmt.Sprintf("targetStreamingDomain %q is not declared in the gateway CR's spec.streamingDomains", in.TargetDomain)), ""
+	case len(ids) == 1:
+		var id string
+		for only := range ids {
+			id = only
+		}
+		return pass("target domain declares exactly one bootstrap server id"), id
+	default:
+		return fail("target domain declares exactly one bootstrap server id", fmt.Sprintf("streaming domain %q declares %d bootstrap server ids; kcp cannot pick one for a multi-homed domain", in.TargetDomain, len(ids))), ""
+	}
+}
+
+// stagedAuthCheck checks that the route carries a pre-staged
+// security.cluster.<target> block with a secretStore and an authentication
+// block.
+func stagedAuthCheck(in ReconcileInput, rc *RouteConfig) PreconditionResult {
+	const name = "route carries pre-staged auth for the target domain"
+	if p := stagedAuthProblem(in.Route, rc.Raw, in.TargetDomain); p != "" {
+		return fail(name, p)
+	}
+	return pass(name)
+}
+
+// stagedSecretsCheck turns the gathered secret-existence facts into a result:
+// a skip when the check could not run, a failure naming missing secrets.
+func stagedSecretsCheck(in ReconcileInput, missingSecrets []string, secretCheckSkipped string) PreconditionResult {
+	switch {
+	case secretCheckSkipped != "":
+		return skip("staged auth secrets exist", secretCheckSkipped)
+	case len(missingSecrets) > 0:
+		return fail("staged auth secrets exist", fmt.Sprintf("secret(s) %s referenced by route %q's staged auth for %q do not exist", strings.Join(missingSecrets, ", "), in.Route, in.TargetDomain))
+	default:
+		return pass("staged auth secrets exist")
+	}
 }
 
 // staticDomainBootstrapIDs maps each streaming domain the CR declares (at

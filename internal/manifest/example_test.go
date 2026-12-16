@@ -54,9 +54,10 @@ func TestValidCCFixtureIsValid(t *testing.T) {
 // validate structurally without any I/O.
 func TestGatewayExamplesAreValid(t *testing.T) {
 	for file, want := range map[string]MigrationType{
-		"gateway-static-migration.yaml":  MigrationTypeStatic,
-		"gateway-dynamic-migration.yaml": MigrationTypeDynamic,
-		"gateway-route-conversion.yaml":  MigrationTypeDynamicToStatic,
+		"gateway-static-migration.yaml":             MigrationTypeStatic,
+		"gateway-dynamic-migration.yaml":            MigrationTypeDynamic,
+		"gateway-route-conversion.yaml":             MigrationTypeDynamicToStatic,
+		"gateway-static-to-dynamic-conversion.yaml": MigrationTypeStaticToDynamic,
 	} {
 		t.Run(file, func(t *testing.T) {
 			data, err := os.ReadFile("../../docs/assets/gateway-examples/" + file)
@@ -118,6 +119,19 @@ func TestGatewayRouteConversionExampleIsValid(t *testing.T) {
 	require.NotNil(t, g.Spec.DynamicToStaticConversion)
 	require.Nil(t, g.Spec.DeclaredTopicGroup(), "a conversion selects no topics")
 	require.Equal(t, 30*time.Second, g.Spec.DynamicToStaticConversion.Policies.DetectUnroutedCommitsDuration)
+}
+
+// TestGatewayStaticToDynamicExampleIsValid: an s2d conversion declares no topic
+// selection and carries only the rollout and common policies.
+func TestGatewayStaticToDynamicExampleIsValid(t *testing.T) {
+	data, err := os.ReadFile("../../docs/assets/gateway-examples/gateway-static-to-dynamic-conversion.yaml")
+	require.NoError(t, err)
+	g, err := ParseGatewayMigration(data)
+	require.NoError(t, err)
+	require.Empty(t, g.Validate())
+	require.NotNil(t, g.Spec.StaticToDynamicConversion)
+	require.Nil(t, g.Spec.DeclaredTopicGroup(), "a conversion selects no topics")
+	require.Equal(t, 10*time.Minute, g.Spec.StaticToDynamicConversion.Policies.RolloutTimeout)
 }
 
 // TestReversibleStaticFixtureIsValid keeps the integration suite's manifest, the

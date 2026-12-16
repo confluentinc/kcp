@@ -9,12 +9,12 @@ For the credentials file formats, see [Credentials](../../../migration-assets/cu
 | Identity                  | Where you set it                                         | What kcp does with it                                                                                                    |
 | ------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | Kubernetes                | `spec.gateway.kubeconfig` (or the pod's service account) | Reads and patches the Gateway custom resource (CR), reads its Deployment and pods.                                       |
-| Source Kafka              | `spec.source.credentials`                                | Read-only: topic metadata and offsets. Conversion also lists groups and reads their offsets.                             |
-| Destination Kafka         | `spec.target.kafka.clusterCredentials`                   | Read-only for static and dynamic. Conversion also writes consumer group offsets.                                         |
+| Source Kafka              | `spec.source.credentials`                                | Read-only: topic metadata and offsets. A dynamic-to-static conversion also lists groups and reads their offsets.         |
+| Destination Kafka         | `spec.target.kafka.clusterCredentials`                   | Read-only, except that a dynamic-to-static conversion also writes consumer group offsets.                                 |
 | Cluster link REST         | `spec.clusterLink.linkCredentials`                       | Reads link state, mirrors, and configurations. Promotes mirrors. A static migration with `pause` writes a configuration. |
 | The link's own credential | Set when the link was created                            | Not used, read, or checked by cutover. It decides whether the link itself can read the source.                           |
 
-Every write kcp makes is to the Gateway CR, the cluster link, or, for a conversion, the destination's consumer group offsets. kcp never writes to the source cluster.
+Every write kcp makes is to the Gateway CR, the cluster link, or, for a dynamic-to-static conversion, the destination's consumer group offsets. kcp never writes to the source cluster.
 
 ## Kubernetes
 
@@ -51,11 +51,11 @@ rules:
 | `deployments`: `list` | Only as a fallback, when no Deployment is named like the Gateway CR. kcp then finds the one owned by the CR.                           |
 | `pods`: `list`        | Always, including `--dry-run`. kcp lists the Gateway's pods to check that they serve the Gateway CR.                                   |
 | `pods/proxy`: `get`   | The Gateway has `spec.hotReload.enabled: true`, including `--dry-run`. kcp reads each pod's `/config` through the API server to check the pods' revision, and again after each change to confirm the new one. |
-| `secrets`: `get`      | Optional, static migrations only. See below.                                                                                           |
+| `secrets`: `get`      | Optional, static migrations and static-to-dynamic conversions only. See below.                                                         |
 
 Every run, including `--dry-run`, first checks that the Gateway's pods serve the Gateway CR as it stands. With hot reload off, kcp checks that the operator has caught up with the CR, that the Deployment has finished rolling out, and that no replaced pod is still terminating. With hot reload on, it checks that the operator has caught up and that every Ready pod reports the CR's `spec.configId`. If any of these fails, kcp refuses the run and shows what it observed. Re-run once the rollout has completed.
 
-The `secrets` grant is optional. A static migration checks that every Secret referenced by the staged `security.cluster.<destination>` block exists, by name, without reading its contents. If the identity can't read Secrets, kcp skips the check and warns. A confirmed missing Secret still refuses the run. The Confluent operator, not kcp, reads the Secrets at runtime.
+The `secrets` grant is optional. A static migration and a static-to-dynamic conversion check that every Secret referenced by the staged `security.cluster.<destination>` block exists, by name, without reading its contents. If the identity can't read Secrets, kcp skips the check and warns. A confirmed missing Secret still refuses the run. The Confluent operator, not kcp, reads the Secrets at runtime.
 
 ### Cluster-scoped grant for hot reload
 
@@ -90,11 +90,11 @@ For the Gateway and Confluent for Kubernetes (CFK) versions that hot reload need
 
 kcp only reads from the source, with whichever of `iam` (MSK only), `sasl_scram`, `sasl_plain`, `mtls`, `unauthenticated_tls`, or `unauthenticated_plaintext` you put in the credentials file. With `iam`, kcp signs with the AWS credential chain on the machine it runs on, and that principal needs the MSK `kafka-cluster:*` actions for the calls below.
 
-| What kcp reads                                   | Used by       | Kafka access control list (ACL)         |
-| ------------------------------------------------ | ------------- | --------------------------------------- |
-| Topic metadata and cluster ID                    | All workflows | `DESCRIBE` on topics                    |
-| Partition offsets (lag, unrouted-producer check) | All workflows | `DESCRIBE` on topics                    |
-| Every consumer group, with its committed offsets | Conversion    | `DESCRIBE` on all groups and all topics |
+| What kcp reads                                   | Used by                      | Kafka access control list (ACL)         |
+| ------------------------------------------------ | ---------------------------- | --------------------------------------- |
+| Topic metadata and cluster ID                    | All workflows                | `DESCRIBE` on topics                    |
+| Partition offsets (lag, unrouted-producer check) | All workflows                | `DESCRIBE` on topics                    |
+| Every consumer group, with its committed offsets | Dynamic-to-static conversion | `DESCRIBE` on all groups and all topics |
 
 A credential that lacks `DESCRIBE` on a topic doesn't fail loudly. It sees fewer topics, and kcp reports `<topic> not found on the source`. If you see that for a topic you know exists, check the ACL before anything else.
 
@@ -102,12 +102,12 @@ A credential that lacks `DESCRIBE` on a topic doesn't fail loudly. It sees fewer
 
 The destination credential is separate from the link REST credential, and kcp never derives one from the other. It can be any of the types above except `iam`. On Confluent Cloud this is a cluster API key and secret, used as the SASL/PLAIN username and password. A `sasl_plain` credential with neither a CA certificate nor `tls: true` is forced to TLS.
 
-| What kcp does                                        | Used by       | Kafka ACL                               |
-| ---------------------------------------------------- | ------------- | --------------------------------------- |
-| Topic metadata and cluster ID                        | All workflows | `DESCRIBE` on topics                    |
-| Partition offsets (lag, promotion at zero lag)       | All workflows | `DESCRIBE` on topics                    |
-| Lists every consumer group and describes every topic | Conversion    | `DESCRIBE` on all groups and all topics |
-| Commits each group's offsets                         | Conversion    | `READ` on all groups and all topics     |
+| What kcp does                                        | Used by                      | Kafka ACL                               |
+| ---------------------------------------------------- | ---------------------------- | --------------------------------------- |
+| Topic metadata and cluster ID                        | All workflows                | `DESCRIBE` on topics                    |
+| Partition offsets (lag, promotion at zero lag)       | All workflows                | `DESCRIBE` on topics                    |
+| Lists every consumer group and describes every topic | Dynamic-to-static conversion | `DESCRIBE` on all groups and all topics |
+| Commits each group's offsets                         | Dynamic-to-static conversion | `READ` on all groups and all topics     |
 
 On Confluent Cloud, grant these to the API key's service account with ACLs or the equivalent role bindings.
 
@@ -150,13 +150,14 @@ kcp doesn't hold the destination's credentials during a cutover. The route must 
 
 - **Static:** the staged block must exist and its referenced Secrets must exist (subject to the optional `secrets` grant above).
 - **Dynamic:** kcp doesn't check `security.cluster` or its Secrets. A problem shows up when the operator rejects the patch.
-- **Conversion:** the `security.cluster.<destination>` block must exist. kcp doesn't check Secrets.
+- **Static-to-dynamic conversion:** as for static, the staged block must exist and its referenced Secrets must exist (subject to the optional `secrets` grant above). The conversion binds the destination, so a missing Secret would otherwise leave the new Gateway pods unable to start.
+- **Dynamic-to-static conversion:** the `security.cluster.<destination>` block must exist. kcp doesn't check Secrets.
 
 If the operator rejects the applied CR, for example for a missing `secretRef`, kcp reports `gateway "<name>" was rejected by the Confluent operator` with a `kubectl` command to read the conditions, after a 30 second settle window.
 
 ## Conversion credential checks
 
-A conversion probes its Kafka credentials during reconcile, so `--dry-run` finds these before any change. It re-runs them after the fence. The probes use fixed sentinel group and topic names, so they test wildcard-level access: an identity with ACLs scoped to a prefix fails them even if it could cover the groups you have. A failing probe skips the later link checks, so fixing one credential can reveal the next.
+A dynamic-to-static conversion probes its Kafka credentials during reconcile, so `--dry-run` finds these before any change. It re-runs them after the fence. The probes use fixed sentinel group and topic names, so they test wildcard-level access: an identity with ACLs scoped to a prefix fails them even if it could cover the groups you have. A failing probe skips the later link checks, so fixing one credential can reveal the next.
 
 | Refusal                                                     | Grant it asks for                                                                                             |
 | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |

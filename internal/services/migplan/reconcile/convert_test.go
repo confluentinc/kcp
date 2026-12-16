@@ -71,7 +71,7 @@ func convertPrecondition(t *testing.T, r Report, name string) PreconditionResult
 func TestReconcileConvert_HappyPath(t *testing.T) {
 	p := reconcileConverged(convertGateway(), trackedGroups())
 
-	if p.Mode != "convert" {
+	if p.Mode != "convert-to-static" {
 		t.Fatalf("Mode = %q, want convert", p.Mode)
 	}
 	if p.Report.Refused() || p.Artifacts == nil || p.NothingToDo {
@@ -375,7 +375,7 @@ func TestReconcileConvert_AlreadyStaticOnTargetIsNothingToDo(t *testing.T) {
 	if p.Report.Refused() || !p.NothingToDo || p.Artifacts != nil {
 		t.Fatalf("a completed conversion must re-reconcile to nothing to do, got %+v", p)
 	}
-	if p.Mode != "convert" {
+	if p.Mode != "convert-to-static" {
 		t.Errorf("Mode = %q, want convert", p.Mode)
 	}
 }

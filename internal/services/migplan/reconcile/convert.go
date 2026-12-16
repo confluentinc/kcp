@@ -43,7 +43,7 @@ func reconcileConvert(in ReconcileInput, gw *GatewayConfig, sourceTopics, target
 	if in.Type != TypeDynamicToStatic {
 		report.Preconditions = []PreconditionResult{fail(convertTargetCheckName, fmt.Sprintf(
 			"the declared type is %q; this strategy runs a dynamic-to-static conversion only", in.Type))}
-		return &Plan{Report: report, Mode: ModeConvert}
+		return &Plan{Report: report, Mode: ModeConvertToStatic}
 	}
 
 	if gw != nil && gw.Route != nil && gw.Route.Mode == RouteModeStatic {
@@ -53,13 +53,13 @@ func reconcileConvert(in ReconcileInput, gw *GatewayConfig, sourceTopics, target
 			fenceCheck := routeLevelFenceCheck(gw.Route)
 			report.Preconditions = []PreconditionResult{pass("route is already static on the target domain"), fenceCheck}
 			if !fenceCheck.OK {
-				return &Plan{Report: report, Mode: ModeConvert}
+				return &Plan{Report: report, Mode: ModeConvertToStatic}
 			}
-			return &Plan{Report: report, Mode: ModeConvert, NothingToDo: true}
+			return &Plan{Report: report, Mode: ModeConvertToStatic, NothingToDo: true}
 		}
 		report.Preconditions = []PreconditionResult{fail("route is dynamic", fmt.Sprintf(
 			"route %q is static but not bound to targetStreamingDomain %q; there is nothing to convert", gw.Route.Name, in.TargetDomain))}
-		return &Plan{Report: report, Mode: ModeConvert}
+		return &Plan{Report: report, Mode: ModeConvertToStatic}
 	}
 
 	// From here the route is dynamic (or CheckPreconditions refuses it). A
@@ -74,7 +74,7 @@ func reconcileConvert(in ReconcileInput, gw *GatewayConfig, sourceTopics, target
 					gw.Route.Name))
 			}
 		}
-		return &Plan{Report: report, Mode: ModeConvert}
+		return &Plan{Report: report, Mode: ModeConvertToStatic}
 	}
 
 	pcs, view, ok := CheckPreconditions(in, gw, link, ids)
@@ -188,7 +188,7 @@ func reconcileConvert(in ReconcileInput, gw *GatewayConfig, sourceTopics, target
 	}
 
 	report.ConvertToStatic = true
-	return &Plan{Report: report, Mode: ModeConvert, Artifacts: &Artifacts{
+	return &Plan{Report: report, Mode: ModeConvertToStatic, Artifacts: &Artifacts{
 		FenceRules:         fenceBytes,
 		SwitchoverRules:    switchBytes,
 		RollbackFenceRules: rollbackBytes,

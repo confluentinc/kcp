@@ -18,9 +18,11 @@ type RenderView struct {
 	TargetDomain string
 	Verbose      bool
 	ArtifactNote string // shown in the success footer, e.g. "artifacts → ./out"
-	// Mode is the plan's mode. A conversion (ModeConvert) lists the cluster
-	// link's topics, each promoted one reads "promoted", and the footer counts
-	// link topics instead of topics to migrate. A reversible static plan
+	// Mode is the plan's mode. A dynamic-to-static conversion (ModeConvertToStatic)
+	// lists the cluster link's topics, each promoted one reads "promoted", and
+	// the footer counts link topics instead of topics to migrate. A static-to-dynamic
+	// conversion (ModeConvertToDynamic) has no topics, so the report is the route
+	// checks and a one-outcome footer. A reversible static plan
 	// (ModeReversibleStatic) heads the report with the move and the copy of the
 	// link it reverses on, from Reversal.
 	Mode reconcile.PlanMode
@@ -44,11 +46,15 @@ func RenderReport(w io.Writer, r reconcile.Report, v RenderView) {
 	yellow := color.New(color.FgYellow)
 	faint := color.New(color.Faint)
 	bold := color.New(color.Bold)
-	conversion := v.Mode == reconcile.ModeConvert
+	conversion := v.Mode == reconcile.ModeConvertToStatic
+	toDynamic := v.Mode == reconcile.ModeConvertToDynamic
 	reversible := v.Mode == reconcile.ModeReversibleStatic
 
 	if v.Route != "" {
 		switch {
+		case toDynamic:
+			// The route becomes dynamic on its source; the target domain is only added.
+			_, _ = fmt.Fprintln(w, bold.Sprintf("Conversion plan · route %q → dynamic on its source (adds %s)", v.Route, v.TargetDomain))
 		case conversion:
 			_, _ = fmt.Fprintln(w, bold.Sprintf("Conversion plan · route %q → static on %s", v.Route, v.TargetDomain))
 		case reversible:
@@ -83,7 +89,7 @@ func RenderReport(w io.Writer, r reconcile.Report, v RenderView) {
 	// pod check fails after topics are evaluated, so its refusal still shows
 	// them below.
 	topicsEvaluated := len(r.Migratable)+len(r.SwitchOnly)+len(r.AwaitStopped)+len(r.MirrorSettling)+len(r.Unchanged)+len(r.FailFast) > 0
-	if failedGates > 0 && !topicsEvaluated {
+	if failedGates > 0 && !topicsEvaluated && !toDynamic {
 		// No topic lines to attach warnings to, but a refusal's warnings can
 		// matter most (e.g. a route kcp left fenced): print them all.
 		for _, wn := range r.Warnings {
@@ -97,6 +103,8 @@ func RenderReport(w io.Writer, r reconcile.Report, v RenderView) {
 	// Topics — blocked first (what Omar must fix), then ready, then unchanged.
 	total := len(r.FailFast) + len(r.Migratable) + len(r.SwitchOnly) + len(r.AwaitStopped) + len(r.MirrorSettling) + len(r.Unchanged)
 	switch {
+	case toDynamic:
+		// No topics: the route checks and the footer are the whole report.
 	case !conversion:
 		_, _ = fmt.Fprintln(w)
 		_, _ = fmt.Fprintf(w, "Topics · %d requested\n", total)
@@ -167,9 +175,12 @@ func RenderReport(w io.Writer, r reconcile.Report, v RenderView) {
 	// Footer — Terraform-style counts, blocked shown only when there are any.
 	nMig, nBlk, nUnch := len(r.Migratable), len(r.FailFast), len(r.Unchanged)
 	var parts []string
-	if conversion {
+	switch {
+	case toDynamic:
+		parts = toDynamicFooterParts(r)
+	case conversion:
 		parts = conversionFooterParts(r, total)
-	} else {
+	default:
 		parts = append(parts, fmt.Sprintf("%d to migrate", nMig))
 		if nBlk > 0 {
 			parts = append(parts, fmt.Sprintf("%d blocked", nBlk))
@@ -196,7 +207,9 @@ func RenderReport(w io.Writer, r reconcile.Report, v RenderView) {
 	switch {
 	case r.Refused():
 		outcome = red.Sprint("(refused — no artifacts)")
-	case nMig == 0 && len(r.SwitchOnly) == 0 && len(r.AwaitStopped) == 0 && len(r.MirrorSettling) == 0 && !r.RestoreOffsetSync && !r.ConvertToStatic:
+	case toDynamic && !r.ConvertToDynamic:
+		outcome = faint.Sprint("(nothing to do)")
+	case !toDynamic && nMig == 0 && len(r.SwitchOnly) == 0 && len(r.AwaitStopped) == 0 && len(r.MirrorSettling) == 0 && !r.RestoreOffsetSync && !r.ConvertToStatic:
 		outcome = faint.Sprint("(nothing to do)")
 	default:
 		note := v.ArtifactNote
@@ -307,4 +320,16 @@ func unattachedWarnings(r reconcile.Report) []string {
 		}
 	}
 	return out
+}
+
+// toDynamicFooterParts is a static-to-dynamic conversion's one outcome: the
+// route to convert, or nothing (a refusal names no outcome).
+func toDynamicFooterParts(r reconcile.Report) []string {
+	switch {
+	case r.ConvertToDynamic:
+		return []string{"route to dynamic on its source"}
+	case r.Refused():
+		return []string{"route to dynamic"}
+	}
+	return []string{"route already dynamic on its source"}
 }
