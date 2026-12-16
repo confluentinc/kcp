@@ -152,17 +152,15 @@ func TestExecute_ToDynamicMode_TracesUnderTheCommandSpan(t *testing.T) {
 	assert.Equal(t, "s2d", strategy.AsString())
 }
 
-// --dry-run on an s2d manifest runs only the reconcile read: no state machine, no gateway write. The fixture's
-// kubeconfig is unreachable, so reconcile fails (the same seam the other dry-run tests use); the feasible footer
-// itself is pinned in migplan's render tests.
+// --dry-run on an s2d manifest passes manifest and policy validation and reaches the reconcile read. The fixture's
+// kubeconfig is unreachable, so reconcile fails there (the same seam the other dry-run tests use). This does not
+// show that a dry run writes nothing: the dry-run branch takes no injected dependencies, and a real run fails at the
+// same read. The feasible footer itself is pinned in migplan's render tests.
 func TestExecute_DryRun_ToDynamic(t *testing.T) {
-	gw := newPatchRecordingGateway()
-
 	_, err := runExecute(t, "--migration-yaml", toDynamicFixture(t).manifestPath, "--dry-run")
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to produce the reconcile plan")
-	assert.Empty(t, gw.patched(), "a dry run writes nothing")
 }
 
 // An s2d plan runs the s2d state machine: the gateway is built once and nothing else is.
