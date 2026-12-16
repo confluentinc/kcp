@@ -51,7 +51,7 @@ manifest, kcp's raw output per run and the client logs.
 | Test | What it proves |
 |---|---|
 | `TestReversible_Baseline` | A flip to the destination, a nothing-to-do re-run that leaves the CR generation unchanged, a flip back; offsets follow each flip |
-| `TestStopAndRerun/<row>` | One row per live state a stopped run leaves: a failure before the line (`verify_fence`, the fence step of a re-run) removes the fence and restores offset sync; an abrupt exit after `fence_verified`, a failure past the line (`await_settled`) or a failed `switch` keeps the fence with sync paused; a failed `restore_offset_sync` leaves the route switched. A re-run sends only the reversals still owed and finishes with the link as it started |
+| `TestStopAndRerun/<row>` | One row per live state a stopped run leaves: a failure before the line (`verify_fence`, the fence step of a re-run) removes the fence and restores offset sync; an abrupt exit after `fenced` keeps the fence with sync still on; an abrupt exit after `fence_verified`, a failure past the line (`await_settled`) or a failed `switch` keeps the fence with sync paused; a failed `restore_offset_sync` leaves the route switched. A re-run sends only the reversals still owed and finishes with the link as it started |
 | `TestBackOut_AfterSettled` | `writableOn` set back after `settled` reverses every topic home |
 | `TestBackOut_RightAfterReverseAccepted` | A back-out while the reversal is in flight is refused with the fence kept; once it settles it succeeds |
 | `TestBackOut_FailureKeepsFence` | A back-out failing at `verify_fence` keeps the fence |

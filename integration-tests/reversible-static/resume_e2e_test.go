@@ -17,8 +17,9 @@ import (
 // reverse-and-start run 1 did not, and ends in the baseline's end state with the
 // link as it started. Every run pauses offset sync (writeManifest declares
 // pause). A failure before the line rolls back and restores sync; an abrupt
-// exit, a failure past the line and a failed switch keep the fence and leave
-// sync paused for the re-run; a failed restore leaves the route switched.
+// exit keeps the fence, with sync still on if it came before pause_offset_sync;
+// a failure past the line and a failed switch keep the fence and leave sync
+// paused for the re-run; a failed restore leaves the route switched.
 //
 // One row per state: a failure and an abrupt exit that leave the same state
 // differ only in what kcp prints, which the rs unit tests pin.
@@ -39,6 +40,10 @@ func TestStopAndRerun(t *testing.T) {
 		// removed directly, not along abort_fence.
 		{name: "fail-at-fence-on-rerun", earlier: e2ekit.CancelAfter(rs.StateFenced), run1: e2ekit.FailAt(rs.EventFence), failsAt: rs.EventFence,
 			after: world{sourceSide, false, sourceSide}, run2Accepts: 1},
+		// The re-run starts fenced with sync still on, so it waits for lags behind
+		// the fence and drains and pauses sync itself.
+		{name: "stop-after-fenced", run1: e2ekit.CancelAfter(rs.StateFenced),
+			after: world{sourceSide, true, sourceSide}, run2Accepts: 1},
 		{name: "stop-after-fence-verified", run1: e2ekit.CancelAfter(rs.StateFenceVerified),
 			after: world{sourceSide, true, sourceSide}, paused: true, run2Accepts: 1},
 		{name: "fail-at-await-settled", run1: e2ekit.FailAt(rs.EventAwaitSettled), failsAt: rs.EventAwaitSettled,
@@ -77,7 +82,7 @@ func TestStopAndRerun(t *testing.T) {
 			if c.paused {
 				e.requirePaused(t, before)
 			} else {
-				e.requireLinkAsBefore(t, before, "after the rollback")
+				e.requireLinkAsBefore(t, before, "after run 1")
 			}
 
 			out, err = e.Execute(t, "kcp-run-2-rerun.log", mani, nil, nil)
