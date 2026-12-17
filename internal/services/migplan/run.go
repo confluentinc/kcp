@@ -178,7 +178,7 @@ func Reconcile(ctx context.Context, g *manifest.GatewayMigration, opts ...Option
 	switch g.Spec.MigrationType() {
 	case manifest.MigrationTypeReversibleStatic:
 		return runReversibleAndRender(ctx, g, o)
-	case manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic, manifest.MigrationTypeDynamicToStatic:
+	case manifest.MigrationTypeStatic, manifest.MigrationTypeDynamic, manifest.MigrationTypeDynamicToStatic, manifest.MigrationTypeStaticToDynamic:
 	default:
 		return nil, manifest.NoSectionDeclaredError()
 	}

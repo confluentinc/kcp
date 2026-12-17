@@ -739,3 +739,26 @@ func TestNewResult_CarriesRestoreRoute(t *testing.T) {
 		t.Errorf("result = %+v", r)
 	}
 }
+
+// Every declared type except reversible is reconciled by Reconcile's generic
+// path; the manifests here carry no cluster config, so the run stops on a
+// later I/O error, but never on "no section declared".
+func TestReconcile_EveryDeclaredTypeIsRouted(t *testing.T) {
+	homeWithFakeKubeconfig(t)
+	for name, declare := range map[string]func(*manifest.GatewayMigration){
+		"static":            asStatic,
+		"dynamic":           func(*manifest.GatewayMigration) {},
+		"dynamic-to-static": asConversion,
+		"static-to-dynamic": asS2DConversion,
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := gm("migration-route", "cc", nil)
+			declare(g)
+
+			_, err := Reconcile(context.Background(), g, WithOutput(io.Discard))
+
+			require.Error(t, err)
+			assert.NotEqual(t, manifest.NoSectionDeclaredError().Error(), err.Error())
+		})
+	}
+}
