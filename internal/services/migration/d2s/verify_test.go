@@ -64,6 +64,7 @@ func TestVerifyFence_RefusesOnTheGatheredFactsBeforeTheFirstSnapshot(t *testing.
 		{"the source cannot list every group", reconcile.SourceGroupVisibilityCheckName, func(f *migplan.ConvertFacts) { f.SourceCanDescribeGroups = false }},
 		{"the destination cannot describe every topic", reconcile.TargetTopicVisibilityCheckName, func(f *migplan.ConvertFacts) { f.TargetCanDescribeTopics = false }},
 		{"offset sync was turned on since reconcile", "consumer offset sync disabled on link", func(f *migplan.ConvertFacts) { f.Link.OffsetSyncEnabled = true }},
+		{"the link is bidirectional", reconcile.LinkOneWayCheckName, func(f *migplan.ConvertFacts) { f.Link.Mode = "BIDIRECTIONAL" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := cleanWorld()
@@ -78,6 +79,30 @@ func TestVerifyFence_RefusesOnTheGatheredFactsBeforeTheFirstSnapshot(t *testing.
 			assert.Nil(t, a.handoff)
 		})
 	}
+}
+
+func TestVerifyFence_BidirectionalRefusalPointsAtReversibleStatic(t *testing.T) {
+	w := cleanWorld()
+	w.facts.Link.Mode = "BIDIRECTIONAL"
+
+	_, err := verify(t, w)
+
+	require.ErrorIs(t, err, ErrVerifyRefused)
+	assert.Contains(t, err.Error(), "declare reversibleStaticMigration instead")
+}
+
+// Every link topic of a conversion is already promoted, so nothing in it needs
+// the link to replicate: a broken link must not refuse here, where a refusal
+// rolls back the fence.
+func TestVerifyFence_ABrokenLinkDoesNotRefuse(t *testing.T) {
+	w := cleanWorld()
+	w.facts.Link.Error = "AUTHENTICATION_ERROR"
+
+	a, err := verify(t, w)
+
+	require.NoError(t, err)
+	assert.Equal(t, w.src.rounds[0], a.handoff)
+	assert.Empty(t, w.rendered.String())
 }
 
 func TestVerifyFence_RefusesOnTheLinkAndGroupChecks(t *testing.T) {
