@@ -5,14 +5,16 @@ package reconcile
 // so the migplan layer maps one onto the other. STATIC is the all-at-once
 // strategy (reconcileStatic), DYNAMIC the topic-based one (reconcileDynamic),
 // DYNAMIC_TO_STATIC the route conversion (ReconcileConvert), STATIC_TO_DYNAMIC the
-// static-to-dynamic route conversion.
+// static-to-dynamic route conversion, REVERSIBLE_STATIC the reversible static
+// migration (ReconcileReversibleStatic).
 type MigrationType string
 
 const (
-	TypeStatic          MigrationType = "STATIC"
-	TypeDynamic         MigrationType = "DYNAMIC"
-	TypeDynamicToStatic MigrationType = "DYNAMIC_TO_STATIC"
-	TypeStaticToDynamic MigrationType = "STATIC_TO_DYNAMIC"
+	TypeStatic           MigrationType = "STATIC"
+	TypeDynamic          MigrationType = "DYNAMIC"
+	TypeDynamicToStatic  MigrationType = "DYNAMIC_TO_STATIC"
+	TypeStaticToDynamic  MigrationType = "STATIC_TO_DYNAMIC"
+	TypeReversibleStatic MigrationType = "REVERSIBLE_STATIC"
 )
 
 // sectionKey is the manifest section that declares this type, for refusals that
@@ -27,6 +29,8 @@ func (t MigrationType) sectionKey() string {
 		return "dynamicToStaticConversion"
 	case TypeStaticToDynamic:
 		return "staticToDynamicConversion"
+	case TypeReversibleStatic:
+		return "reversibleStaticMigration"
 	}
 	return ""
 }
@@ -42,6 +46,9 @@ const (
 	ModeDynamic          PlanMode = "dynamic"
 	ModeConvertToStatic  PlanMode = "convert-to-static"
 	ModeConvertToDynamic PlanMode = "convert-to-dynamic"
+	// ModeReversibleStatic artifacts are the static route's: FenceRules a
+	// {fence: …} block, SwitchoverRules and RollbackFenceRules a whole route.
+	ModeReversibleStatic PlanMode = "reversible-static"
 )
 
 // RouteMode is the Gateway route's own mode (the CR's `mode` field, or the
