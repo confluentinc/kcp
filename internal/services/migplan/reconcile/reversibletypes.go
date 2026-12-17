@@ -29,6 +29,9 @@ const (
 	RowPendingSynchronize
 	RowPendingMirror
 	RowPendingStopped
+	// RowLinkDown is a mirror its copy of the link reports cut off from the other cluster (LINK_FAILED,
+	// SOURCE_UNAVAILABLE). It is still a read-only mirror; it just isn't replicating.
+	RowLinkDown
 	RowOther
 )
 

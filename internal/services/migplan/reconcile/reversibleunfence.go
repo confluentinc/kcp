@@ -98,6 +98,12 @@ func checkTopicsOn(in ReversibleInput, onto Side, f ReversibleFacts, topics []st
 			}
 			why = "it is writable there, but the link has not made it an ACTIVE mirror on " + otherLabel + " yet"
 			inFlight = true
+		case placeWritableLinkDown:
+			if !needActive {
+				continue
+			}
+			why = fmt.Sprintf("it is writable there, but its mirror on %s reads %s: that copy of the link is cut off from %s, so the link cannot reverse it back until the link is repaired",
+				otherLabel, m.Raw, ontoLabel)
 		case placeReversing:
 			why = "its reversal onto that cluster has not finished"
 			inFlight = true
@@ -107,9 +113,12 @@ func checkTopicsOn(in ReversibleInput, onto Side, f ReversibleFacts, topics []st
 			// placeRow words its reasons for the planner, where the other side
 			// is the mirror side; a reversal away from onto reads as a planner
 			// instruction there, so name it from the gate's side instead.
-			if away, _ := placeRow(m, w, tOnOther, tOnOnto, otherLabel, ontoLabel); away == placeReversing || away == placeWritable {
+			switch away, _ := placeRow(m, w, tOnOther, tOnOnto, otherLabel, ontoLabel); away {
+			case placeReversing, placeWritable:
 				why = "it is reversing toward " + otherLabel
-			} else {
+			case placeWritableLinkDown:
+				why = fmt.Sprintf("it is writable on %s; its copy here is a mirror that reads %s", otherLabel, w.Raw)
+			default:
 				why = "it " + reason
 			}
 		}

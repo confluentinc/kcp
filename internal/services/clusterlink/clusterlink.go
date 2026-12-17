@@ -101,6 +101,12 @@ const (
 	// copy being made writable synchronizes, the other starts mirroring.
 	MirrorStatusPendingSynchronize = "PENDING_SYNCHRONIZE"
 	MirrorStatusPendingMirror      = "PENDING_MIRROR"
+	// MirrorStatusLinkFailed and MirrorStatusSourceUnavailable are a mirror its copy of the link reports cut off
+	// from the other cluster: LINK_FAILED once the link has failed (an unresolvable bootstrap shows within
+	// seconds), SOURCE_UNAVAILABLE once it is unavailable (an authentication failure shows only after
+	// availability.check.ms x availability.check.consecutive.failure.threshold). Either is still read-only.
+	MirrorStatusLinkFailed        = "LINK_FAILED"
+	MirrorStatusSourceUnavailable = "SOURCE_UNAVAILABLE"
 )
 
 // Config holds cluster link configuration

@@ -274,6 +274,7 @@ var rowStatusNames = map[reconcile.RowStatus]string{
 	reconcile.RowPendingSynchronize: "pending_synchronize",
 	reconcile.RowPendingMirror:      "pending_mirror",
 	reconcile.RowPendingStopped:     "pending_stopped",
+	reconcile.RowLinkDown:           "link_down",
 	reconcile.RowOther:              "other",
 }
 

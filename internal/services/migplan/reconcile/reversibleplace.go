@@ -18,6 +18,10 @@ const (
 	// reverse it back until M reaches ACTIVE.
 	placeWritable
 	placeReversed // W STOPPED or none, M ACTIVE: already writable on W
+	// placeWritableLinkDown is W STOPPED or none next to an M mirror whose copy of the link reports it cut off
+	// (LINK_FAILED, SOURCE_UNAVAILABLE). The topic is writable on W and read-only on M, but the link gives no way
+	// back until it is repaired.
+	placeWritableLinkDown
 )
 
 const (
@@ -35,6 +39,8 @@ func (p placement) String() string {
 		return "writable, mirror pending"
 	case placeReversed:
 		return "reversed"
+	case placeWritableLinkDown:
+		return "writable, mirror link down"
 	}
 	return "invalid"
 }
@@ -45,7 +51,7 @@ func (p placement) movingVerdict() Verdict {
 	switch p {
 	case placeReversing:
 		return AwaitStopped
-	case placeWritable, placeReversed:
+	case placeWritable, placeReversed, placeWritableLinkDown:
 		return SwitchOnly
 	}
 	return Migratable
@@ -99,6 +105,11 @@ func placeRow(w, m MirrorRow, onW, onM bool, wLabel, mLabel string) (placement, 
 			return placeInvalid, "does not exist on " + wLabel
 		}
 		return placeReversed, ""
+	case rowIn(w, RowStopped, RowNone) && m.Status == RowLinkDown:
+		if w.Status == RowNone && !onW {
+			return placeInvalid, "does not exist on " + wLabel
+		}
+		return placeWritableLinkDown, ""
 	case rowIn(w, RowStopped, RowNone) && rowIn(m, RowStopped, RowNone):
 		return placeInvalid, "is writable on both clusters; someone promoted or failed it over, so the link no longer gives a way back"
 	}
@@ -173,7 +184,7 @@ func placeTopics(in ReversibleInput, s Sides, f ReversibleFacts, topics []string
 			tv.Verdict = p.movingVerdict()
 		case !onMirrorSide && p == placeReversed:
 			tv.Verdict = Unchanged
-		case !onMirrorSide && p == placeWritable:
+		case !onMirrorSide && (p == placeWritable || p == placeWritableLinkDown):
 			tv.Verdict = MirrorSettling
 		default:
 			tv.Verdict, tv.Reason = FailFast, t+" "+notWhereClientsAre

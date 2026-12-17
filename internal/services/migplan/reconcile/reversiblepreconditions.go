@@ -104,10 +104,11 @@ func checkReversibleRoute(in ReversibleInput, f ReversibleFacts) []PreconditionR
 
 // checkReversibleLink runs the identity and link checks, in order: both copies
 // exist; each cluster is the one the manifest pins; each copy points at the
-// other cluster and both are one link; then each copy is healthy,
-// bidirectional and unprefixed, and every copy that syncs offsets during the
-// run carries the * group filter. A missing copy stops it after the cluster
-// checks. Every ID check fails closed on an empty value.
+// other cluster and both are one link; then each copy is bidirectional and
+// unprefixed, and every copy that syncs offsets during the run carries the *
+// group filter. A missing copy stops it after the cluster checks. Every ID
+// check fails closed on an empty value. Link health is judged after placement
+// (reversibleLinkHealth).
 func checkReversibleLink(in ReversibleInput, f ReversibleFacts) []PreconditionResult {
 	var missing []string
 	for _, s := range bothSides {
@@ -158,12 +159,6 @@ func checkReversibleLink(in ReversibleInput, f ReversibleFacts) []PreconditionRe
 		return failOrPass(name, problems)
 	}
 	res = append(res,
-		perCopy(rsHealthyCheckName, func(c LinkCopy) string {
-			if linkHealthy(c.LinkError) {
-				return ""
-			}
-			return fmt.Sprintf("reports link_error=%s, so nothing is being replicated on it; fix the link (credentials, connectivity) and rerun", c.LinkError)
-		}),
 		perCopy(rsBidirectionalCheckName, func(c LinkCopy) string {
 			switch c.Mode {
 			case rsBidirectionalLinkMode:
@@ -287,4 +282,32 @@ func GroupFilterProblem(raw string) string {
 		return fmt.Sprintf("has topicTypes %v; only [\"LOCAL_MIRROR\"] is supported", e.TopicTypes)
 	}
 	return ""
+}
+
+// reversibleLinkHealth judges both copies' link_error from the classified
+// plan: a topic still to reverse, or still reversing, needs the link, and
+// reverse-and-start on a broken copy leaves it half-reversed, so a broken copy
+// then refuses the run. Otherwise nothing left in the run needs the link to
+// replicate (the switch needs only the topics writable where the route
+// points), so a broken copy is a warning and the run can still lift kcp's
+// fence.
+func reversibleLinkHealth(r *Report, f ReversibleFacts) {
+	var broken []string
+	for _, s := range bothSides {
+		if e := f.Link(s).LinkError; !LinkHealthy(e) {
+			broken = append(broken, fmt.Sprintf("%s reports link_error=%s", copyLabel(s), e))
+		}
+	}
+	if stillNeedsLink(*r) {
+		if len(broken) == 0 {
+			r.Preconditions = append(r.Preconditions, pass(rsHealthyCheckName))
+			return
+		}
+		r.Preconditions = append(r.Preconditions, fail(rsHealthyCheckName, strings.Join(broken, "; ")+
+			"; a topic still to reverse needs it, and reverse-and-start on a broken copy can leave topics half-reversed; fix the link (credentials, connectivity) and rerun"))
+		return
+	}
+	for _, b := range broken {
+		r.Warnings = append(r.Warnings, b+"; nothing left in this run needs the link to replicate, so the run continues, but until the link is fixed it gives no way back")
+	}
 }

@@ -408,3 +408,50 @@ func TestAwaitSettled_WaitsForAnEarlierRunsReversal(t *testing.T) {
 
 	assert.Equal(t, []string{"settled:target:a,b"}, w.log.Entries(), "every topic the run moves")
 }
+
+// A copy that breaks between verify_fence and the reverse step must stop the run before the line: reverse-and-start
+// on a broken copy leaves the topics half-reversed, with no way to finish the reversal from either side.
+func TestReverse_BrokenCopyStopsBeforeAnyRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		broken    func(w *world)
+		wantInErr []string
+	}{
+		{"target copy reports an error", func(w *world) { w.target.LinkError = "UNRESOLVABLE_BOOTSTRAP_ERROR" },
+			[]string{"target copy", "link_error=UNRESOLVABLE_BOOTSTRAP_ERROR"}},
+		{"source copy reports an error", func(w *world) { w.source.LinkError = "AUTHENTICATION_ERROR" },
+			[]string{"source copy", "link_error=AUTHENTICATION_ERROR"}},
+		{"a copy cannot be read", func(w *world) { w.source.LinkReadErr = errors.New("connection refused") },
+			[]string{"source copy", "connection refused"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld()
+			run := newRun(t, w, w.gateway())
+			run.at(t, planFixture())
+			tc.broken(w)
+			w.target.Reverse = func(context.Context, []string, clusterlink.ReverseOptions) (*clusterlink.ReverseMirrorTopicsResponse, error) {
+				t.Fatal("no reverse-and-start may be sent on a broken link")
+				return nil, nil
+			}
+
+			err := run.a.Reverse(context.Background(), run.config, testPolicy())
+
+			require.Error(t, err)
+			for _, want := range tc.wantInErr {
+				assert.Contains(t, err.Error(), want)
+			}
+			assert.False(t, run.a.ReverseSubmitted(), "nothing was sent, so the run is still before the line")
+		})
+	}
+}
+
+func TestReverse_HealthyLinkReadBeforeTheRequest(t *testing.T) {
+	w := newWorld()
+	run := newRun(t, w, w.gateway())
+	run.at(t, planFixture())
+	w.target.LinkError, w.source.LinkError = "NO_ERROR", ""
+
+	require.NoError(t, run.a.Reverse(context.Background(), run.config, testPolicy()))
+	assert.Equal(t, 1, w.source.LinkReads(), "the source copy's link_error is read")
+	assert.Equal(t, 1, w.target.LinkReads(), "the target copy's link_error is read")
+}

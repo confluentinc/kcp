@@ -106,7 +106,7 @@ func TestAwaitMirrors_Failures(t *testing.T) {
 			assert.Equal(t, StateOffsetSyncRestored, run.state())
 			assert.Equal(t, []string{"patch:fence", "patch:route"}, w.log.Filter("patch:"), "no gateway write after the switch")
 			out := run.out.String()
-			assert.Contains(t, out, "[WARN] "+mirrorsUnconfirmedWarning("cc"))
+			assert.Contains(t, out, "[WARN] "+MirrorsUnconfirmedWarning("cc"))
 			assert.NotContains(t, out, "fence and does not undo it", "the route is unfenced: no fence talk")
 			assert.NotContains(t, out, "Reversible static migration complete!")
 		})
@@ -154,7 +154,7 @@ func TestAwaitMirrors_ConfirmedStuckTopicFailsAtOnce(t *testing.T) {
 	}
 	assert.NotContains(t, err.Error(), "within")
 	assert.Equal(t, StateOffsetSyncRestored, run.state())
-	assert.Contains(t, run.out.String(), "[WARN] "+mirrorsUnconfirmedWarning("cc"))
+	assert.Contains(t, run.out.String(), "[WARN] "+MirrorsUnconfirmedWarning("cc"))
 }
 
 // One poll can pair rows from two moments, so a topic stuck on a single poll is not a reason to stop.
@@ -218,7 +218,7 @@ func TestAwaitMirrors_CancelledSaysClientsAreFine(t *testing.T) {
 
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Equal(t, StateOffsetSyncRestored, run.state())
-	assert.Contains(t, run.out.String(), "[WARN] "+mirrorsUnconfirmedWarning("cc"))
+	assert.Contains(t, run.out.String(), "[WARN] "+MirrorsUnconfirmedWarning("cc"))
 	assert.NotContains(t, run.out.String(), "keeping the fence")
 }
 

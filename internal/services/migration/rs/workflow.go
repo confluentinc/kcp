@@ -59,6 +59,7 @@ func (p Policy) mirrorWatchTimeout() time.Duration {
 
 // LinkClient is what the state machine calls on one cluster's copy of the bidirectional link.
 type LinkClient interface {
+	GetClusterLink(ctx context.Context, cfg clusterlink.Config) (*clusterlink.ClusterLink, error)
 	ReverseAndStartMirrorTopics(ctx context.Context, cfg clusterlink.Config, topics []string, opts ...clusterlink.ReverseOption) (*clusterlink.ReverseMirrorTopicsResponse, error)
 	ListMirrorTopics(ctx context.Context, cfg clusterlink.Config) ([]clusterlink.MirrorTopic, error)
 	ListConfigs(ctx context.Context, cfg clusterlink.Config) (map[string]string, error)

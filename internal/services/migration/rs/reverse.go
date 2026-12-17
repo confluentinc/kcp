@@ -33,6 +33,9 @@ func (a *RSActions) Reverse(ctx context.Context, config *migrun.MigrationConfig,
 		a.reporter.Detail("Nothing left to reverse")
 		return nil
 	}
+	if err := a.checkLinkHealthy(ctx); err != nil {
+		return err
+	}
 	link := a.deps.link(a.reversal.ReverseOn)
 	label := a.deps.Input.ClusterLabel(a.reversal.ReverseOn)
 
@@ -83,6 +86,28 @@ func (a *RSActions) Reverse(ctx context.Context, config *migrun.MigrationConfig,
 				return err
 			}
 		}
+	}
+	return nil
+}
+
+// checkLinkHealthy reads both copies' link_error immediately before the first reverse-and-start. verify_fence judged
+// the link moments earlier, but a copy that breaks in between turns reverse-and-start into a half-reversal that
+// neither side can finish, so an error here, or a failed read, stops the run while it can still roll back.
+func (a *RSActions) checkLinkHealthy(ctx context.Context) error {
+	var problems []string
+	for _, s := range []reconcile.Side{reconcile.SideSource, reconcile.SideTarget} {
+		link := a.deps.link(s)
+		l, err := link.Client.GetClusterLink(ctx, link.Config)
+		switch {
+		case err != nil:
+			problems = append(problems, fmt.Sprintf("the %s copy of the link could not be read: %v", s, err))
+		case !reconcile.LinkHealthy(l.LinkError):
+			problems = append(problems, fmt.Sprintf("the %s copy of the link reports link_error=%s", s, l.LinkError))
+		}
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("%s; kcp sent no reverse-and-start, because on a broken link it can leave topics half-reversed. Fix the link (credentials, connectivity) and re-run",
+			strings.Join(problems, "; "))
 	}
 	return nil
 }

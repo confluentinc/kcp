@@ -17,10 +17,10 @@ const (
 	LinkHealthyCheckName = "cluster link reports no error"
 )
 
-// linkHealthy keys on link_error, never link_state: a healthy link passes
+// LinkHealthy keys on link_error, never link_state: a healthy link passes
 // through other states, and a broken one can keep showing ACTIVE mirrors while
 // nothing replicates. Some surfaces omit the field, which also means healthy.
-func linkHealthy(linkError string) bool {
+func LinkHealthy(linkError string) bool {
 	return linkError == "" || linkError == "NO_ERROR"
 }
 
@@ -50,14 +50,14 @@ func applyLinkHealth(r *Report, linkError string, needsLink bool) {
 	switch {
 	case needsLink:
 		r.Preconditions = append(r.Preconditions, checkLinkHealthy(linkError))
-	case !linkHealthy(linkError):
+	case !LinkHealthy(linkError):
 		r.Warnings = append(r.Warnings, fmt.Sprintf(
 			"the cluster link reports link_error=%s; nothing left in this run depends on it replicating, so the run continues. Fix the link (credentials, connectivity) if you still need it", linkError))
 	}
 }
 
 func checkLinkHealthy(linkError string) PreconditionResult {
-	if !linkHealthy(linkError) {
+	if !LinkHealthy(linkError) {
 		return fail(LinkHealthyCheckName, fmt.Sprintf("the cluster link reports link_error=%s, so nothing is being replicated; fix the link (credentials, connectivity) and rerun", linkError))
 	}
 	return pass(LinkHealthyCheckName)

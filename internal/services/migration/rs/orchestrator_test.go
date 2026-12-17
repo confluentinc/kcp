@@ -149,6 +149,12 @@ func TestHandleStepFailure_BeforeTheLineRollsBack(t *testing.T) {
 			wantLog:  []string{"list:target", "patch:fence", "gather", "validate:target:a,b", "verify-unchanged", "unfence:source:a,b", "patch:route"},
 			wantWarn: "Reversing mirror topics failed — the fence was removed",
 		},
+		{
+			name:     "a copy of the link breaks after verify_fence",
+			edit:     func(w *world, _ *gatewaytest.Fake) { w.target.LinkError = "UNRESOLVABLE_BOOTSTRAP_ERROR" },
+			wantLog:  []string{"list:target", "patch:fence", "gather", "validate:target:a,b", "unfence:source:a,b", "patch:route"},
+			wantWarn: "Reversing mirror topics failed — the fence was removed",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

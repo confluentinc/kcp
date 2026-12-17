@@ -62,6 +62,7 @@ func reconcileReversible(in ReversibleInput, f ReversibleFacts) *Plan {
 			report.FailFast = append(report.FailFast, tv)
 		}
 	}
+	reversibleLinkHealth(&report, f)
 	if report.Refused() {
 		return refused()
 	}

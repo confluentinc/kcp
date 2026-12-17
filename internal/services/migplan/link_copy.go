@@ -84,6 +84,8 @@ func mapRowStatus(status string) reconcile.RowStatus {
 		return reconcile.RowPendingMirror
 	case clusterlink.MirrorStatusPendingStopped:
 		return reconcile.RowPendingStopped
+	case clusterlink.MirrorStatusLinkFailed, clusterlink.MirrorStatusSourceUnavailable:
+		return reconcile.RowLinkDown
 	}
 	return reconcile.RowOther
 }

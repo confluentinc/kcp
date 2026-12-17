@@ -62,6 +62,11 @@ manifest, kcp's raw output per run and the client logs.
 | `TestSyncPaused_DrainCarriesCommitsMadeAfterTheFence` | With `consumerOffsetSyncDrainDuration` set, offsets committed on the source after the fence, before the pause, reach the destination |
 | `TestSyncPaused_DeclaredDisabledStaysOff` | A copy declared `disabled` is never turned on |
 | `TestNoPause_ContinuousClients_RoundTrip` | The round trip above without `pause`: offset sync stays on throughout and kcp never changes the link's config |
+| `TestLinkHealth_SwitchOnlyRerunWithTheEnteredSidesCopyBroken` | After a failed switch, a broken copy of the link on the destination (its rows stay `STOPPED`) only warns: the re-run switches and unfences |
+| `TestLinkHealth_SwitchOnlyRerunWithTheMirrorSidesCopyBroken` | After a failed switch, a broken copy on the source (its mirrors read `LINK_FAILED`) still lets the re-run switch and unfence; only the watch for the mirrors back fails, at once. After the repair a re-run has nothing to do |
+| `TestLinkHealth_LinkBreaksBeforeReverseRollsBack` | A copy that breaks after `fence_verified` stops the run before any reverse-and-start, and the run rolls back |
+
+The link-health tests break a copy by pointing its `bootstrap.servers` at a host that never resolves, which the copy reports within seconds. A wrong password would take `availability.check.ms` x `availability.check.consecutive.failure.threshold` (5 minutes by default) to show, and until then the copy reports no error while nothing replicates.
 
 Every reset turns offset sync back on for any copy a test or a failed run left paused, and requires the `*` filter on both copies.
 

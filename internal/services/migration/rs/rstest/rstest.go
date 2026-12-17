@@ -87,13 +87,17 @@ type Link struct {
 	// AlterConfigs.
 	AlterErrs []error
 	AlterErr  error
+	// LinkError is the copy's link_error, as GetClusterLink answers it; LinkReadErr fails GetClusterLink instead.
+	LinkError   string
+	LinkReadErr error
 
-	mu       sync.Mutex
-	alters   int
-	lists    []clusterlink.Config
-	reverses []reverseCall
-	before   map[string]string
-	stale    int
+	mu        sync.Mutex
+	alters    int
+	lists     []clusterlink.Config
+	reverses  []reverseCall
+	before    map[string]string
+	stale     int
+	linkReads int
 }
 
 // ListConfigs logs "configs:<side>".
@@ -311,4 +315,23 @@ func Fresh(res *migplan.Result) *reconcile.Plan {
 		Mode:              reconcile.ModeReversibleStatic,
 		Reversal:          &r,
 	}
+}
+
+// GetClusterLink answers the copy's link_error. It is not logged: it is a read, and the call log records what the
+// run decides from.
+func (l *Link) GetClusterLink(_ context.Context, cfg clusterlink.Config) (*clusterlink.ClusterLink, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.linkReads++
+	if l.LinkReadErr != nil {
+		return nil, l.LinkReadErr
+	}
+	return &clusterlink.ClusterLink{LinkName: cfg.LinkName, LinkError: l.LinkError}, nil
+}
+
+// LinkReads is how many times GetClusterLink was called.
+func (l *Link) LinkReads() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.linkReads
 }

@@ -22,7 +22,6 @@ var reversibleLinkCheckNames = []string{
 	"source cluster matches the manifest",
 	"each link copy points at the other cluster",
 	"both link copies are one link",
-	"cluster link is healthy on both copies",
 	"cluster link is bidirectional on both copies",
 	"cluster link has no prefix on either copy",
 	"consumer offset group filter is the single * LOCAL_MIRROR entry on every copy that syncs offsets during the run",
@@ -207,21 +206,6 @@ func TestReversibleLinkChecks_LinkIDsDiffer(t *testing.T) {
 func TestReversibleLinkChecks_EmptyLinkIDsFailClosed(t *testing.T) {
 	requireFailed(t, linkChecks(func(f *ReversibleFacts) { f.SourceLink.LinkID, f.TargetLink.LinkID = "", "" }),
 		"both link copies are one link", "no link_id")
-}
-
-func TestReversibleLinkChecks_UnhealthyCopyNamed(t *testing.T) {
-	r := requireFailed(t, linkChecks(func(f *ReversibleFacts) { f.SourceLink.LinkError = "SOURCE_UNREACHABLE" }),
-		"cluster link is healthy on both copies", "source copy", "SOURCE_UNREACHABLE")
-	if strings.Contains(r.Detail, "target copy") {
-		t.Errorf("detail = %q names the healthy copy", r.Detail)
-	}
-}
-
-func TestReversibleLinkChecks_EmptyLinkErrorIsHealthy(t *testing.T) {
-	res := linkChecks(func(f *ReversibleFacts) { f.SourceLink.LinkError, f.TargetLink.LinkError = "", "" })
-	if r, _ := findCheck(res, "cluster link is healthy on both copies"); !r.OK {
-		t.Errorf("an omitted link_error is healthy, got %+v", r)
-	}
 }
 
 func TestReversibleLinkChecks_OneCopyNotBidirectional(t *testing.T) {

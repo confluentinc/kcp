@@ -147,6 +147,8 @@ func TestMapRowStatus(t *testing.T) {
 		"PENDING_STOPPED":     reconcile.RowPendingStopped,
 		"PAUSED":              reconcile.RowOther,
 		"FAILED":              reconcile.RowOther,
+		"LINK_FAILED":         reconcile.RowLinkDown,
+		"SOURCE_UNAVAILABLE":  reconcile.RowLinkDown,
 		"":                    reconcile.RowOther,
 	} {
 		assert.Equal(t, want, mapRowStatus(status), "status %q", status)

@@ -203,7 +203,7 @@ func (o *RSOrchestrator) handleStepFailure(ctx context.Context, step WorkflowSte
 	case EventRestoreOffsetSync:
 		unfencedWarning = OffsetSyncRestoreWarning(writable)
 	case EventAwaitMirrors:
-		unfencedWarning = mirrorsUnconfirmedWarning(writable)
+		unfencedWarning = MirrorsUnconfirmedWarning(writable)
 	}
 	if unfencedWarning != "" {
 		o.reporter.warn("%s", unfencedWarning)
@@ -304,9 +304,9 @@ func (o *RSOrchestrator) pastTheLine() bool {
 	return o.actions.ReverseSubmitted() || (!beforeFenceStep(o.fsm.Current()) && !o.fsm.Can(EventAbortFence))
 }
 
-// mirrorsUnconfirmedWarning is what a run whose unfenced watch for the mirrors back failed or was cancelled says:
+// MirrorsUnconfirmedWarning is what a run whose unfenced watch for the mirrors back failed or was cancelled says:
 // clients are fine, only the way back is unconfirmed.
-func mirrorsUnconfirmedWarning(writableDomain string) string {
+func MirrorsUnconfirmedWarning(writableDomain string) string {
 	return fmt.Sprintf("Clients are not affected: the route is unfenced on %s and every topic is writable there. Only the mirrors back are unconfirmed; re-run the same command to finish the check", writableDomain)
 }
 
