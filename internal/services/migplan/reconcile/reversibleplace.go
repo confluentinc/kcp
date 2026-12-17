@@ -110,6 +110,8 @@ func placeRow(w, m MirrorRow, onW, onM bool, wLabel, mLabel string) (placement, 
 			return placeInvalid, "does not exist on " + wLabel
 		}
 		return placeWritableLinkDown, ""
+	case w.Status == RowLinkDown && rowIn(m, RowStopped, RowNone):
+		return placeInvalid, fmt.Sprintf("is still a mirror on %s (%s), so it needs reversing, but %s's copy of the link is cut off from %s; fix the link and rerun", wLabel, w.Raw, wLabel, mLabel)
 	case rowIn(w, RowStopped, RowNone) && rowIn(m, RowStopped, RowNone):
 		return placeInvalid, "is writable on both clusters; someone promoted or failed it over, so the link no longer gives a way back"
 	}

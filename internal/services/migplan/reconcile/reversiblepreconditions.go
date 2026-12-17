@@ -287,18 +287,20 @@ func GroupFilterProblem(raw string) string {
 // reversibleLinkHealth judges both copies' link_error from the classified
 // plan: a topic still to reverse, or still reversing, needs the link, and
 // reverse-and-start on a broken copy leaves it half-reversed, so a broken copy
-// then refuses the run. Otherwise nothing left in the run needs the link to
-// replicate (the switch needs only the topics writable where the route
-// points), so a broken copy is a warning and the run can still lift kcp's
-// fence.
-func reversibleLinkHealth(r *Report, f ReversibleFacts) {
+// then refuses the run. A topic still a mirror on the writable side whose copy
+// reads it cut off is blocked rather than to reverse, but it is the broken link
+// that blocks it, so it needs the link too. Otherwise nothing left in the run
+// needs the link to replicate (the switch needs only the topics writable where
+// the route points), so a broken copy is a warning and the run can still lift
+// kcp's fence.
+func reversibleLinkHealth(r *Report, f ReversibleFacts, sides Sides, topics []string) {
 	var broken []string
 	for _, s := range bothSides {
 		if e := f.Link(s).LinkError; !LinkHealthy(e) {
 			broken = append(broken, fmt.Sprintf("%s reports link_error=%s", copyLabel(s), e))
 		}
 	}
-	if stillNeedsLink(*r) {
+	if stillNeedsLink(*r) || anyLinkDown(f.Link(sides.Writable).Rows, topics) {
 		if len(broken) == 0 {
 			r.Preconditions = append(r.Preconditions, pass(rsHealthyCheckName))
 			return
@@ -310,4 +312,13 @@ func reversibleLinkHealth(r *Report, f ReversibleFacts) {
 	for _, b := range broken {
 		r.Warnings = append(r.Warnings, b+"; nothing left in this run needs the link to replicate, so the run continues, but until the link is fixed it gives no way back")
 	}
+}
+
+func anyLinkDown(rows map[string]MirrorRow, topics []string) bool {
+	for _, t := range topics {
+		if rows[t].Status == RowLinkDown {
+			return true
+		}
+	}
+	return false
 }

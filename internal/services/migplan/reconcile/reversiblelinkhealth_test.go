@@ -1,6 +1,7 @@
 package reconcile
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -152,20 +153,33 @@ func TestReversibleLinkHealth_UnfencedWithMirrorLinkDownIsSettling(t *testing.T)
 }
 
 // A topic whose copy on the side entered is a mirror cut off from the link was
-// never reversed: it is not writable there, whatever the other side reads.
+// never reversed: it is not writable there, whatever the other side reads. It
+// still needs reversing, so the broken copy refuses rather than warns that
+// nothing needs the link.
 func TestReversibleLinkHealth_LinkDownOnTheSideEnteredIsRefused(t *testing.T) {
-	for _, other := range []MirrorRow{stopped, row(RowNone, "")} {
-		t.Run(other.Raw, func(t *testing.T) {
-			f := withGroups(placedFacts(reversibleGateway("cp", true),
-				map[string]MirrorRow{"a": other, "b": other},
-				map[string]MirrorRow{"a": linkFailed, "b": linkFailed},
-				"a", "b"), nil)
-			breakCopy(&f, SideTarget, "UNRESOLVABLE_BOOTSTRAP_ERROR")
-			p := ReconcileReversibleStatic(reversibleInput("cc"), f)
-			if !p.Report.Refused() || len(p.Report.SwitchOnly) != 0 {
-				t.Fatalf("want a refusal with nothing to switch, got %+v", p.Report)
-			}
-		})
+	for _, fenced := range []bool{true, false} {
+		for _, other := range []MirrorRow{stopped, row(RowNone, "")} {
+			t.Run(fmt.Sprintf("fenced=%v/%s", fenced, rowText(other)), func(t *testing.T) {
+				f := withGroups(placedFacts(reversibleGateway("cp", fenced),
+					map[string]MirrorRow{"a": other, "b": other},
+					map[string]MirrorRow{"a": linkFailed, "b": linkFailed},
+					"a", "b"), nil)
+				breakCopy(&f, SideTarget, "UNRESOLVABLE_BOOTSTRAP_ERROR")
+				p := ReconcileReversibleStatic(reversibleInput("cc"), f)
+				if len(p.Report.SwitchOnly) != 0 {
+					t.Fatalf("want nothing to switch, got %+v", p.Report)
+				}
+				requireHealthRefusal(t, p, SideTarget, "UNRESOLVABLE_BOOTSTRAP_ERROR")
+				if len(p.Report.FailFast) != 2 || !strings.Contains(p.Report.FailFast[0].Reason, "needs reversing") {
+					t.Errorf("fail-fast = %+v, want both topics blocked as still needing reversal", p.Report.FailFast)
+				}
+				for _, w := range p.Report.Warnings {
+					if strings.Contains(w, "link_error=") {
+						t.Errorf("unexpected link warning %q", w)
+					}
+				}
+			})
+		}
 	}
 }
 
