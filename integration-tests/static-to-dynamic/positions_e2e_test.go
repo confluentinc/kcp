@@ -100,57 +100,75 @@ func TestPositions_S2DDestination_ResumesAtCommittedOffset(t *testing.T) {
 	t.Logf("\nRESULT: the destination held the source's offsets at sync, and the groups resumed from them, not from earliest.")
 }
 
-// TestPositions_RestartAfterEachStage: a single-member manual-commit group
-// (and its producer) runs through the gateway while the migration goes
-// s2d (destination) -> TBM (one batch) -> d2s (direct). After each stage the
-// member is stopped, the group's committed offset on the destination is
-// read, records pile up past it, and a new member starts: it resumes at the
-// committed offset exactly, neither at earliest nor at latest.
+// TestPositions_RestartAfterEachStage: two single-member groups, one
+// manual-commit and one auto-commit, each with its producer, run through the
+// gateway while the migration goes s2d (destination) -> TBM (one batch) ->
+// d2s (direct). After each stage each group's member is stopped, the group's
+// committed offset on the destination is read, records pile up past it, and a
+// new member starts: it resumes at the committed offset exactly, neither at
+// earliest nor at latest.
 func TestPositions_RestartAfterEachStage(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	e.reset(t, ctx)
-	topic := e.topic(1)
-	e.mirrorTopics(t, ctx, topic)
+	topics := []string{e.topic(1), e.topic(2)}
+	e.mirrorTopics(t, ctx, topics...)
 	dir := e.workDir(t)
-	g := posGroup{group: "pr-restart", topic: topic, members: []string{"m0"}}
-	run := e.startPosRun(t, dir, sourceCluster, g)
+	groups := []posGroup{
+		{group: "pr-restart-manual", topic: topics[0], members: []string{"m0"}},
+		{group: "pr-restart-auto", topic: topics[1], members: []string{"m0"}, autoCommit: true},
+	}
+	run := e.startPosRun(t, dir, sourceCluster, groups...)
 	time.Sleep(runBefore)
 
 	restart := func(stage string, data cluster, n int) {
 		t.Helper()
-		cur := run.consumers[g.group][len(run.consumers[g.group])-1]
-		cur.stop(t)
-		e.waitGroupState(t, destCluster, g.group, "Empty", 0, 2*time.Minute)
-		committed := e.committedValuesOn(t, destCluster, g.group)[topic]
-		require.NotEmptyf(t, committed, "%s: the group must have committed offsets on the destination", stage)
-		time.Sleep(10 * time.Second) // records pile up past the committed offsets
-		hwm := e.hwms(t, data, topic)
-		member := fmt.Sprintf("m%d", n)
-		next := run.startMember(t, e, g, member)
-		time.Sleep(advanceFor)
-		cl := parseConsumer(t, next, member)
-		first := lib.FirstReadsAfter([]lib.ConsumerLog{cl}, topic, 0)
-		behind := 0
-		for p, c := range committed {
-			if hwm[p] <= c {
-				continue // nothing new on this partition to tell committed from latest
-			}
-			behind++
-			f, ok := first[p]
-			require.Truef(t, ok, "%s: the restarted member read nothing from %s[%d]", stage, topic, p)
-			require.Equalf(t, c, f.Offset, "%s: %s[%d] must resume at the committed offset %d (log end was %d at restart)", stage, topic, p, c, hwm[p])
-			require.NotZerof(t, f.Offset, "%s: %s[%d] restarted from earliest", stage, topic, p)
+		for _, g := range groups {
+			cur := run.consumers[g.group][len(run.consumers[g.group])-1]
+			cur.stop(t)
+			e.waitGroupState(t, destCluster, g.group, "Empty", 0, 2*time.Minute)
 		}
-		require.Positivef(t, behind, "%s: no partition had records past the committed offset, so the restart proved nothing", stage)
-		t.Logf("%s: the restarted member resumed at %v", stage, committed)
+		committed := map[string]map[int32]int64{}
+		for _, g := range groups {
+			committed[g.group] = e.committedValuesOn(t, destCluster, g.group)[g.topic]
+			require.NotEmptyf(t, committed[g.group], "%s: group %s must have committed offsets on the destination", stage, g.group)
+		}
+		time.Sleep(10 * time.Second) // records pile up past the committed offsets
+		hwm := map[string]map[int32]int64{}
+		next := map[string]*clientProc{}
+		member := fmt.Sprintf("m%d", n)
+		for _, g := range groups {
+			hwm[g.group] = e.hwms(t, data, g.topic)
+			next[g.group] = run.startMember(t, e, g, member)
+		}
+		time.Sleep(advanceFor)
+		for _, g := range groups {
+			cl := parseConsumer(t, next[g.group], member)
+			first := lib.FirstReadsAfter([]lib.ConsumerLog{cl}, g.topic, 0)
+			behind := 0
+			for p, c := range committed[g.group] {
+				if hwm[g.group][p] <= c {
+					continue // nothing new on this partition to tell committed from latest
+				}
+				behind++
+				f, ok := first[p]
+				require.Truef(t, ok, "%s: group %s's restarted member read nothing from %s[%d]", stage, g.group, g.topic, p)
+				require.Equalf(t, c, f.Offset, "%s: group %s: %s[%d] must resume at the committed offset %d (log end was %d at restart)",
+					stage, g.group, g.topic, p, c, hwm[g.group][p])
+				require.NotZerof(t, f.Offset, "%s: group %s: %s[%d] restarted from earliest", stage, g.group, g.topic, p)
+			}
+			require.Positivef(t, behind, "%s: group %s: no partition had records past the committed offset, so the restart proved nothing", stage, g.group)
+			t.Logf("%s: group %s's restarted member resumed at %v", stage, g.group, committed[g.group])
+		}
 	}
 
 	e.convertDestination(t, ctx, "pr-s2d", nil)
-	e.waitGroupState(t, destCluster, g.group, "Stable", 1, rejoinWait)
+	for _, g := range groups {
+		e.waitGroupState(t, destCluster, g.group, "Stable", 1, rejoinWait)
+	}
 	restart("after s2d", sourceCluster, 1) // every topic still routed to the source
 
-	e.tbmBatch(t, ctx, "pr-tbm", topic)
+	e.tbmBatch(t, ctx, "pr-tbm", topics...)
 	time.Sleep(advanceFor)
 	restart("after the TBM promote", destCluster, 2)
 
@@ -158,7 +176,7 @@ func TestPositions_RestartAfterEachStage(t *testing.T) {
 	time.Sleep(advanceFor)
 	restart("after d2s", destCluster, 3)
 	run.stopAll(t)
-	t.Logf("\nRESULT: after every stage a restarted member resumed at its group's committed offset.")
+	t.Logf("\nRESULT: after every stage a restarted member of each group, manual and auto commit, resumed at its group's committed offset.")
 }
 
 // TestPositions_TBMPromote_DestinationCoordination: the groups join on the
@@ -259,6 +277,10 @@ func TestPositions_D2SDirect_NoRejoinNoReread(t *testing.T) {
 //     hold here); a consumer through the route reads it, and its group's
 //     commit lands on the destination, not the source: the coordination
 //     traffic reaches the destination;
+//   - after the TBM promote, the topic is routed to the destination: a record
+//     produced through the route is on the destination at the producer's
+//     acknowledged offset (the promoted mirror no longer copies from the
+//     source), and a consumer through the route reads it;
 //   - after the d2s switch, a record produced through the route is on the
 //     destination topic and absent from the source, and a consumer through the
 //     route reads it.
@@ -284,10 +306,20 @@ func TestDataPlane_ReachesDestinationAfterSwitch(t *testing.T) {
 	require.Empty(t, e.committedOffsets(t, sourceCluster, "dp-s2d-reader"), "the reader must not commit on the source")
 
 	e.tbmBatch(t, ctx, "dp-tbm", topic)
+	e.waitSettled(t, ctx)
+	rec = e.produceOne(t, dir, topic, "dp-tbm")
+	p, off, onDest := e.findValue(t, destCluster, topic, rec.Value)
+	require.Truef(t, onDest, "after the TBM promote, %s produced through the route must be on the destination", rec.Value)
+	require.Equal(t, rec.Partition, p)
+	require.Equal(t, rec.Offset, off, "after the TBM promote, the producer's ack must be the destination's offset")
+	c = startPosConsumer(t, dir, e.gatewayBootstrap, props, "dp-tbm-reader", topic, "a", false)
+	c.waitForLine(t, fmt.Sprintf(`"value":%q`, rec.Value), 3*time.Minute)
+	c.stop(t)
+
 	e.d2sDirect(t, ctx, "dp-d2s")
 	e.waitSettled(t, ctx)
 	rec = e.produceOne(t, dir, topic, "dp-d2s")
-	p, off, onDest := e.findValue(t, destCluster, topic, rec.Value)
+	p, off, onDest = e.findValue(t, destCluster, topic, rec.Value)
 	require.Truef(t, onDest, "after the switch, %s produced through the route must be on the destination", rec.Value)
 	require.Equal(t, rec.Partition, p)
 	require.Equal(t, rec.Offset, off, "the producer's ack must be the destination's offset")

@@ -726,6 +726,7 @@ func requireBoundedReReads(t *testing.T, results []lib.GroupResult, logs []group
 // for a monotonicity check across a transition.
 type sampler struct {
 	mu      sync.Mutex
+	groups  []string
 	samples map[string][]lib.OffsetSample
 	errs    []string
 	cancel  context.CancelFunc
@@ -738,7 +739,7 @@ func (e *env) startSampler(t *testing.T, c cluster, interval time.Duration, grou
 	t.Helper()
 	gc := e.groupClient(t, c)
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &sampler{samples: map[string][]lib.OffsetSample{}, cancel: cancel, done: make(chan struct{})}
+	s := &sampler{groups: groups, samples: map[string][]lib.OffsetSample{}, cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(s.done)
 		tick := time.NewTicker(interval)
@@ -777,8 +778,9 @@ func (s *sampler) stopNow() {
 	<-s.done
 }
 
-// requireMonotonic stops the sampler and asserts no group's committed offset
-// went backwards on any partition.
+// requireMonotonic stops the sampler and asserts that every requested group
+// was read with committed offsets at least once and that none went backwards
+// on any partition.
 func (s *sampler) requireMonotonic(t *testing.T, why string) {
 	t.Helper()
 	s.stopNow()
@@ -787,10 +789,7 @@ func (s *sampler) requireMonotonic(t *testing.T, why string) {
 	if len(s.errs) > 0 {
 		t.Logf("offset sampler read errors (transient while a coordinator moves): %v", s.errs)
 	}
-	for g, samples := range s.samples {
-		require.NotEmptyf(t, samples, "%s: the sampler read no offsets for %s", why, g)
-		require.Emptyf(t, lib.OffsetDecreases(samples), "%s: group %s's committed offsets went backwards", why, g)
-	}
+	require.Emptyf(t, lib.MonotonicProblems(s.groups, s.samples), "%s: committed-offset monotonicity", why)
 }
 
 // --- The lifecycle's stages on the suite's route ---

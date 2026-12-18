@@ -200,3 +200,28 @@ func OffsetDecreases(samples []OffsetSample) []string {
 	}
 	return out
 }
+
+// MonotonicProblems checks a sampler's reads for every requested group, in
+// order: a group with no sample holding a committed offset (every read
+// errored, or the group never committed) is a problem, so the check cannot
+// pass vacuously; so is any decrease (OffsetDecreases).
+func MonotonicProblems(groups []string, samples map[string][]OffsetSample) []string {
+	var out []string
+	for _, g := range groups {
+		read := false
+		for _, s := range samples[g] {
+			if len(s.Offsets) > 0 {
+				read = true
+				break
+			}
+		}
+		if !read {
+			out = append(out, fmt.Sprintf("group %s: no sample read any committed offset", g))
+			continue
+		}
+		if d := OffsetDecreases(samples[g]); len(d) > 0 {
+			out = append(out, fmt.Sprintf("group %s: committed offsets went backwards: %s", g, strings.Join(d, "; ")))
+		}
+	}
+	return out
+}

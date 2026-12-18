@@ -106,6 +106,14 @@ func TestLifecycle_DestinationCoordination(t *testing.T) {
 	}
 
 	run.finish(t)
+	// The checker holds only the s2d windows (its fence onset and its
+	// convert): it classifies re-reads around the s2d conversion alone, and
+	// its "acknowledged after the switch" count is after the s2d convert. The
+	// TBM promote and the direct d2s switch have no window here. Across the
+	// whole run it still fails on any acknowledged record never read; the
+	// later stages are covered by the gap check below, the rebalance and
+	// commit-error checks after d2sStartMs and the member-id check above. No
+	// re-read bound is asserted in this test.
 	_, logs := e.checkAll(t, run, "checker.txt", s2dWin, transitionBounds(s2dWin, conv.fenceConfirmedMs, conv.convertConfirmedMs), false)
 	requireNoGaps(t, logs)
 	for _, gl := range logs {

@@ -98,6 +98,20 @@ func TestOffsetDecreases_FlagsOnlyABackwardsMove(t *testing.T) {
 	require.Empty(t, OffsetDecreases(s[:2]))
 }
 
+func TestMonotonicProblems_EveryRequestedGroupNeedsOffsetsAndNoDecrease(t *testing.T) {
+	up := []OffsetSample{{AtMs: 1, Offsets: map[string]map[int32]int64{"t": {0: 5}}}, {AtMs: 2, Offsets: map[string]map[int32]int64{"t": {0: 6}}}}
+	down := []OffsetSample{{AtMs: 1, Offsets: map[string]map[int32]int64{"t": {0: 5}}}, {AtMs: 2, Offsets: map[string]map[int32]int64{"t": {0: 4}}}}
+	empty := []OffsetSample{{AtMs: 1, Offsets: map[string]map[int32]int64{}}}
+
+	require.Empty(t, MonotonicProblems([]string{"a"}, map[string][]OffsetSample{"a": up}))
+	require.Equal(t, []string{"group b: no sample read any committed offset"},
+		MonotonicProblems([]string{"a", "b"}, map[string][]OffsetSample{"a": up}), "a group whose every read errored fails")
+	require.Equal(t, []string{"group a: no sample read any committed offset"},
+		MonotonicProblems([]string{"a"}, map[string][]OffsetSample{"a": empty}), "samples with no offsets do not count")
+	require.Equal(t, []string{"group a: committed offsets went backwards: t[0]: 5 -> 4 at 2"},
+		MonotonicProblems([]string{"a"}, map[string][]OffsetSample{"a": down}))
+}
+
 func TestCheck_FenceAbsentNeedsNoFenceOnset(t *testing.T) {
 	members := map[string]string{"a": lines(consumed(90100, "7.0", 0, 754), consumed(91100, "7.1", 0, 755),
 		consumed(99100, "7.2", 0, 756), consumed(170100, "7.3", 0, 757))}
