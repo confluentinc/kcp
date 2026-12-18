@@ -2,7 +2,7 @@
 
 A conversion closes out a topic-based migration on Confluent Gateway. It replaces the dynamic route with a static route bound to the destination, and, if the route coordinates consumer groups on the source, copies each consumer group's committed offsets to the destination so group coordination moves too. If the route already coordinates on the destination, the conversion needs no fence and no offset copy.
 
-When every topic you're migrating has moved to Confluent Cloud, the route is still dynamic: it binds both clusters, and consumer group coordination is still pinned to the cluster the route pins it to. After the conversion, clients reconnect to the same Gateway address, and the source is no longer on the route.
+When every topic you're migrating has moved to Confluent Cloud, the route is still dynamic: it binds both clusters, and consumer group coordination is still pinned to the cluster named by the route's `coordination.group`. After the conversion, clients reconnect to the same Gateway address, and the source is no longer on the route.
 
 This guide walks through the prerequisites, the migration manifest, and a conversion run. For how conversions fit with the other migration types, see [Gateway migrations](overview.md).
 
@@ -25,13 +25,14 @@ This guide walks through the prerequisites, the migration manifest, and a conver
 - The cluster link that the dynamic migration used still exists, and every mirror topic on it is promoted (`STOPPED`). The link is the conversion's scope: its mirror topics are the topics in scope, and the consumer groups that commit only on them are in scope too. A conversion selects no topics.
 - Each link topic has the same name on both clusters, so the link has no `cluster.link.prefix`, and the same partition count on both clusters.
 - Every link topic is routed to the destination by the dynamic route. Finish any unfinished batch first.
-- Keep the link until the conversion is done. Don't delete it after the last batch: its mirror topics are kcp's only record of which topics were migrated, and kcp works out the in-scope consumer groups from those topics. Without the link, kcp can't read the scope and the run fails with an error reading the link's mirror topics.
-- Keep the source topics too. Deleting a source topic purges its consumer groups' committed offsets, so the conversion has nothing to copy for it, and the source can no longer accept offset commits on it.
-- Consumer offset sync is off for the link, as it was during the dynamic migration. kcp refuses otherwise. The conversion copies the offsets itself, so you don't turn sync back on.
-
+- Keep the link until the conversion is done. Don't delete it after the last batch: its mirror topics are kcp's only record of which topics were migrated, and with source coordination kcp works out the in-scope consumer groups from those topics. Without the link, kcp can't read the scope and the run fails with an error reading the link's mirror topics.
+- With source coordination, keep the source topics too. Deleting a source topic purges its consumer groups' committed offsets, so the conversion has nothing to copy for it, and the source can no longer accept offset commits on it.
+- Consumer offset sync is off for the link, as it was during the dynamic migration. kcp refuses otherwise. With source coordination the conversion copies the offsets itself, so you don't turn sync back on.
 - The route has one cluster link: every batch of the dynamic migration used it. One link maps to one route and one conversion. The manifest names a single link and the conversion's scope is that link, so topics migrated over any other link are outside it, and a consumer group that commits on one of them refuses the conversion. kcp doesn't check that the route's batches all used the same link, so this is yours to keep to.
 
 **Consumer groups**
+
+These checks apply with source coordination. In direct mode, no consumer group moves and kcp doesn't check them.
 
 - A source consumer group whose committed offsets are all on link topics is in scope, and its offsets are copied to the destination.
 - A group with a committed offset on a topic that isn't on the link refuses the conversion. After the switch that topic isn't reachable through the route, or the group belongs to a client outside it.
@@ -40,7 +41,7 @@ This guide walks through the prerequisites, the migration manifest, and a conver
 
 **Clients**
 
-- Every producer and consumer connects through the Gateway. The conversion's fence only blocks traffic that goes through it. kcp checks for consumers that commit to the source directly, but not for producers.
+- Every producer and consumer connects through the Gateway. With source coordination, the conversion's fence only blocks traffic that goes through it, and kcp checks for consumers that commit to the source directly, but not for producers.
 - Producers use `acks=1` or `acks=all`, and a `delivery.timeout.ms` longer than the pause (see [What clients see](#what-clients-see)). With `acks=0` they never see the fence's errors and their records are dropped.
 - KIP-848 consumers (`group.protocol=consumer`) can't use a dynamic route. They work on the static route after the conversion finishes.
 
@@ -86,6 +87,7 @@ If the route coordinates consumer groups on the destination, the conversion runs
 - Consumers don't rejoin their groups because of a coordinator change.
 - If kcp can't confirm the switch, it restores the dynamic route. If the switch never reached the Gateway CR, nothing changed.
 - The link topic checks still apply, including the refusal of a cluster link that uses `cluster.link.prefix`. The group and credential checks don't.
+- Source topics that aren't on the link get a warning, without a refusal, because after the switch the route sends their traffic to the destination.
 
 For the details, see [Direct mode](../../../migration-assets/cutover/route-conversion.md#direct-mode).
 
@@ -176,7 +178,6 @@ A dry run validates the manifest and credentials, then reads the live Gateway CR
 #### Refusals
 
 A run is refused, with nothing changed, when any of the following is true. The consumer group and credential refusals apply with source coordination only.
-
 
 - The route isn't dynamic, doesn't bind exactly two domains, doesn't bind the target, or doesn't pin `coordination.group` to one of the two domains.
 - Consumer offset sync is still enabled on the cluster link.

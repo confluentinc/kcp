@@ -71,7 +71,7 @@ With `consumerGroupCoordination: source`:
 2. **Convert.** kcp replaces the route in one change. The route becomes `mode: dynamic` and binds the source and `targetStreamingDomain`. It sets `rules.routing.coordination.group` to the source and routes every topic (`.*`) to the source. It sets `rules.fencing` to an empty list. `security`, the endpoint, and the rest of the route are kept, and the static `fence` field is dropped.
 3. **Confirm.** kcp waits until every Gateway pod serves the new route.
 
-There is no fence, no offset sync, and no point of no return. kcp can always put the static route back.
+With `source`, the conversion has no fence, no offset sync, and no point of no return. kcp can always put the static route back.
 
 With `consumerGroupCoordination: destination`, the steps are:
 
@@ -99,7 +99,7 @@ The checks in [Conversion checks](#conversion-checks) list the fix for each refu
 - **A killed run leaves the fence up (`destination`).** If you stop kcp (Ctrl+C, `SIGTERM`) or it crashes after the fence, the route keeps blocking client traffic until you re-run the same manifest, which resumes from kcp's own fence.
 - **A failure before the convert unfences (`destination`).** If the verify or the offset copy fails, kcp removes the fence and restores the static route. A group with live members on the destination is such a failure: stop its destination members and re-run. Source-side clients need not stop for the offset copy, but the fence pauses the route.
 - **An unconfirmed change is rolled back.** If the dynamic route reaches the Gateway CR but kcp can't confirm it on every Gateway pod, kcp warns and restores the static route, which is safe because both routes send every topic to the source. If the restore also fails, the error says the CR might hold either route.
-- **A change that never reached the CR stops the run.** There is nothing to undo.
+- **A change that never reached the CR stops the run.** kcp has nothing to undo.
 - **A changed Gateway CR stops the run.** If the CR changed after the plan, kcp stops without writing to the Gateway.
 - **A re-run reconciles from either shape.** A static route converts again. The route this conversion produces is a finished conversion, and kcp prints the nothing-to-do line below.
 

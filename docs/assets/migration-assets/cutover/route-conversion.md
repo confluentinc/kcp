@@ -1,13 +1,13 @@
 # Route Conversion Settings in the Migration Manifest
 
 The `spec.dynamicToStaticConversion` section of the migration manifest replaces the dynamic route
-that a topic-based migration leaves behind with a static route bound to the destination. If the route coordinates consumer groups on the source, it copies their committed offsets
-to the destination, and if it already coordinates on the destination, it only switches the route. Run it after every topic on the cluster link
-is migrated and the last batch has switched.
+that a topic-based migration leaves behind with a static route bound to the destination, after every topic on the cluster link
+is migrated and the last batch has switched. If the route coordinates consumer groups on the source, it copies their committed offsets
+to the destination, and if it already coordinates on the destination, it only switches the route.
 
 A topic-based migration leaves its route dynamic: each migrated topic is
 routed to the destination by a routing condition, and consumer-group
-coordination stays pinned to the cluster the route pins it to (see
+coordination stays pinned to the cluster named by the route's `coordination.group` (see
 [`consumerGroupCoordination`](static-to-dynamic-conversion.md#consumer-group-coordination)).
 kcp reads that from the live route, so this section has no setting for it.
 
@@ -112,6 +112,8 @@ With destination coordination, the conversion has two steps and no fence:
 2. **Switch.** kcp replaces the route with a static route bound to `targetStreamingDomain`, with no `rules` and no `streamingDomains`. `security` and the rest of the route are kept. kcp confirms the change on every Gateway pod.
 
 kcp doesn't fence the route, doesn't copy offsets, and doesn't run the credential checks (list, describe, and offset-write), the consumer group checks, the split-brain check, or the share group check, because no group moves. The route checks and the cluster link topic checks still apply: every mirror topic on the link must be promoted, named as on the source, present on the destination with the same partition count, and routed to the destination. The conversion refuses a route that still carries kcp's conversion fence from an earlier run. Remove kcp's entry from `rules.fencing`, or restore the unfenced dynamic route, and re-run.
+
+Source topics that are not on the cluster link get a warning, without a refusal: after the switch the route sends their traffic to the destination, which has no copy of them. Migrate them first if anything on the route still reads or writes them.
 
 Clients see no pause from kcp. A Gateway without hot reload still rolls its pods on the switch, so connections drop briefly and clients reconnect to the same address. Consumers don't rejoin their groups because of a coordinator change, because the coordinator is already the destination.
 
