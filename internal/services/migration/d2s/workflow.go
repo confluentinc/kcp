@@ -14,9 +14,9 @@ import (
 	"github.com/confluentinc/kcp/internal/services/groupoffsets"
 	"github.com/confluentinc/kcp/internal/services/migplan"
 	"github.com/confluentinc/kcp/internal/services/migplan/reconcile"
+	"github.com/confluentinc/kcp/internal/services/migration/groupsync"
 	"github.com/confluentinc/kcp/internal/services/migration/migrun"
 	"github.com/confluentinc/kcp/internal/services/offset"
-	"github.com/confluentinc/kcp/internal/types"
 )
 
 // Policy is the conversion's execute-time policies; Workers is already resolved to its default.
@@ -32,7 +32,7 @@ type Policy struct {
 type FactsGatherer func(ctx context.Context) (*migplan.ConvertFacts, error)
 
 // GroupStateLister lists the destination's consumer groups with their states, strictly (every broker).
-type GroupStateLister func(ctx context.Context) ([]types.ConsumerGroupListing, error)
+type GroupStateLister = groupsync.GroupStateLister
 
 // Dependencies is everything verify_fence and sync_offsets read or write besides the gateway. The command
 // layer builds it from the manifest; tests pass fakes.
@@ -58,6 +58,30 @@ type Dependencies struct {
 	// Out receives a verify_fence refusal, rendered as --dry-run renders a report; os.Stdout when nil.
 	Out io.Writer
 }
+
+// groupsync is the part of d.Dependencies the shared verify and sync read.
+func (d Dependencies) groupsync() groupsync.Dependencies {
+	return groupsync.Dependencies{
+		SourceGroups:      d.SourceGroups,
+		DestinationGroups: d.DestinationGroups,
+		Fetchers:          d.Fetchers,
+		Wait:              d.Wait,
+		DestinationTopics: d.DestinationTopics,
+		HighWaterMarks:    d.HighWaterMarks,
+		Committers:        d.Committers,
+	}
+}
+
+// groupsync is p as the shared verify and sync read it.
+func (p Policy) groupsync() groupsync.Policy {
+	return groupsync.Policy{DetectUnroutedCommitsDuration: p.DetectUnroutedCommitsDuration, Workers: p.Workers}
+}
+
+// groupsyncReporter adapts the conversion's reporter to groupsync.Reporter, whose Warn is the reporter's
+// unexported warn.
+type groupsyncReporter struct{ *reporter }
+
+func (r groupsyncReporter) Warn(format string, a ...any) { r.warn(format, a...) }
 
 // missing names the unset Dependencies fields a conversion cannot run without.
 func (d Dependencies) missing() []string {
