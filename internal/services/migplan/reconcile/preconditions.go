@@ -27,6 +27,10 @@ type ReconcileInput struct {
 	// strategy; the live route's mode is only checked against it by the
 	// strategy's own preconditions.
 	Type MigrationType
+	// Coordination is the manifest's consumerGroupCoordination for a
+	// staticToDynamicConversion (default source); empty for every other type.
+	// Nothing reads it yet.
+	Coordination Coordination
 }
 
 // ClusterIDs carries the live cluster identities gathered by the I/O layer, used

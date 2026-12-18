@@ -373,6 +373,7 @@ func buildReconcileInput(g *manifest.GatewayMigration) (reconcile.ReconcileInput
 		return in, nil
 	case manifest.MigrationTypeStaticToDynamic:
 		in.Type = reconcile.TypeStaticToDynamic
+		in.Coordination = reconcile.Coordination(g.Spec.StaticToDynamicConversion.EffectiveCoordination())
 		return in, nil
 	case manifest.MigrationTypeStatic:
 		in.Type = reconcile.TypeStatic

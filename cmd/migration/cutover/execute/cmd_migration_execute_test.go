@@ -892,7 +892,8 @@ func TestApplyPolicyOverrides_RejectsInapplicableFlag(t *testing.T) {
 		{"detect-unrouted-commits-duration", "30s", manifest.MigrationTypeStatic},
 		{"offset-sync-concurrency", "4", manifest.MigrationTypeDynamic},
 		{"lag-threshold", "1", manifest.MigrationTypeStaticToDynamic},
-		{"detect-unrouted-commits-duration", "30s", manifest.MigrationTypeStaticToDynamic},
+		{"promote-batch-size", "5", manifest.MigrationTypeStaticToDynamic},
+		{"detect-unrouted-producers-duration", "30s", manifest.MigrationTypeStaticToDynamic},
 	}
 	for _, c := range cases {
 		t.Run(c.flag+"/"+string(c.mt), func(t *testing.T) {
@@ -947,6 +948,18 @@ func TestApplyPolicyOverrides_StaticToDynamic(t *testing.T) {
 	assert.Equal(t, 3*time.Minute, p.RolloutTimeout)
 	assert.Equal(t, 45*time.Second, p.HotReloadTimeout)
 	assert.Equal(t, 9181, p.GatewayConfigPort)
+}
+
+func TestPolicyFlagsApplyToStaticToDynamic(t *testing.T) {
+	cmd := newExecuteCmd(t)
+	require.NoError(t, cmd.Flags().Set("detect-unrouted-commits-duration", "20s"))
+	require.NoError(t, cmd.Flags().Set("offset-sync-concurrency", "5"))
+	g := gatewayOf(t, manifest.MigrationTypeStaticToDynamic)
+	require.NoError(t, checkPolicyFlagsApply(cmd, manifest.MigrationTypeStaticToDynamic))
+	require.NoError(t, applyPolicyOverrides(cmd, g))
+	p := g.Spec.StaticToDynamicConversion.Policies
+	assert.Equal(t, 20*time.Second, p.DetectUnroutedCommitsDuration)
+	assert.Equal(t, 5, p.OffsetSyncConcurrency)
 }
 
 // An explicit 0 is meaningful (promote all / no deadline / skip) and must win

@@ -141,6 +141,8 @@ func GenerateGateway() ([]byte, error) {
 		tgItems = append(tgItems, item)
 	}
 
+	s2d.Properties["consumerGroupCoordination"].Enum = []any{manifest.CoordinationSource, manifest.CoordinationDestination}
+
 	cos := static.Properties["consumerOffsetSync"]
 	cos.Properties["baseline"].Enum = []any{manifest.OffsetSyncBaselineEnabled, manifest.OffsetSyncBaselineDisabled}
 
@@ -209,6 +211,7 @@ func GenerateGateway() ([]byte, error) {
 		d[item.Properties["topics"]] = "Topics to cut over, as a flat list of LITERAL names — not globs. Combined with topicPatterns: the union of the two is migrated. At least one of topics or topicPatterns is required. Each selected topic must exist on the source and be a mirror topic on the cluster link, or the run is refused."
 		d[item.Properties["topicPatterns"]] = "Topic selection as a list of anchored full-match regular expressions (RE2), matched against the topic names on the source cluster. Combined with topics: the union of the two is migrated. Use ['.*'] to select every source topic. At least one of topics or topicPatterns is required. Each selected topic must be a mirror topic on the cluster link, or the run is refused."
 	}
+	d[s2d.Properties["consumerGroupCoordination"]] = "Where the converted dynamic route coordinates consumer groups: source (the default when omitted) keeps them on the source cluster, destination moves coordination to the destination cluster."
 	d[cos] = "Pause the cluster link's consumer.offset.sync.enable around the cutover: disabled right after the fence, restored after the switch. Requires the link to currently have consumer.offset.sync.enable=true unless baseline says otherwise."
 	d[cos.Properties["pause"]] = "Disable the cluster link's consumer.offset.sync.enable during execute and restore it after switchover."
 	d[cos.Properties["baseline"]] = "The state of the cluster link's consumer.offset.sync.enable BEFORE this migration started (\"enabled\" or \"disabled\"). Required when pause is set; kcp restores sync to this value after the migration completes or fails."

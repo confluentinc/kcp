@@ -504,3 +504,16 @@ func TestNewResult_CarriesGroupsMove(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildReconcileInput_StaticToDynamicCarriesCoordination(t *testing.T) {
+	g := gm("migration-route", "cc", nil)
+	asS2DConversion(g)
+	in, err := buildReconcileInput(g)
+	require.NoError(t, err)
+	assert.Equal(t, reconcile.CoordinationSource, in.Coordination, "an omitted field defaults to source")
+
+	g.Spec.StaticToDynamicConversion.ConsumerGroupCoordination = manifest.CoordinationDestination
+	in, err = buildReconcileInput(g)
+	require.NoError(t, err)
+	assert.Equal(t, reconcile.CoordinationDestination, in.Coordination)
+}

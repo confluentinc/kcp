@@ -156,15 +156,39 @@ func (p DynamicToStaticPolicies) EffectiveOffsetSyncConcurrency() int {
 }
 
 // StaticToDynamicPolicies are the execute-time knobs of a static-to-dynamic
-// route conversion. It has no detection windows, no offset sync and no topic
-// selection: the conversion only rewrites the route.
+// route conversion. It selects no topics. DetectUnroutedCommitsDuration and
+// OffsetSyncConcurrency apply only when consumerGroupCoordination is
+// destination, where the conversion moves consumer-group offsets; they mirror
+// the dynamic-to-static fields of the same name.
 type StaticToDynamicPolicies struct {
 	// RolloutTimeout bounds the gateway rollout. 0 means no deadline, except
 	// that a replaced pod stuck past its termination deadline, or a Ready pod
 	// that stays silent on /config, still fails the wait.
 	RolloutTimeout time.Duration `yaml:"rolloutTimeout,omitempty" json:"rolloutTimeout,omitempty"`
-	CommonPolicies `yaml:",inline"`
+	// DetectUnroutedCommitsDuration is the gap between the two post-fence committed-offset snapshots,
+	// to catch a consumer committing to the source directly. 0 SKIPS the check; minimum 10s.
+	DetectUnroutedCommitsDuration time.Duration `yaml:"detectUnroutedCommitsDuration,omitempty" json:"detectUnroutedCommitsDuration,omitempty"`
+	// OffsetSyncConcurrency is how many workers, each with its own broker
+	// connection, read and write consumer-group offsets, and read every source
+	// group's committed topics when reconciling. 0 uses the built-in 8.
+	OffsetSyncConcurrency int `yaml:"offsetSyncConcurrency,omitempty" json:"offsetSyncConcurrency,omitempty"`
+	CommonPolicies        `yaml:",inline"`
 }
+
+// EffectiveOffsetSyncConcurrency resolves 0 to the built-in default.
+func (p StaticToDynamicPolicies) EffectiveOffsetSyncConcurrency() int {
+	if p.OffsetSyncConcurrency == 0 {
+		return DefaultOffsetSyncConcurrency
+	}
+	return p.OffsetSyncConcurrency
+}
+
+// The values of staticToDynamicConversion.consumerGroupCoordination: which
+// bound domain the converted route coordinates consumer groups on.
+const (
+	CoordinationSource      = "source"
+	CoordinationDestination = "destination"
+)
 
 // StaticMigration migrates topics across a static route (AAO): every selected
 // topic cuts over together.
@@ -197,8 +221,20 @@ type DynamicToStaticConversion struct {
 // route's current streaming domain and Route.TargetStreamingDomain, so topics can
 // then migrate incrementally. It selects no topics and moves no data.
 type StaticToDynamicConversion struct {
-	Route    RouteRef                `yaml:"route" json:"route"`
-	Policies StaticToDynamicPolicies `yaml:"policies,omitempty" json:"policies,omitempty"`
+	Route RouteRef `yaml:"route" json:"route"`
+	// ConsumerGroupCoordination is where the converted dynamic route
+	// coordinates consumer groups: "source" (the default when omitted) or
+	// "destination".
+	ConsumerGroupCoordination string                  `yaml:"consumerGroupCoordination,omitempty" json:"consumerGroupCoordination,omitempty"`
+	Policies                  StaticToDynamicPolicies `yaml:"policies,omitempty" json:"policies,omitempty"`
+}
+
+// EffectiveCoordination resolves an omitted consumerGroupCoordination to source.
+func (c StaticToDynamicConversion) EffectiveCoordination() string {
+	if c.ConsumerGroupCoordination == "" {
+		return CoordinationSource
+	}
+	return c.ConsumerGroupCoordination
 }
 
 // setSections returns the keys of the sections present, in canonical order.
@@ -360,7 +396,11 @@ func (p DynamicToStaticPolicies) LogArgs() []any {
 }
 
 func (p StaticToDynamicPolicies) LogArgs() []any {
-	return append([]any{"rollout_timeout", p.RolloutTimeout}, p.logArgs()...)
+	return append([]any{
+		"rollout_timeout", p.RolloutTimeout,
+		"detect_unrouted_commits_duration", p.DetectUnroutedCommitsDuration,
+		"offset_sync_concurrency", p.EffectiveOffsetSyncConcurrency(),
+	}, p.logArgs()...)
 }
 
 // --- validation ---
@@ -426,10 +466,11 @@ func (p DynamicPolicies) Validate(path string) []error {
 	return append(errs, p.validate(path)...)
 }
 
-// Validate checks the conversion policies.
-func (p DynamicToStaticPolicies) Validate(path string) []error {
-	errs := validateRollout(path, p.RolloutTimeout)
-	switch d := p.DetectUnroutedCommitsDuration; {
+// validateConversionOffsetPolicies checks the commit-detection window and the
+// offset-sync concurrency, shared by both conversions that move group offsets.
+func validateConversionOffsetPolicies(path string, detect time.Duration, concurrency int) []error {
+	var errs []error
+	switch d := detect; {
 	case d < 0:
 		errs = append(errs, fmt.Errorf("%s.detectUnroutedCommitsDuration: must not be negative (0 skips the check)", path))
 	case d > 0 && d < minDetectionWindow:
@@ -437,15 +478,24 @@ func (p DynamicToStaticPolicies) Validate(path string) []error {
 			"%s.detectUnroutedCommitsDuration: must be at least %s when set (0 skips the check) — a shorter window can miss a consumer on default auto-commit settings",
 			path, minDetectionWindow))
 	}
-	if p.OffsetSyncConcurrency < 0 {
+	if concurrency < 0 {
 		errs = append(errs, fmt.Errorf("%s.offsetSyncConcurrency: must not be negative (0 uses the built-in %d)", path, DefaultOffsetSyncConcurrency))
 	}
+	return errs
+}
+
+// Validate checks the conversion policies.
+func (p DynamicToStaticPolicies) Validate(path string) []error {
+	errs := validateRollout(path, p.RolloutTimeout)
+	errs = append(errs, validateConversionOffsetPolicies(path, p.DetectUnroutedCommitsDuration, p.OffsetSyncConcurrency)...)
 	return append(errs, p.validate(path)...)
 }
 
 // Validate checks the static-to-dynamic conversion policies.
 func (p StaticToDynamicPolicies) Validate(path string) []error {
-	return append(validateRollout(path, p.RolloutTimeout), p.validate(path)...)
+	errs := validateRollout(path, p.RolloutTimeout)
+	errs = append(errs, validateConversionOffsetPolicies(path, p.DetectUnroutedCommitsDuration, p.OffsetSyncConcurrency)...)
+	return append(errs, p.validate(path)...)
 }
 
 func validateRouteRef(path string, r RouteRef) []error {
@@ -547,6 +597,9 @@ func (s GatewaySpec) validateSection() []error {
 		p := "spec." + SectionStaticToDynamicConversion
 		m := s.StaticToDynamicConversion
 		errs = append(errs, validateRouteRef(p+".route", m.Route)...)
+		if c := m.ConsumerGroupCoordination; c != "" && c != CoordinationSource && c != CoordinationDestination {
+			errs = append(errs, fmt.Errorf("%s.consumerGroupCoordination: must be %q or %q (got %q)", p, CoordinationSource, CoordinationDestination, c))
+		}
 		errs = append(errs, m.Policies.Validate(p+".policies")...)
 	}
 	return errs
