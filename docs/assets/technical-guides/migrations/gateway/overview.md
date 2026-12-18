@@ -10,7 +10,7 @@ A cutover changes where the route points, and the clients follow. A route has a 
 | Route mode | Migration type            | Cuts over                    | Consumer group coordination |
 | ---------- | ------------------------- | ---------------------------- | --------------------------- |
 | `static`   | All-at-once (AAO)         | Every topic on the route, together | Moves with the cutover |
-| `dynamic`  | Topic-based (TBM)         | Selected topics, in batches  | Stays on the source until the route is converted |
+| `dynamic`  | Topic-based (TBM)         | Selected topics, in batches  | Pinned to the source or the destination for the life of the route, as you choose when you convert it |
 
 Two conversions change the route's mode instead of moving topics. The *static-to-dynamic conversion* opens a topic-based migration by making a static route dynamic, and the *dynamic-to-static conversion* closes it out by making the route static after every topic has moved.
 
@@ -73,8 +73,8 @@ The Gateway side of this, including the routing rules and fencing, is documented
 
 - Each batch is its own manifest, and batches must contain disjoint topics.
 - Resume an interrupted batch with a manifest that resolves to the same topics. If the set changes between runs (a topic added or removed, or a pattern that now matches a new topic), kcp treats the earlier fence as one you authored and leaves it on the route, so those topics stay blocked after the migration completes.
-- The route must bind exactly two streaming domains, with consumer group coordination pinned to the source.
-- The cluster link's consumer offset sync must be off, and kcp refuses to run otherwise. Consumer groups stay coordinated by the source cluster while the route is dynamic.
+- The route must bind exactly two streaming domains, with consumer group coordination pinned to one of them. kcp reads the choice from the route, so a topic-based migration needs no setting for it. See [Choosing where coordination lives](#choosing-where-coordination-lives).
+- The cluster link's consumer offset sync must be off, and kcp refuses to run otherwise. Consumer groups stay coordinated by the cluster the route pins them to while the route is dynamic.
 - Transactions and share groups are not supported on a dynamic route. Migrate transactional workloads with a static migration.
 - Consumers must use the classic group protocol. KIP-848 consumers (`group.protocol=consumer`) can't use a dynamic route at all, for the whole life of a topic-based migration. They work on a static route, so if you have them, use a static migration.
 - Only the `host` broker identification strategy is supported, which requires TLS configuration on the route.
@@ -88,7 +88,7 @@ The Gateway side of this, including the routing rules and fencing, is documented
 
 ## Static-to-dynamic conversion
 
-A topic-based migration needs a dynamic route. A static-to-dynamic conversion changes a static route that is bound to the source into that dynamic route, bound to both clusters, with every topic still routed to the source and consumer group coordination pinned to it. No data moves.
+A topic-based migration needs a dynamic route. A static-to-dynamic conversion changes a static route that is bound to the source into that dynamic route, bound to both clusters, with every topic still routed to the source and consumer group coordination pinned to the cluster you choose. No data moves.
 
 **Use it when**
 
@@ -100,14 +100,15 @@ A topic-based migration needs a dynamic route. A static-to-dynamic conversion ch
 - The route must use the `host` broker identification strategy and have client TLS. A route on the `port` strategy is refused, and switching it is a client-facing change you make first.
 - The destination's streaming domain and authentication must already be staged on the route, as for a static migration.
 - The cluster link's consumer offset sync must be off.
+- You choose where consumer group coordination lives with `consumerGroupCoordination`. The default, `source`, adds no pause. With `destination`, kcp fences the route, copies the groups' committed offsets, and then converts, which adds a one-off client pause. See [Choosing where coordination lives](#choosing-where-coordination-lives).
 - The change always restarts the Gateway pods, with or without hot reload. Clients reconnect and consumer groups rebalance. No record moves.
-- There is no fence and no point of no return. If the change can't be confirmed, kcp restores the static route.
+- With source coordination, there is no fence and no point of no return. If the change can't be confirmed, kcp restores the static route.
 
 For the steps, see [Convert a static route to dynamic](static-to-dynamic-conversion.md).
 
 ## Dynamic-to-static conversion
 
-After every topic on the cluster link has been migrated, the route is still dynamic, and consumer groups are still coordinated by the source cluster. A conversion changes the route's mode from dynamic to static, bound to the destination, and copies each consumer group's committed offsets across so that group coordination moves too. Topics don't change. The route's mode does.
+After every topic on the cluster link has been migrated, the route is still dynamic. A conversion changes the route's mode from dynamic to static, bound to the destination. If the route coordinates consumer groups on the source, the conversion also copies each group's committed offsets across so that group coordination moves too. If the route already coordinates on the destination, nothing needs to move. Topics don't change. The route's mode does.
 
 **Use it when**
 
@@ -118,10 +119,37 @@ After every topic on the cluster link has been migrated, the route is still dyna
 **Things to know**
 
 - A conversion selects no topics. The cluster link is its scope: every mirror topic on it must already be promoted, with the same name and partition count on both clusters.
-- It briefly fences every topic on the route. kcp watches committed offsets on the source for a window (30 seconds by default) to catch consumers that bypass the Gateway, and fails if it sees any.
-- Consumers rejoin their group on the destination after the switch and resume from the copied offset. They might re-read a small amount of data. Nothing is skipped.
-- The switch is the point of no return. A failure before it removes the fence and leaves the route as it was.
-- Conversion is refused for a cluster link that uses `cluster.link.prefix`, and for consumer groups that commit offsets on topics outside the link.
+- With source coordination, it briefly fences every topic on the route. kcp can watch committed offsets on the source for a window (set with `detectUnroutedCommitsDuration`, off by default) to catch consumers that bypass the Gateway, and fails if it sees any.
+- With source coordination, consumers rejoin their group on the destination after the switch and resume from the copied offset. They might re-read a small amount of data. Nothing is skipped.
+- With source coordination, the switch is the point of no return. A failure before it removes the fence and leaves the route as it was.
+- With destination coordination, kcp runs no fence and copies no offsets: it makes a single switch, so closing out adds no client pause. If the switch can't be confirmed, kcp restores the dynamic route.
+- With source coordination, conversion is refused for a cluster link that uses `cluster.link.prefix`, and for consumer groups that commit offsets on topics outside the link.
+
+## Choosing where coordination lives
+
+A dynamic route pins consumer group coordination to one of its two clusters for the life of the route. You choose which one when you run the static-to-dynamic conversion, with `spec.staticToDynamicConversion.consumerGroupCoordination`. The value is `source` (the default) or `destination`. A topic-based migration and the dynamic-to-static conversion read the choice from the live route, so you declare it once.
+
+Two things drive the choice.
+
+- **Where the pause happens.** Moving consumer group offsets from the source to the destination needs a fence and client downtime. With source coordination that happens at the end, in the dynamic-to-static conversion. With destination coordination it happens at the start, in the static-to-dynamic conversion, and closing out needs no pause.
+- **Which topics can take commits.** A coordinator accepts a commit only for a topic and partition it holds. With source coordination, groups can't commit on a topic that exists only on the destination, and commits stop for a topic you delete on the source but keep on the destination. Destination coordination avoids both.
+
+| | Source coordination | Destination coordination |
+| --- | --- | --- |
+| Pause at the static-to-dynamic conversion | None | One-off: fence, offset copy, convert |
+| Pause at the dynamic-to-static conversion | Fence and offset copy | None |
+| Topics created only on the destination | Commits fail | Commits work |
+| New source topics | Commits work | Need a mirror on the cluster link first |
+
+With destination coordination, the destination must hold every topic that a consumer group commits on. That has these consequences:
+
+- A source topic that isn't mirrored on the cluster link can't take commits. The static-to-dynamic conversion refuses if any consumer group has a committed offset on such a topic, and names the groups and topics. Mirror the topic, or stop the group, and run again.
+- A new source topic needs a mirror on the cluster link before any client commits on it. A first commit on an unmirrored topic fails. kcp warns about unmirrored topics that no group has committed on yet, and a topic-based migration warns about groups that commit on topics outside the link.
+- A mirror that a cluster link renames with `cluster.link.prefix` doesn't count as mirrored for the group check.
+- The conversion needs a window in which the groups it copies have no live members. If a group has members, kcp stops and removes the fence.
+- All members of a group still connect through the route, and consumers must use the classic group protocol. KIP-848 consumers (`group.protocol=consumer`) can't use a dynamic route with either choice.
+
+kcp never moves coordination on a route that is already dynamic. If the route is dynamic and its coordination differs from `consumerGroupCoordination`, kcp refuses and names both values.
 
 ## Choose a workflow
 

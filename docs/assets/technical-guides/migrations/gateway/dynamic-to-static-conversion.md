@@ -1,8 +1,8 @@
 # Convert a Dynamic Gateway Route to Static
 
-A conversion closes out a topic-based migration on Confluent Gateway. It replaces the dynamic route with a static route bound to the destination, and copies each consumer group's committed offsets to the destination so group coordination moves too.
+A conversion closes out a topic-based migration on Confluent Gateway. It replaces the dynamic route with a static route bound to the destination, and, if the route coordinates consumer groups on the source, copies each consumer group's committed offsets to the destination so group coordination moves too. If the route already coordinates on the destination, the conversion needs no fence and no offset copy.
 
-When every topic you're migrating has moved to Confluent Cloud, the route is still dynamic: it binds both clusters, and consumer group coordination is still pinned to the source. After the conversion, clients reconnect to the same Gateway address, and the source is no longer on the route.
+When every topic you're migrating has moved to Confluent Cloud, the route is still dynamic: it binds both clusters, and consumer group coordination is still pinned to the cluster you chose when you converted the route to dynamic. After the conversion, clients reconnect to the same Gateway address, and the source is no longer on the route.
 
 This guide walks through the prerequisites, the migration manifest, and a conversion run. For how conversions fit with the other migration types, see [Gateway migrations](overview.md).
 
@@ -15,7 +15,7 @@ This guide walks through the prerequisites, the migration manifest, and a conver
 **Gateway**
 
 - The Gateway runs on Kubernetes and is managed by Confluent for Kubernetes (CFK). kcp reads and patches the Gateway custom resource (CR), so a Gateway started any other way can't be converted.
-- The route to convert is dynamic: it binds exactly two streaming domains, the source and the destination, and sets `rules.routing.coordination.group` to the source.
+- The route to convert is dynamic: it binds exactly two streaming domains, the source and the destination, and sets `rules.routing.coordination.group` to one of them. With the source, the conversion fences the route and copies offsets. With the destination, it is a single switch. See [Choosing where coordination lives](overview.md#choosing-where-coordination-lives).
 - The destination is one of the two bound domains, its binding carries a `bootstrapServerId`, and the route already carries `security.cluster.<domain>` authentication for it. This is already true if you ran a [dynamic migration](dynamic-migration.md) on the route.
 - The route carries no fence kcp didn't write, and no route-level fence. A fence left by an unfinished dynamic migration batch is the usual cause of a refusal. See [Refusals](#refusals).
 - Gateway 1.4.0 and later, and CFK 3.4.0 and later. See [Version requirements](overview.md#version-requirements).
@@ -160,7 +160,7 @@ A dry run validates the manifest and credentials, then reads the live Gateway CR
 
 A run is refused, with nothing changed, when any of the following is true:
 
-- The route isn't dynamic, doesn't bind exactly two domains, doesn't bind the target, or doesn't pin `coordination.group` to the source.
+- The route isn't dynamic, doesn't bind exactly two domains, doesn't bind the target, or doesn't pin `coordination.group` to one of the two domains.
 - Consumer offset sync is still enabled on the cluster link.
 - A link topic is still `ACTIVE`, is still being promoted, is routed to the source, is named differently on the destination, or has a different partition count on the destination, or no topic on the link is promoted at all.
 - A consumer group commits on a topic that isn't on the link, or an in-scope group has members on the destination.

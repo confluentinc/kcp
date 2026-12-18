@@ -56,9 +56,14 @@ whole-route cutover for `staticMigration`, topic by topic for
 
 A dynamic route has two further requirements, both checked at reconcile (so
 `--dry-run` reports them): it must bind exactly two streaming domains (the
-source and the target), with `coordination.group` pinned to the source domain,
-and the cluster link's consumer offset sync must already be disabled, which
+source and the target), with `coordination.group` pinned to one of them, and
+the cluster link's consumer offset sync must already be disabled, which
 is why `spec.dynamicMigration` has no `consumerOffsetSync` section.
+
+Which domain coordinates consumer groups is a property of the route. You choose it
+when you convert a static route to dynamic, with
+[`consumerGroupCoordination`](static-to-dynamic-conversion.md#consumer-group-coordination),
+and `spec.dynamicMigration` reads it from the live route.
 
 `lag-check` ignores the topic selection entirely and always watches every mirror
 topic.
