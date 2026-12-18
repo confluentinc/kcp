@@ -60,7 +60,7 @@ func buildToDynamicGroupSync(cmd *cobra.Command, g *manifest.GatewayMigration, d
 	if deps.groupSync == nil {
 		return nil, nil, fmt.Errorf("no group-sync services are configured for this command")
 	}
-	gs, err := deps.groupSync(g, deps.convertOver)
+	gs, err := deps.groupSync(g, deps.sharedK8s)
 	if err != nil {
 		return nil, nil, err
 	}

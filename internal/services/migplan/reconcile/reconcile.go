@@ -10,7 +10,7 @@ const MaxRulesBytes = 512 * 1024
 // reconcileDynamic reconciles a dynamic route. Reconcile dispatches to it or
 // to reconcileStatic by the resolved route mode.
 func reconcileDynamic(in ReconcileInput, gw *GatewayConfig, sourceTopics, targetTopics []string,
-	mirrors map[string]MirrorState, offsetSyncEnabled bool, ids ClusterIDs) *Plan {
+	mirrors map[string]MirrorState, link LinkFacts, ids ClusterIDs) *Plan {
 
 	report := Report{}
 
@@ -20,7 +20,7 @@ func reconcileDynamic(in ReconcileInput, gw *GatewayConfig, sourceTopics, target
 	// source/destination. A failure here stops the run before any per-topic
 	// work. A topic migration never touches groups, so either coordination
 	// location runs the same sequence.
-	pcs, view, ok := CheckPreconditions(in, gw, offsetSyncEnabled, ids)
+	pcs, view, ok := CheckPreconditions(in, gw, link, ids)
 	report.Preconditions = pcs
 	if !ok {
 		return &Plan{Report: report, Mode: ModeDynamic}
@@ -32,6 +32,10 @@ func reconcileDynamic(in ReconcileInput, gw *GatewayConfig, sourceTopics, target
 	batch, err := Explode(in.Topics, in.TopicPatterns, sourceTopics)
 	if err != nil {
 		report.Preconditions = append(report.Preconditions, fail("selector patterns compile", err.Error()))
+		return &Plan{Report: report, Mode: ModeDynamic}
+	}
+	if pc, ok := checkSelectionNotEmpty(batch); !ok {
+		report.Preconditions = append(report.Preconditions, pc)
 		return &Plan{Report: report, Mode: ModeDynamic}
 	}
 
@@ -73,6 +77,8 @@ func reconcileDynamic(in ReconcileInput, gw *GatewayConfig, sourceTopics, target
 	// operator-authored exact-name routing condition: our prepended entry will
 	// shadow theirs. Advisory only — we never remove the operator's condition.
 	report.Warnings = append(report.Warnings, shadowWarnings(toMigrate, view.Conditions)...)
+
+	applyLinkHealth(&report, link.Error, stillNeedsLink(report))
 
 	// Refusal gate: any failed precondition or fail-fast topic means we emit no
 	// artifacts at all (all-or-nothing).
@@ -164,13 +170,13 @@ func reconcileDynamic(in ReconcileInput, gw *GatewayConfig, sourceTopics, target
 // rules-size guardrail (the fragments are a few dozen bytes, never
 // realistically oversized). It alone decides whether the run owes an
 // offset-sync restore (Report.RestoreOffsetSync), from the manifest's pause
-// opt-in and baseline and the link's live offsetSyncEnabled.
+// opt-in and baseline and the link's live offset sync setting.
 func reconcileStatic(in ReconcileInput, gw *GatewayConfig, sourceTopics, targetTopics []string,
-	mirrors map[string]MirrorState, offsetSyncEnabled bool, ids ClusterIDs, missingSecrets []string, secretCheckSkipped string) *Plan {
+	mirrors map[string]MirrorState, link LinkFacts, ids ClusterIDs, missingSecrets []string, secretCheckSkipped string) *Plan {
 
 	report := Report{}
 
-	pcs, view, ok := CheckStaticPreconditions(in, gw, missingSecrets, secretCheckSkipped, ids)
+	pcs, view, ok := CheckStaticPreconditions(in, gw, link, missingSecrets, secretCheckSkipped, ids)
 	report.Preconditions = pcs
 	if !ok {
 		return &Plan{Report: report, Mode: ModeStatic}
@@ -179,6 +185,10 @@ func reconcileStatic(in ReconcileInput, gw *GatewayConfig, sourceTopics, targetT
 	batch, err := Explode(in.Topics, in.TopicPatterns, sourceTopics)
 	if err != nil {
 		report.Preconditions = append(report.Preconditions, fail("selector patterns compile", err.Error()))
+		return &Plan{Report: report, Mode: ModeStatic}
+	}
+	if pc, ok := checkSelectionNotEmpty(batch); !ok {
+		report.Preconditions = append(report.Preconditions, pc)
 		return &Plan{Report: report, Mode: ModeStatic}
 	}
 
@@ -212,6 +222,8 @@ func reconcileStatic(in ReconcileInput, gw *GatewayConfig, sourceTopics, targetT
 	promote := topicsOf(report.Migratable, report.AwaitStopped)
 	toMigrate := topicsOf(report.Migratable, report.AwaitStopped, report.SwitchOnly)
 
+	applyLinkHealth(&report, link.Error, stillNeedsLink(report))
+
 	if report.Refused() {
 		return &Plan{Report: report, Mode: ModeStatic}
 	}
@@ -219,7 +231,7 @@ func reconcileStatic(in ReconcileInput, gw *GatewayConfig, sourceTopics, targetT
 	// (a cutover is in flight) or an earlier run's pause was never restored
 	// (the link's live offset sync still differs from the baseline).
 	restoreOffsetSync := in.PauseConsumerOffsetSync &&
-		(len(toMigrate) > 0 || offsetSyncEnabled != in.OffsetSyncBaselineEnabled)
+		(len(toMigrate) > 0 || link.OffsetSyncEnabled != in.OffsetSyncBaselineEnabled)
 	if len(toMigrate) == 0 {
 		report.RestoreOffsetSync = restoreOffsetSync
 		return &Plan{Report: report, Mode: ModeStatic, NothingToDo: !restoreOffsetSync}
@@ -261,13 +273,13 @@ func reconcileStatic(in ReconcileInput, gw *GatewayConfig, sourceTopics, targetT
 // ReconcileConvert or ReconcileStaticToDynamic instead. An empty or
 // unrecognized type is refused, never defaulted into a strategy.
 func Reconcile(in ReconcileInput, gw *GatewayConfig, sourceTopics, targetTopics []string,
-	mirrors map[string]MirrorState, offsetSyncEnabled bool, ids ClusterIDs, missingSecrets []string, secretCheckSkipped string) *Plan {
+	mirrors map[string]MirrorState, link LinkFacts, ids ClusterIDs, missingSecrets []string, secretCheckSkipped string) *Plan {
 
 	switch in.Type {
 	case TypeStatic:
-		return applyGatewaySync(reconcileStatic(in, gw, sourceTopics, targetTopics, mirrors, offsetSyncEnabled, ids, missingSecrets, secretCheckSkipped), gw)
+		return applyGatewaySync(reconcileStatic(in, gw, sourceTopics, targetTopics, mirrors, link, ids, missingSecrets, secretCheckSkipped), gw)
 	case TypeDynamic:
-		return applyGatewaySync(reconcileDynamic(in, gw, sourceTopics, targetTopics, mirrors, offsetSyncEnabled, ids), gw)
+		return applyGatewaySync(reconcileDynamic(in, gw, sourceTopics, targetTopics, mirrors, link, ids), gw)
 	case TypeDynamicToStatic:
 		return &Plan{Mode: ModeConvertToStatic, Report: Report{Preconditions: []PreconditionResult{fail(
 			"conversion reconciled by ReconcileConvert",
@@ -276,10 +288,14 @@ func Reconcile(in ReconcileInput, gw *GatewayConfig, sourceTopics, targetTopics 
 		return &Plan{Mode: ModeConvertToDynamic, Report: Report{Preconditions: []PreconditionResult{fail(
 			"conversion reconciled by ReconcileStaticToDynamic",
 			"the declared type is a static-to-dynamic conversion, so this run must be reconciled by ReconcileStaticToDynamic, not the topic-migration strategies")}}}
+	case TypeReversibleStatic:
+		return &Plan{Mode: ModeReversibleStatic, Report: Report{Preconditions: []PreconditionResult{fail(
+			"reversibleStaticMigration reconciled by ReconcileReversibleStatic",
+			"the declared type is a reversible static migration, so this run must be reconciled by ReconcileReversibleStatic, not the topic-migration strategies")}}}
 	default:
 		return &Plan{Report: Report{Preconditions: []PreconditionResult{fail(
 			"migration type declared",
-			fmt.Sprintf("migration type %q is not recognized; declare exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion, staticToDynamicConversion", in.Type))}}}
+			fmt.Sprintf("migration type %q is not recognized; declare exactly one of staticMigration, dynamicMigration, dynamicToStaticConversion, staticToDynamicConversion, reversibleStaticMigration", in.Type))}}}
 	}
 }
 

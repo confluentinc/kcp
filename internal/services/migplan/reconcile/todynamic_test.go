@@ -144,7 +144,7 @@ func TestReconcileStaticToDynamic_ConvertedRoutePassesTBMChecks(t *testing.T) {
 	gw := gatewayFromDoc(t, doc, "migration-route")
 	in := s2dInput
 	in.Type = TypeDynamic
-	if res, _, ok := CheckPreconditions(in, gw, false, ClusterIDs{}); !ok {
+	if res, _, ok := CheckPreconditions(in, gw, LinkFacts{}, ClusterIDs{}); !ok {
 		t.Fatalf("converted route must pass CheckPreconditions as dynamicMigration, got %+v", res)
 	}
 }
@@ -492,7 +492,7 @@ func TestReconcileStaticToDynamic_RestoreIsStartRoute(t *testing.T) {
 }
 
 func TestReconcile_StaticToDynamicTypeMustUseReconcileStaticToDynamic(t *testing.T) {
-	plan := Reconcile(s2dInput, s2dGateway(t, nil), nil, nil, nil, false, ClusterIDs{}, nil, "")
+	plan := Reconcile(s2dInput, s2dGateway(t, nil), nil, nil, nil, LinkFacts{}, ClusterIDs{}, nil, "")
 	if !plan.Report.Refused() {
 		t.Fatal("the s2d type must be refused by Reconcile")
 	}

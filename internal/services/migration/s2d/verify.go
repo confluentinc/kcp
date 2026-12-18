@@ -119,7 +119,7 @@ func (a *S2DActions) VerifyFence(ctx context.Context, config *migrun.MigrationCo
 
 // refuse renders report as --dry-run would and returns ErrVerifyRefused carrying every failed check.
 func (a *S2DActions) refuse(config *migrun.MigrationConfig, report reconcile.Report) error {
-	migplan.RenderReport(a.deps.Out, report, migplan.RenderView{Route: config.Route, TargetDomain: a.deps.Input.TargetDomain, ToDynamic: true})
+	migplan.RenderReport(a.deps.Out, report, migplan.RenderView{Route: config.Route, TargetDomain: a.deps.Input.TargetDomain, Mode: reconcile.ModeConvertToDynamic})
 	return fmt.Errorf("%w:\n%s", ErrVerifyRefused, groupsync.Reasons(report))
 }
 

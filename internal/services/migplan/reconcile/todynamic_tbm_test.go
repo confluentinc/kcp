@@ -55,7 +55,7 @@ func TestReconcileStaticToDynamic_ConvertedRouteLoadsAsTBMRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	in.Type = reconcile.TypeDynamic
-	if res, _, ok := reconcile.CheckPreconditions(in, gw2, false, reconcile.ClusterIDs{}); !ok {
+	if res, _, ok := reconcile.CheckPreconditions(in, gw2, reconcile.LinkFacts{}, reconcile.ClusterIDs{}); !ok {
 		t.Fatalf("converted route must pass CheckPreconditions as dynamicMigration, got %+v", res)
 	}
 

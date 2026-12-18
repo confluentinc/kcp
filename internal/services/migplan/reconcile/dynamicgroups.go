@@ -23,7 +23,7 @@ func DynamicGroupsSkipped(reason string) PreconditionResult {
 // destination coordinator stores commits under the name clients use) and
 // returns one warning naming the offending groups, or nil when none.
 func DynamicGroupScopeWarnings(mirrors []LinkMirror, committed map[string][]string) []string {
-	_, offending := groupScopeSplit(linkTopicSet(mirrors, true), committed)
+	offending, _ := offLinkCommits(mirrorTopicSet(mirrors, true), committed)
 	if len(offending) == 0 {
 		return nil
 	}

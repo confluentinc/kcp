@@ -107,7 +107,7 @@ Types 1–4 support both MSK and Apache Kafka; Type 4 is MSK-only.
 `kcp migration cutover execute` runs the full cutover as one finite state machine per
 migration. Every run reconciles live from the manifest and the cluster and
 continues from wherever the live world already is; `--dry-run` runs only the
-feasibility check and exits. There are four FSMs, one per migration type
+feasibility check and exits. There are five FSMs, one per migration type
 declared in the manifest. `executePlan` in
 `cmd/migration/cutover/execute/cmd_migration_execute.go` dispatches on the
 declared type (`g.Spec.MigrationType()`):
@@ -123,15 +123,19 @@ declared type (`g.Spec.MigrationType()`):
 - **s2d** (`staticToDynamicConversion`) — converts a static route to a dynamic
   one on its source domain, ending with the route dynamic on its source.
   `internal/services/migration/s2d`.
+- **rs** (`reversibleStaticMigration`) — moves topics and their clients across a
+  static route by reversing each mirror on a bidirectional cluster link, so every
+  topic stays mirrored back and the move can be undone.
+  `internal/services/migration/rs`.
 
 Consumer group coordination on a dynamic route is selectable per route (`spec.staticToDynamicConversion.consumerGroupCoordination`: `source`|`destination`); d2s detects it from the live route. The s2d and d2s FSMs each have one union transition table and two workflows (fenced/offset-copy vs direct) chosen by the plan fact `GroupsMove`; group verify/sync lives in `internal/services/migration/groupsync`.
 
-`migplan.Result.Mode` (`static`, `dynamic`, `convert-to-static`, `convert-to-dynamic`; typed
+`migplan.Result.Mode` (`static`, `dynamic`, `convert-to-static`, `convert-to-dynamic`, `reversible-static`; typed
 `reconcile.PlanMode`) is a cross-check against the declared type
 (`planModeFor`); a mismatch is an internal error, it does not choose the
 strategy.
 
-All four call `internal/services/migplan` on every run — a live I/O layer
+All five call `internal/services/migplan` on every run — a live I/O layer
 handing plain data to a pure core (`migplan/reconcile`) that decides
 feasibility and produces the fence/switchover artifacts. A refusal is data
 (`Result.Refused`), not an error.
@@ -170,7 +174,7 @@ either):
 - Fence/switch failure wording lives in `gateway/failure_text.go`; FSMs reuse
   it rather than writing pod or operator text.
 - A change to a shared layer must keep every FSM's behaviour, or change
-  all four deliberately. The route patches, probe CRs and failure texts are pinned
+  all five deliberately. The route patches, probe CRs and failure texts are pinned
   by golden and exact-text tests: a diff in them is a behaviour change to
   review, not a golden to regenerate.
 

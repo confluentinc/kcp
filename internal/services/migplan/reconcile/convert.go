@@ -32,13 +32,13 @@ const convertTargetCheckName = "conversion target is static"
 // conversion: nothing to do — unless it carries a live route-level fence, which
 // is refused. A static route bound anywhere else is refused.
 func ReconcileConvert(in ReconcileInput, gw *GatewayConfig, sourceTopics, targetTopics []string,
-	mirrors []LinkMirror, partitions PartitionCounts, offsetSyncEnabled bool, ids ClusterIDs, groups GroupFacts) *Plan {
+	mirrors []LinkMirror, partitions PartitionCounts, link LinkFacts, ids ClusterIDs, groups GroupFacts) *Plan {
 
-	return applyGatewaySync(reconcileConvert(in, gw, sourceTopics, targetTopics, mirrors, partitions, offsetSyncEnabled, ids, groups), gw)
+	return applyGatewaySync(reconcileConvert(in, gw, sourceTopics, targetTopics, mirrors, partitions, link, ids, groups), gw)
 }
 
 func reconcileConvert(in ReconcileInput, gw *GatewayConfig, sourceTopics, targetTopics []string,
-	mirrors []LinkMirror, partitions PartitionCounts, offsetSyncEnabled bool, ids ClusterIDs, groups GroupFacts) *Plan {
+	mirrors []LinkMirror, partitions PartitionCounts, link LinkFacts, ids ClusterIDs, groups GroupFacts) *Plan {
 
 	report := Report{}
 
@@ -82,7 +82,7 @@ func reconcileConvert(in ReconcileInput, gw *GatewayConfig, sourceTopics, target
 		return &Plan{Report: report, Mode: ModeConvertToStatic}
 	}
 
-	pcs, view, ok := CheckPreconditions(in, gw, offsetSyncEnabled, ids)
+	pcs, view, ok := CheckPreconditions(in, gw, link, ids)
 	report.Preconditions = pcs
 	if !ok {
 		return refused()
@@ -161,6 +161,8 @@ func reconcileConvert(in ReconcileInput, gw *GatewayConfig, sourceTopics, target
 	if report.Refused() {
 		return refused()
 	}
+	// Every link topic is promoted by now, so nothing depends on the link.
+	applyLinkHealth(&report, link.Error, false)
 
 	fence, err := base.Clone()
 	if err != nil {
@@ -245,7 +247,7 @@ func reconcileConvertDirect(report Report, rc *RouteConfig, in ReconcileInput, b
 	report.FailFast = append(report.FailFast, scope.FailFast...)
 	report.Preconditions = append(report.Preconditions, scope.Preconditions...)
 	report.Warnings = append(report.Warnings, scope.Warnings...)
-	if wn := directOffLinkWarning(sourceTopics, linkTopicSet(mirrors, false)); wn != "" {
+	if wn := directOffLinkWarning(sourceTopics, mirrorTopicSet(mirrors, false)); wn != "" {
 		report.Warnings = append(report.Warnings, wn)
 	}
 	if report.Refused() {

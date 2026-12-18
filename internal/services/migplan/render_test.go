@@ -292,7 +292,7 @@ func TestRenderReport_ConversionWording(t *testing.T) {
 		ConvertToStatic: true,
 	}
 	var buf bytes.Buffer
-	RenderReport(&buf, r, RenderView{Route: "tbm-route", TargetDomain: "destination-domain", ArtifactNote: "plan ready", Conversion: true})
+	RenderReport(&buf, r, RenderView{Route: "tbm-route", TargetDomain: "destination-domain", ArtifactNote: "plan ready", Mode: reconcile.ModeConvertToStatic})
 	out := buf.String()
 
 	for _, want := range []string{
@@ -319,7 +319,7 @@ func TestRenderReport_ConversionBlockedTopicRefuses(t *testing.T) {
 		Unchanged:     []reconcile.TopicVerdict{{Topic: "orders", Verdict: reconcile.Unchanged}},
 	}
 	var buf bytes.Buffer
-	RenderReport(&buf, r, RenderView{Route: "tbm-route", TargetDomain: "destination-domain", Conversion: true})
+	RenderReport(&buf, r, RenderView{Route: "tbm-route", TargetDomain: "destination-domain", Mode: reconcile.ModeConvertToStatic})
 	out := buf.String()
 
 	for _, want := range []string{"Link topics · 2", "[FAIL] clicks", "blocked", "Plan: 2 link topics, 1 blocked  (refused — no artifacts)"} {
@@ -336,7 +336,7 @@ func TestRenderReport_ConversionAlreadyStatic(t *testing.T) {
 		Preconditions: []reconcile.PreconditionResult{{Name: "route is already static on the target domain", OK: true}},
 	}
 	var buf bytes.Buffer
-	RenderReport(&buf, r, RenderView{Route: "tbm-route", TargetDomain: "destination-domain", Conversion: true})
+	RenderReport(&buf, r, RenderView{Route: "tbm-route", TargetDomain: "destination-domain", Mode: reconcile.ModeConvertToStatic})
 	out := buf.String()
 
 	if !strings.Contains(out, "Plan: route already static on its target  (nothing to do)") {
@@ -367,6 +367,110 @@ func TestRenderReportShowsCheckEvidence(t *testing.T) {
 	}
 }
 
+func reversibleView(rev *reconcile.Reversal) RenderView {
+	return RenderView{Route: "migration-route", TargetDomain: "cc", ArtifactNote: "plan ready", Mode: reconcile.ModeReversibleStatic, Reversal: rev}
+}
+
+func TestRenderReport_ReversibleHeaderAndReverseSide(t *testing.T) {
+	color.NoColor = true
+	rev := &reconcile.Reversal{
+		Sides:     reconcile.Sides{Writable: reconcile.SideTarget, Mirror: reconcile.SideSource, WritableDomain: "cc", MirrorDomain: "cp", Bound: reconcile.SideSource, Moving: true},
+		ReverseOn: reconcile.SideTarget, Reverse: []string{"a"},
+	}
+	r := reconcile.Report{
+		Preconditions: []reconcile.PreconditionResult{{Name: "route is static", OK: true}},
+		Migratable:    []reconcile.TopicVerdict{{Topic: "a"}},
+		AwaitStopped:  []reconcile.TopicVerdict{{Topic: "b"}},
+	}
+	var buf bytes.Buffer
+	RenderReport(&buf, r, reversibleView(rev))
+	out := buf.String()
+	for _, want := range []string{
+		`Reversible migration plan · route "migration-route": cp → cc`,
+		"Reversal runs on the target copy of the link (cc)",
+		"[OK] route is static",
+		"Topics · 2 requested",
+		"+ a",
+		"~ b",
+		"awaiting reversal",
+		"Plan: 1 to migrate, 1 awaiting reversal, 0 unchanged  (plan ready)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "Back-out") || strings.Contains(out, "promotion") {
+		t.Errorf("a normal flip has no back-out line and no promotion:\n%s", out)
+	}
+}
+
+func TestRenderReport_ReversibleBackOutLine(t *testing.T) {
+	color.NoColor = true
+	rev := &reconcile.Reversal{
+		Sides:     reconcile.Sides{Writable: reconcile.SideSource, Mirror: reconcile.SideTarget, WritableDomain: "cp", MirrorDomain: "cc", Bound: reconcile.SideSource, Fenced: true, BackOut: true, Moving: true},
+		ReverseOn: reconcile.SideSource, SwitchOnly: []string{"b"},
+	}
+	r := reconcile.Report{SwitchOnly: []reconcile.TopicVerdict{{Topic: "b"}}}
+	var buf bytes.Buffer
+	RenderReport(&buf, r, reversibleView(rev))
+	out := buf.String()
+	for _, want := range []string{
+		`Reversible migration plan · route "migration-route": cp → cp`,
+		"Back-out: the route stays on cp; the switch only removes kcp's fence",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "Reversal runs on") {
+		t.Errorf("nothing to reverse, so no reversal line:\n%s", out)
+	}
+}
+
+// A refusal carries no reversal; the header still names the route and where
+// it was meant to end up.
+func TestRenderReport_ReversibleRefusalHeader(t *testing.T) {
+	color.NoColor = true
+	r := reconcile.Report{Preconditions: []reconcile.PreconditionResult{{Name: "cluster link exists on both clusters", Detail: "never created"}}}
+	var buf bytes.Buffer
+	RenderReport(&buf, r, reversibleView(nil))
+	if out := buf.String(); !strings.Contains(out, `Reversible migration plan · route "migration-route" → cc`) {
+		t.Errorf("header missing in:\n%s", out)
+	}
+}
+
+// A rerun after the switch whose only work is the mirrors back says so, and
+// is not "nothing to do".
+func TestRenderReport_ReversibleSettlingOnly(t *testing.T) {
+	color.NoColor = true
+	rev := &reconcile.Reversal{
+		Sides:          reconcile.Sides{Writable: reconcile.SideTarget, Mirror: reconcile.SideSource, WritableDomain: "cc", MirrorDomain: "cp", Bound: reconcile.SideTarget},
+		ReverseOn:      reconcile.SideTarget,
+		MirrorSettling: []string{"a"},
+	}
+	r := reconcile.Report{
+		MirrorSettling: []reconcile.TopicVerdict{{Topic: "a"}},
+		Unchanged:      []reconcile.TopicVerdict{{Topic: "b"}},
+	}
+	var buf bytes.Buffer
+	RenderReport(&buf, r, reversibleView(rev))
+	out := buf.String()
+	for _, want := range []string{
+		`Reversible migration plan · route "migration-route": already on cc`,
+		"Already switched: clients write on cc. Only the wait for the mirrors back on cp is left; no gateway change",
+		"Topics · 2 requested",
+		"~ a  writable, mirror back settling",
+		"Plan: 0 to migrate, 1 mirror(s) back settling, 1 unchanged  (plan ready)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "nothing to do") || strings.Contains(out, "Reversal runs on") {
+		t.Errorf("a settling-only plan has work and nothing to reverse:\n%s", out)
+	}
+}
+
 func TestRenderReport_ToDynamic(t *testing.T) {
 	pre := []reconcile.PreconditionResult{{Name: "route is static on the source domain", OK: true}}
 	cases := []struct {
@@ -381,7 +485,7 @@ func TestRenderReport_ToDynamic(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			RenderReport(&buf, tc.r, RenderView{Route: "migration-route", TargetDomain: "cc", ArtifactNote: "plan ready", ToDynamic: true})
+			RenderReport(&buf, tc.r, RenderView{Route: "migration-route", TargetDomain: "cc", ArtifactNote: "plan ready", Mode: reconcile.ModeConvertToDynamic})
 			out := buf.String()
 			if !strings.Contains(out, tc.want) {
 				t.Errorf("missing %q; got:\n%s", tc.want, out)
@@ -408,7 +512,7 @@ func TestRender_DestinationCoordinationLine(t *testing.T) {
 	}
 	render := func(r reconcile.Report) string {
 		var buf bytes.Buffer
-		RenderReport(&buf, r, RenderView{Route: "migration-route", TargetDomain: "cc", Conversion: true})
+		RenderReport(&buf, r, RenderView{Route: "migration-route", TargetDomain: "cc", Mode: reconcile.ModeConvertToStatic})
 		return buf.String()
 	}
 
@@ -440,7 +544,7 @@ func TestRenderReport_ToDynamic_Destination(t *testing.T) {
 		Warnings:         []string{"topic(s) payments are not mirrored on the cluster link"},
 	}
 	var buf bytes.Buffer
-	RenderReport(&buf, r, RenderView{Route: "migration-route", TargetDomain: "cc", ArtifactNote: "plan ready", ToDynamic: true})
+	RenderReport(&buf, r, RenderView{Route: "migration-route", TargetDomain: "cc", ArtifactNote: "plan ready", Mode: reconcile.ModeConvertToDynamic})
 	out := buf.String()
 	for _, want := range []string{
 		"\nCoordination: destination\n",

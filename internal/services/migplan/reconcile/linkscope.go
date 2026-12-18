@@ -288,7 +288,7 @@ type GroupScopeInput struct {
 // topic checks pass.
 func CheckGroupScope(in GroupScopeInput) LinkScope {
 	var s LinkScope
-	link := linkTopicSet(in.Mirrors, in.ToDynamic)
+	link := mirrorTopicSet(in.Mirrors, in.ToDynamic)
 	var groupCheck PreconditionResult
 	var inScope []string
 	if in.ToDynamic {
@@ -310,9 +310,9 @@ func CheckGroupScope(in GroupScopeInput) LinkScope {
 	return s
 }
 
-// linkTopicSet is the set of source topics on the link. With toDynamic a topic
+// mirrorTopicSet is the set of source topics on the link. With toDynamic a topic
 // counts only if its mirror keeps the source name.
-func linkTopicSet(mirrors []LinkMirror, toDynamic bool) map[string]struct{} {
+func mirrorTopicSet(mirrors []LinkMirror, toDynamic bool) map[string]struct{} {
 	link := make(map[string]struct{}, len(mirrors))
 	for _, m := range mirrors {
 		if toDynamic && m.MirrorTopic != m.SourceTopic {
@@ -323,33 +323,6 @@ func linkTopicSet(mirrors []LinkMirror, toDynamic bool) map[string]struct{} {
 	return link
 }
 
-// groupScopeSplit splits the source groups with commits into those whose
-// commits are all on link topics (sorted) and, rendered "group (topics)" and
-// sorted, those with any commit outside it. A group with no commits is in
-// neither.
-func groupScopeSplit(link map[string]struct{}, committed map[string][]string) (inScope, offending []string) {
-	for g, topics := range committed {
-		if len(topics) == 0 {
-			continue
-		}
-		var outside []string
-		for _, t := range topics {
-			if _, ok := link[t]; !ok {
-				outside = append(outside, t)
-			}
-		}
-		if len(outside) > 0 {
-			sort.Strings(outside)
-			offending = append(offending, fmt.Sprintf("%s (%s)", g, joinCapped(outside, 10)))
-			continue
-		}
-		inScope = append(inScope, g)
-	}
-	sort.Strings(inScope)
-	sort.Strings(offending)
-	return inScope, offending
-}
-
 // checkGroupScopeToDynamic is the group rule of a static-to-dynamic
 // conversion moving coordination to the destination: the destination
 // coordinator stores a commit only for a topic it holds, so a group with any
@@ -357,7 +330,7 @@ func groupScopeSplit(link map[string]struct{}, committed map[string][]string) (i
 // topics; a group with no commits is not tracked. It returns the sorted
 // in-scope groups, or nil on a refusal.
 func checkGroupScopeToDynamic(link map[string]struct{}, committed map[string][]string) (PreconditionResult, []string) {
-	inScope, offending := groupScopeSplit(link, committed)
+	offending, inScope := offLinkCommits(link, committed)
 	if len(offending) > 0 {
 		return fail(GroupScopeCheckName, fmt.Sprintf(
 			"consumer group(s) %s have committed offsets on topics that are not mirrored on the cluster link; commits on these topics will fail once the route coordinates consumer groups on the destination, which has no copy of them. For each: mirror the topic on the cluster link (a mirror topic with the same name on the destination), then re-run; or stop the group (stop its consumers; if the commits are stale, delete the group's offsets on those topics with kafka-consumer-groups --delete-offsets, or delete the group)",
@@ -370,7 +343,7 @@ func checkGroupScopeToDynamic(link map[string]struct{}, committed map[string][]s
 // conversion moving coordination to the destination: the same topics, with
 // that conversion's consequence.
 func untrackedUnmirroredWarning(sourceTopics []string, link map[string]struct{}, committed map[string][]string) string {
-	ordinary, internal := untrackedOffLink(sourceTopics, link, committed)
+	ordinary, internal := offLinkTopics(sourceTopics, link, committed)
 	const consequence = "no source consumer group has committed offsets on them; once the route coordinates consumer groups on the destination, a group's first commit on one of them will fail, because the destination has no copy of it. Mirror each on the cluster link before any client commits on it; this applies to every new source topic too"
 	switch {
 	case len(ordinary) == 0 && len(internal) == 0:
@@ -391,7 +364,7 @@ func untrackedUnmirroredWarning(sourceTopics []string, link map[string]struct{},
 // refuses, even alongside link topics; a group with no commits is not tracked.
 // It returns the sorted in-scope groups, or nil on a refusal.
 func checkGroupScope(link map[string]struct{}, committed map[string][]string) (PreconditionResult, []string) {
-	inScope, offending := groupScopeSplit(link, committed)
+	offending, inScope := offLinkCommits(link, committed)
 	if len(offending) > 0 {
 		return fail(GroupScopeCheckName, fmt.Sprintf(
 			"consumer group(s) %s have committed offsets on topics that are not on the cluster link; after the switch those topics are not reachable on the destination, or the group belongs to a client outside this route. For each: migrate the topic (add it to the link and run a topic-based migration batch); or, if the commits are stale, delete the group's offsets on those topics (kafka-consumer-groups --delete-offsets) or delete the group; or, if a live app outside this route owns the group, stop or move it, then delete the group",
@@ -407,7 +380,7 @@ func checkGroupScope(link map[string]struct{}, committed map[string][]string) (P
 // with '_' (the usual internal-topic convention) go in a separate clause so the
 // ordinary topics stand out.
 func untrackedOffLinkWarning(sourceTopics []string, link map[string]struct{}, committed map[string][]string) string {
-	ordinary, internal := untrackedOffLink(sourceTopics, link, committed)
+	ordinary, internal := offLinkTopics(sourceTopics, link, committed)
 	const consequence = "no source consumer group has committed offsets on them, so they are not checked; after the switch the route sends their traffic to the destination — migrate them first if anything on this route still reads or writes them"
 	switch {
 	case len(ordinary) == 0 && len(internal) == 0:
@@ -429,7 +402,7 @@ func untrackedOffLinkWarning(sourceTopics []string, link map[string]struct{}, co
 // with '_' go in a separate clause, as in untrackedOffLinkWarning. A warning,
 // never a refusal.
 func directOffLinkWarning(sourceTopics []string, link map[string]struct{}) string {
-	ordinary, internal := untrackedOffLink(sourceTopics, link, nil)
+	ordinary, internal := offLinkTopics(sourceTopics, link, nil)
 	const consequence = "after the switch the route sends their traffic to the destination, which has no copy of them: migrate them first if anything on this route still reads or writes them"
 	switch {
 	case len(ordinary) == 0 && len(internal) == 0:
@@ -445,16 +418,44 @@ func directOffLinkWarning(sourceTopics []string, link map[string]struct{}) strin
 	}
 }
 
-// untrackedOffLink returns, sorted, the source topics not on the link that no
-// group commits on, split into ordinary names and names starting with '_'.
-func untrackedOffLink(sourceTopics []string, link map[string]struct{}, committed map[string][]string) (ordinary, internal []string) {
-	tracked := map[string]struct{}{}
-	for _, topics := range committed {
+// offLinkCommits splits the groups with commits: offending lists each group
+// with any commit outside link as "group (topics outside)", and inScope the
+// groups whose commits are all on link. Both are sorted; a group with no
+// commits is in neither.
+func offLinkCommits(link map[string]struct{}, committed map[string][]string) (offending, inScope []string) {
+	for g, topics := range committed {
+		if len(topics) == 0 {
+			continue
+		}
+		var outside []string
 		for _, t := range topics {
+			if _, ok := link[t]; !ok {
+				outside = append(outside, t)
+			}
+		}
+		if len(outside) > 0 {
+			sort.Strings(outside)
+			offending = append(offending, fmt.Sprintf("%s (%s)", g, joinCapped(outside, 10)))
+			continue
+		}
+		inScope = append(inScope, g)
+	}
+	sort.Strings(offending)
+	sort.Strings(inScope)
+	return offending, inScope
+}
+
+// offLinkTopics returns, sorted, the topics that are not on link and that no
+// group commits on, with names starting with '_' (the usual internal-topic
+// convention) in internal.
+func offLinkTopics(topics []string, link map[string]struct{}, committed map[string][]string) (ordinary, internal []string) {
+	tracked := map[string]struct{}{}
+	for _, ts := range committed {
+		for _, t := range ts {
 			tracked[t] = struct{}{}
 		}
 	}
-	for _, t := range sourceTopics {
+	for _, t := range topics {
 		_, onLink := link[t]
 		_, isTracked := tracked[t]
 		if onLink || isTracked {

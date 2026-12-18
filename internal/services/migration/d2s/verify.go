@@ -58,7 +58,7 @@ func (a *D2SActions) VerifyFence(ctx context.Context, config *migrun.MigrationCo
 				return err
 			}
 		}
-		routeChecks, v, ok := reconcile.CheckPreconditions(a.deps.Input, facts.Gateway, facts.Link.OffsetSyncEnabled, facts.IDs)
+		routeChecks, v, ok := reconcile.CheckPreconditions(a.deps.Input, facts.Gateway, facts.Link.Facts(), facts.IDs)
 		view = v
 		report.Preconditions = routeChecks
 		if !ok {
@@ -128,6 +128,6 @@ func convertFenceCheck(gw *reconcile.GatewayConfig) reconcile.PreconditionResult
 
 // refuse renders report as --dry-run would and returns ErrVerifyRefused carrying every failed check.
 func (a *D2SActions) refuse(config *migrun.MigrationConfig, report reconcile.Report) error {
-	migplan.RenderReport(a.deps.Out, report, migplan.RenderView{Route: config.Route, TargetDomain: a.deps.Input.TargetDomain, Conversion: true})
+	migplan.RenderReport(a.deps.Out, report, migplan.RenderView{Route: config.Route, TargetDomain: a.deps.Input.TargetDomain, Mode: reconcile.ModeConvertToStatic})
 	return fmt.Errorf("%w:\n%s", ErrVerifyRefused, groupsync.Reasons(report))
 }
