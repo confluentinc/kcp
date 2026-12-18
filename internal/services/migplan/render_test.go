@@ -399,3 +399,31 @@ func TestRenderReport_ToDynamic(t *testing.T) {
 		})
 	}
 }
+
+func TestRender_DestinationCoordinationLine(t *testing.T) {
+	color.NoColor = true
+	base := reconcile.Report{
+		Preconditions: []reconcile.PreconditionResult{{Name: "route is dynamic", OK: true}},
+		Unchanged:     []reconcile.TopicVerdict{{Topic: "orders"}},
+	}
+	render := func(r reconcile.Report) string {
+		var buf bytes.Buffer
+		RenderReport(&buf, r, RenderView{Route: "migration-route", TargetDomain: "cc", Conversion: true})
+		return buf.String()
+	}
+
+	dest := base
+	dest.Coordination = reconcile.CoordinationDestination
+	if out := render(dest); !strings.Contains(out, "\nCoordination: destination\n") {
+		t.Errorf("destination mode must print a plain %q line; got:\n%s", "Coordination: destination", out)
+	}
+
+	src := base
+	src.Coordination = reconcile.CoordinationSource
+	if got, want := render(src), render(base); got != want {
+		t.Errorf("source mode must print nothing new; got:\n%s\nwant:\n%s", got, want)
+	}
+	if out := render(src); strings.Contains(out, "Coordination") {
+		t.Errorf("source mode must not print a coordination line; got:\n%s", out)
+	}
+}

@@ -56,6 +56,13 @@ func RenderReport(w io.Writer, r reconcile.Report, v RenderView) {
 		_, _ = fmt.Fprintln(w)
 	}
 
+	// Where the route coordinates consumer groups. Printed only for the
+	// destination: a source-coordinated report is left exactly as it was.
+	if r.Coordination == reconcile.CoordinationDestination {
+		_, _ = fmt.Fprintf(w, "Coordination: %s\n", r.Coordination)
+		_, _ = fmt.Fprintln(w)
+	}
+
 	// Route checks — always every line, pass or fail.
 	_, _ = fmt.Fprintln(w, "Route checks")
 	failedGates := 0

@@ -107,6 +107,11 @@ type Report struct {
 	// starting dynamic route. Never true for a refused or nothing-to-do
 	// conversion, or a topic migration.
 	ConvertToDynamic bool
+
+	// Coordination is the dynamic route's coordination location (see
+	// RouteView.Coordination), set once the dynamic-route preconditions pass;
+	// empty otherwise, and for a static route.
+	Coordination Coordination
 }
 
 // Refused reports whether the run must emit no artifacts: any failed
@@ -149,9 +154,10 @@ type Artifacts struct {
 	// for producers writing straight to the source.
 	MigrateTopics []string
 
-	// RestoreRoute is the start-of-run route as a whole {route: …}, set only
-	// by a static-to-dynamic conversion: a rollback replaces the converted
-	// route with it.
+	// RestoreRoute is the start-of-run route as a whole {route: …}: a
+	// rollback replaces the converted route with it. Set by a static-to-dynamic
+	// conversion (the static route) and by a dynamic-to-static conversion that
+	// moves no group (the dynamic route).
 	RestoreRoute []byte
 }
 
@@ -163,6 +169,12 @@ type Plan struct {
 	// no topic left to migrate and no offset-sync restore owed. The caller
 	// then runs no state machine.
 	NothingToDo bool
+
+	// GroupsMove is true when this run moves consumer-group coordination, so
+	// it must fence, verify and copy offsets before its switch. For a
+	// dynamic-to-static conversion: true iff the route coordinates on the
+	// source. A topic migration never moves groups and leaves it false.
+	GroupsMove bool
 
 	// GatewayYAML is the whole gateway CR the plan was computed against,
 	// cleaned of server-managed metadata by the provider layer (see

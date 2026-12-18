@@ -47,6 +47,11 @@ type LinkScopeInput struct {
 	// TargetTypes is each destination group's type (classic, consumer, share,
 	// streams; "" from a ListGroups v4 broker), as ListGroups reports it.
 	TargetTypes map[string]string
+	// SkipGroupChecks, when true, runs only the link topic checks: the group
+	// rule, split-brain and share clash are skipped. A conversion that moves
+	// no group (coordination already on the destination) sets it. The zero
+	// value runs every check.
+	SkipGroupChecks bool
 }
 
 // checkLinkTopics checks every link topic: promoted, unprefixed name, on the
@@ -238,6 +243,9 @@ func CheckLinkScope(in LinkScopeInput) LinkScope {
 	s.Unchanged, s.FailFast = checkLinkTopics(in)
 	s.Preconditions = append(s.Preconditions, checkPromotedTopics(in.Mirrors))
 	if s.Refused() {
+		return s
+	}
+	if in.SkipGroupChecks {
 		return s
 	}
 

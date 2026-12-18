@@ -1255,3 +1255,24 @@ func TestReconcileConvert_UnrecognizedRouteModeNamesTheConversionDeclaration(t *
 		t.Fatalf("detail = %q", d)
 	}
 }
+
+func TestReconcileDynamic_DestinationCoordinationAccepted(t *testing.T) {
+	gw := dynGateway()
+	gw.Route.Rules["routing"].(map[string]any)["coordination"].(map[string]any)["group"] = "cc"
+	in := ReconcileInput{Type: TypeDynamic, Topics: []string{"x"}, Route: "migration-route", TargetDomain: "cc"}
+
+	p := Reconcile(in, gw, []string{"x"}, []string{"x"}, map[string]MirrorState{"x": MirrorActive}, false, ClusterIDs{}, nil, "")
+
+	if p.Report.Refused() || p.Artifacts == nil {
+		t.Fatalf("a destination-coordinated route must not refuse a topic migration, got %+v", p.Report)
+	}
+	if len(p.Report.Migratable) != 1 {
+		t.Errorf("Migratable = %v, want x", p.Report.Migratable)
+	}
+	if p.GroupsMove {
+		t.Error("Plan.GroupsMove is unused by a topic migration and must stay false")
+	}
+	if p.Report.Coordination != CoordinationDestination {
+		t.Errorf("Report.Coordination = %q, want %q", p.Report.Coordination, CoordinationDestination)
+	}
+}

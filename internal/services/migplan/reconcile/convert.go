@@ -21,7 +21,12 @@ const convertTargetCheckName = "conversion target is static"
 // source group committing only on link topics; no in-scope group active on the
 // destination. On success the artifacts are the route's rules with kcp's
 // convert fence, the route converted to static, and the rules without the
-// fence for a rollback.
+// fence for a rollback, and Plan.GroupsMove is true.
+//
+// A route that coordinates on the destination moves no group: after the route
+// checks it runs only the link topic checks, and its artifacts are the route
+// converted to static and the start-of-run dynamic route, whole, for a
+// rollback (reconcileConvertDirect); Plan.GroupsMove is false.
 //
 // A route that is already static and bound to the target is a completed
 // conversion: nothing to do — unless it carries a live route-level fence, which
@@ -82,6 +87,11 @@ func reconcileConvert(in ReconcileInput, gw *GatewayConfig, sourceTopics, target
 	if !ok {
 		return refused()
 	}
+	report.Coordination = view.Coordination
+	// Groups move only when the route coordinates on the source: with
+	// coordination already on the destination, the conversion is a direct
+	// switch (no fence, no offset copy, no group checks).
+	groupsMove := view.Coordination == CoordinationSource
 	rc := gw.Route
 
 	bootstrapID, bound := targetBinding(rc.Raw, in.TargetDomain)
@@ -114,6 +124,10 @@ func reconcileConvert(in ReconcileInput, gw *GatewayConfig, sourceTopics, target
 	report.Preconditions = append(report.Preconditions, routeLevelFenceCheck(rc))
 	if report.Refused() {
 		return refused()
+	}
+
+	if !groupsMove {
+		return reconcileConvertDirect(report, rc, in, bootstrapID, sourceTopics, targetTopics, mirrors, partitions, view)
 	}
 
 	report.Preconditions = append(report.Preconditions, ConvertCredentialChecks(groups)...)
@@ -186,12 +200,61 @@ func reconcileConvert(in ReconcileInput, gw *GatewayConfig, sourceTopics, target
 	}
 
 	report.ConvertToStatic = true
-	return &Plan{Report: report, Mode: ModeConvertToStatic, Artifacts: &Artifacts{
+	return &Plan{Report: report, Mode: ModeConvertToStatic, GroupsMove: true, Artifacts: &Artifacts{
 		FenceRules:         fenceBytes,
 		SwitchoverRules:    switchBytes,
 		RollbackFenceRules: rollbackBytes,
 		RollbackAllowed:    true,
 		FencedAtStart:      base.HasConvertFence(),
+	}}
+}
+
+// reconcileConvertDirect finishes a conversion of a route that coordinates on
+// the destination, once the route checks have passed: no consumer group
+// moves, so there are no credential, group, split-brain or share-clash checks,
+// no fence and no offset copy. The link topic checks still run (every link
+// topic promoted, unprefixed, on the destination, routed there and
+// partition-matched). On success the artifacts are the route converted to
+// static and the start-of-run dynamic route, whole, for a rollback.
+func reconcileConvertDirect(report Report, rc *RouteConfig, in ReconcileInput, bootstrapID string,
+	sourceTopics, targetTopics []string, mirrors []LinkMirror, partitions PartitionCounts, view RouteView) *Plan {
+
+	refused := &Plan{Mode: ModeConvertToStatic}
+	scope := CheckLinkScope(LinkScopeInput{
+		Mirrors:         mirrors,
+		SourceTopics:    sourceTopics,
+		TargetTopics:    targetTopics,
+		Partitions:      partitions,
+		View:            view,
+		SkipGroupChecks: true,
+	})
+	report.Unchanged = append(report.Unchanged, scope.Unchanged...)
+	report.FailFast = append(report.FailFast, scope.FailFast...)
+	report.Preconditions = append(report.Preconditions, scope.Preconditions...)
+	report.Warnings = append(report.Warnings, scope.Warnings...)
+	if report.Refused() {
+		refused.Report = report
+		return refused
+	}
+
+	switchBytes, err := BuildConvertedStaticRoute(rc.Raw, in.TargetDomain, bootstrapID)
+	if err != nil {
+		report.Preconditions = append(report.Preconditions, fail("converted route builds", err.Error()))
+		refused.Report = report
+		return refused
+	}
+	restoreBytes, err := BuildRestoreDynamicRoute(rc.Raw)
+	if err != nil {
+		report.Preconditions = append(report.Preconditions, fail("restore route builds", err.Error()))
+		refused.Report = report
+		return refused
+	}
+
+	report.ConvertToStatic = true
+	return &Plan{Report: report, Mode: ModeConvertToStatic, GroupsMove: false, Artifacts: &Artifacts{
+		SwitchoverRules: switchBytes,
+		RestoreRoute:    restoreBytes,
+		RollbackAllowed: true,
 	}}
 }
 

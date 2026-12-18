@@ -15,14 +15,17 @@ func reconcileDynamic(in ReconcileInput, gw *GatewayConfig, sourceTopics, target
 	report := Report{}
 
 	// Run-level gate: the route must be a dynamic route bound to exactly the
-	// source and target domains, with coordination pinned to source and offset
-	// sync off, and the clusters we read must be the real source/destination.
-	// A failure here stops the run before any per-topic work.
+	// source and target domains, with coordination pinned to one of them and
+	// offset sync off, and the clusters we read must be the real
+	// source/destination. A failure here stops the run before any per-topic
+	// work. A topic migration never touches groups, so either coordination
+	// location runs the same sequence.
 	pcs, view, ok := CheckPreconditions(in, gw, offsetSyncEnabled, ids)
 	report.Preconditions = pcs
 	if !ok {
 		return &Plan{Report: report, Mode: ModeDynamic}
 	}
+	report.Coordination = view.Coordination
 
 	// Resolve the selector (exact names + patterns) to concrete topic names by
 	// matching it against the live source topics.

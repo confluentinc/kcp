@@ -527,3 +527,33 @@ func TestCheckGroupScope_MatchesCheckLinkScopeTail(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckLinkScope_SkipGroupChecksRunsOnlyTheTopicChecks(t *testing.T) {
+	in := linkInput()
+	in.SkipGroupChecks = true
+	in.CommittedTopics["stray-app"] = []string{"refunds"}
+	in.TargetStates = map[string]string{"orders-app": "Stable"}
+
+	s := CheckLinkScope(in)
+
+	if s.Refused() {
+		t.Fatalf("got %+v, want no refusal: the group rules are skipped", s)
+	}
+	for _, pc := range s.Preconditions {
+		switch pc.Name {
+		case GroupScopeCheckName, GroupSplitBrainCheckName, GroupShareClashCheckName:
+			t.Errorf("group check %q must not run, got %+v", pc.Name, pc)
+		}
+	}
+	if s.InScopeGroups != nil || len(s.Warnings) != 0 {
+		t.Errorf("got %+v, want no group output", s)
+	}
+	if len(s.Unchanged) != 2 {
+		t.Errorf("Unchanged = %v, want both link topics checked", s.Unchanged)
+	}
+
+	in.Mirrors[0].State, in.Mirrors[0].Status = MirrorActive, "ACTIVE"
+	if s := CheckLinkScope(in); !s.Refused() {
+		t.Error("an unpromoted link topic must still refuse with the group checks skipped")
+	}
+}

@@ -37,9 +37,15 @@ type Result struct {
 	Refused        bool     // true ⇔ infeasible; the three above are empty
 	Reasons        []string // why, when Refused (failed checks + blocked topics)
 
-	// RestoreRouteYAML is, for a static-to-dynamic conversion, the start-of-run
-	// static route as a whole {route: …}: what a rollback puts back.
+	// RestoreRouteYAML is the start-of-run route as a whole {route: …}: what a
+	// rollback puts back. A static-to-dynamic conversion sets the static
+	// route; a dynamic-to-static conversion that moves no group sets the
+	// dynamic route.
 	RestoreRouteYAML string
+
+	// GroupsMove is reconcile.Plan.GroupsMove: the run moves consumer-group
+	// coordination (fence, verify, offset copy before the switch).
+	GroupsMove bool
 
 	// RestoreOffsetSync is reconcile.Report.RestoreOffsetSync: a static run
 	// must set the link's consumer offset sync back to the manifest's baseline
@@ -240,7 +246,7 @@ func runAndRender(ctx context.Context, engine *ReconciliationEngine, in reconcil
 
 func newResult(plan *reconcile.Plan) *Result {
 	r := &Result{Refused: plan.Report.Refused(), RestoreOffsetSync: plan.Report.RestoreOffsetSync,
-		NothingToDo: plan.NothingToDo, GatewayYAML: plan.GatewayYAML, PlanBaseline: plan.GatewayGeneration,
+		NothingToDo: plan.NothingToDo, GroupsMove: plan.GroupsMove, GatewayYAML: plan.GatewayYAML, PlanBaseline: plan.GatewayGeneration,
 		Report: plan.Report, Mode: plan.Mode}
 	if plan.Artifacts != nil {
 		r.PromoteTopics = plan.Artifacts.PromoteTopics

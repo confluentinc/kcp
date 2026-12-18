@@ -490,3 +490,17 @@ func TestNewResult_CarriesRestoreRoute(t *testing.T) {
 		t.Errorf("result = %+v", r)
 	}
 }
+
+func TestNewResult_CarriesGroupsMove(t *testing.T) {
+	for _, move := range []bool{true, false} {
+		plan := &reconcile.Plan{Mode: reconcile.ModeConvertToStatic, GroupsMove: move, Artifacts: &reconcile.Artifacts{
+			SwitchoverRules: []byte("route: static\n"), RestoreRoute: []byte("route: dynamic\n"), RollbackAllowed: true}}
+		r := newResult(plan)
+		if r.GroupsMove != move {
+			t.Errorf("GroupsMove = %v, want %v", r.GroupsMove, move)
+		}
+		if r.RestoreRouteYAML != "route: dynamic\n" {
+			t.Errorf("RestoreRouteYAML = %q, want the plan's restore route", r.RestoreRouteYAML)
+		}
+	}
+}
