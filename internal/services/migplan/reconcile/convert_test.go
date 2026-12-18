@@ -834,3 +834,53 @@ func TestReconcileConvert_SourceCoordination_GroupsMove(t *testing.T) {
 		}
 	}
 }
+
+// A destination-coordinated route that still carries kcp's convert fence from
+// an earlier run is refused: the direct plan has no fence step, and its
+// restore would put the fence back.
+func TestReconcileConvert_DestinationCoordination_RefusesKcpConvertFence(t *testing.T) {
+	gw := fencedConvertGateway()
+	gw.Route.Rules["routing"].(map[string]any)["coordination"].(map[string]any)["group"] = "cc"
+
+	p := reconcileConverged(gw, trackedGroups())
+
+	if !p.Report.Refused() {
+		t.Fatalf("want a refusal, got %+v", p.Report)
+	}
+	if p.Artifacts != nil {
+		t.Errorf("a refusal has no artifacts, got %+v", p.Artifacts)
+	}
+	if p.GroupsMove {
+		t.Error("GroupsMove must be false on a destination-coordinated route")
+	}
+	pc := convertPrecondition(t, p.Report, DirectNoConvertFenceCheckName)
+	if pc.OK {
+		t.Fatalf("%s = %+v, want a failure", DirectNoConvertFenceCheckName, pc)
+	}
+	want := `route "migration-route" coordinates consumer groups on the destination already, but still carries kcp's conversion fence (rules.fencing topicPatterns ['.*']) from an earlier run, so it is blocking every topic on the route; remove kcp's entry from the route's rules.fencing, or restore the route to the unfenced dynamic route, then re-run`
+	if pc.Detail != want {
+		t.Errorf("detail =\n%s\nwant\n%s", pc.Detail, want)
+	}
+}
+
+func TestReconcileConvert_DestinationCoordination_NoFencePassesTheFenceCheck(t *testing.T) {
+	p := reconcileConverged(destinationConvertGateway(), GroupFacts{})
+
+	if p.Report.Refused() || p.Artifacts == nil || len(p.Artifacts.RestoreRoute) == 0 {
+		t.Fatalf("want a feasible direct plan, got %+v", p.Report)
+	}
+	if pc := convertPrecondition(t, p.Report, DirectNoConvertFenceCheckName); !pc.OK {
+		t.Errorf("%s = %+v, want a pass", DirectNoConvertFenceCheckName, pc)
+	}
+}
+
+// The groups-move path never runs the direct-mode fence check: it resumes from
+// kcp's own fence.
+func TestReconcileConvert_SourceCoordination_HasNoDirectFenceCheck(t *testing.T) {
+	p := reconcileConverged(fencedConvertGateway(), trackedGroups())
+	for _, pc := range p.Report.Preconditions {
+		if pc.Name == DirectNoConvertFenceCheckName {
+			t.Errorf("source mode must not run %q", pc.Name)
+		}
+	}
+}

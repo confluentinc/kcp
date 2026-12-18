@@ -220,6 +220,19 @@ func reconcileConvertDirect(report Report, rc *RouteConfig, in ReconcileInput, b
 	sourceTopics, targetTopics []string, mirrors []LinkMirror, partitions PartitionCounts, view RouteView) *Plan {
 
 	refused := &Plan{Mode: ModeConvertToStatic}
+
+	// The direct plan has no fence step and its rollback restores the route
+	// whole, so kcp's convert fence left by an earlier run (one that moved
+	// groups) would be put back; refuse until the operator removes it.
+	if rules, _ := ParseRules(rc.Rules); rules.HasConvertFence() {
+		report.Preconditions = append(report.Preconditions, fail(DirectNoConvertFenceCheckName, fmt.Sprintf(
+			"route %q coordinates consumer groups on the destination already, but still carries kcp's conversion fence (rules.fencing topicPatterns ['.*']) from an earlier run, so it is blocking every topic on the route; remove kcp's entry from the route's rules.fencing, or restore the route to the unfenced dynamic route, then re-run",
+			rc.Name)))
+		refused.Report = report
+		return refused
+	}
+	report.Preconditions = append(report.Preconditions, pass(DirectNoConvertFenceCheckName))
+
 	scope := CheckLinkScope(LinkScopeInput{
 		Mirrors:         mirrors,
 		SourceTopics:    sourceTopics,
@@ -257,6 +270,10 @@ func reconcileConvertDirect(report Report, rc *RouteConfig, in ReconcileInput, b
 		RollbackAllowed: true,
 	}}
 }
+
+// DirectNoConvertFenceCheckName names the direct-mode precondition that
+// refuses a destination-coordinated route still carrying kcp's convert fence.
+const DirectNoConvertFenceCheckName = "route carries no kcp conversion fence"
 
 // routeLevelFenceCheckName names the precondition that refuses a route-level
 // fence on a route being converted (or already converted) to static.

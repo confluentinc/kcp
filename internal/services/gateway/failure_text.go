@@ -106,3 +106,10 @@ func DirectSwitchUnconfirmedWarning(stepFailure error) string {
 func DirectSwitchRestoreFailed(stepFailure, err error) error {
 	return fmt.Errorf("%w; additionally, restoring the dynamic route failed: %w; the Gateway CR may hold the static or the dynamic route, so inspect the gateway before re-running", stepFailure, err)
 }
+
+// DirectSwitchCancelledWarning is the warning for a dynamic-to-static switch
+// that moved no group, whose static route reached the CR unconfirmed, on a run
+// cancelled before the dynamic route could be restored.
+func DirectSwitchCancelledWarning(stepFailure error) string {
+	return stepFailure.Error() + "; the static route reached the Gateway CR but was not confirmed, and the run was cancelled before the dynamic route could be restored — the static route may be live, so inspect the gateway before re-running"
+}

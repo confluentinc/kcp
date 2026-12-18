@@ -270,3 +270,24 @@ func TestTracing_D2SExecute_Direct_RollbackSpanAfterAnUnconfirmedSwitch(t *testi
 	path, _ := tracingtest.Attr(rollback, "kcp.rollback.path")
 	assert.Equal(t, migrun.RollbackPathUnconfirmedSwitch, path.AsString())
 }
+
+// A direct switch that landed unconfirmed on a cancelled context cannot restore: the run warns that the static
+// route may be live and must be inspected, and makes no further write.
+func TestDirect_SwitchUnconfirmedOnCancelledContext_WarnsToInspect(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	patches := &patchRecorder{}
+	gw := patches.service()
+	gw.WaitForGatewayAcceptedFn = func(context.Context, string, string, time.Duration, time.Duration) error {
+		cancel()
+		return context.Canceled
+	}
+	run := newTestRun(gw, cleanWorld().deps())
+
+	err := run.execute(ctx, directResult())
+
+	require.ErrorIs(t, err, ErrDirectSwitchUnconfirmed)
+	assert.Len(t, patches.patches, 1, "the switch only: no restore on a cancelled context")
+	assert.Contains(t, run.out.String(), "the static route may be live, so inspect the gateway before re-running")
+	assert.NotContains(t, run.out.String(), "Dynamic route restored")
+}

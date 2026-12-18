@@ -160,3 +160,10 @@ func TestDirectSwitchRestoreFailed(t *testing.T) {
 	assert.ErrorIs(t, err, stepFailure)
 	assert.ErrorIs(t, err, restoreErr)
 }
+
+func TestDirectSwitchCancelledWarning(t *testing.T) {
+	stepFailure := errors.New("failed during switching route to static: context canceled")
+	assert.Equal(t,
+		"failed during switching route to static: context canceled; the static route reached the Gateway CR but was not confirmed, and the run was cancelled before the dynamic route could be restored \u2014 the static route may be live, so inspect the gateway before re-running",
+		DirectSwitchCancelledWarning(stepFailure))
+}

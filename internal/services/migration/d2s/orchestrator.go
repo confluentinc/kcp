@@ -305,7 +305,8 @@ func (o *D2SOrchestrator) handleStepFailure(ctx context.Context, step WorkflowSt
 //     no offsets moved, so the two routes are equivalent for consumer groups, while an unconfirmed static route
 //     may be live but broken;
 //   - a switch that never reached the CR changes nothing: the route is unchanged and still dynamic;
-//   - a cancelled context leaves the world for the next run, since the restore IO cannot run;
+//   - a cancelled context leaves the world for the next run, since the restore IO cannot run, and warns that
+//     the static route may be live;
 //   - any other failure (initialize) has nothing to undo.
 func (o *D2SOrchestrator) handleDirectStepFailure(ctx context.Context, step WorkflowStep, stepErr error) error {
 	stepFailure := fmt.Errorf("failed during %s: %w", step.Description, stepErr)
@@ -321,6 +322,7 @@ func (o *D2SOrchestrator) handleDirectStepFailure(ctx context.Context, step Work
 		return fmt.Errorf("%w; the route is unchanged and still dynamic", stepFailure)
 	}
 	if ctx.Err() != nil {
+		o.reporter.warn("%s", gateway.DirectSwitchCancelledWarning(stepFailure))
 		return stepFailure
 	}
 	return o.restoreAfterUnconfirmedSwitch(ctx, stepFailure)
