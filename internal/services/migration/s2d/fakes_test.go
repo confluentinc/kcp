@@ -20,10 +20,11 @@ func testPolicy() Policy {
 // route.
 func convertInput() reconcile.ReconcileInput {
 	return reconcile.ReconcileInput{
-		Route:        "migration-route",
-		TargetDomain: "destination-domain",
-		Type:         reconcile.TypeStaticToDynamic,
-		Coordination: reconcile.CoordinationDestination,
+		Route:           "migration-route",
+		TargetDomain:    "destination-domain",
+		Type:            reconcile.TypeStaticToDynamic,
+		Coordination:    reconcile.CoordinationDestination,
+		TargetClusterID: "dst-1",
 	}
 }
 

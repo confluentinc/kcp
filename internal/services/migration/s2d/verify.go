@@ -22,8 +22,9 @@ var errNoGroupSync = errors.New("the route conversion's group sync is not wired 
 // VerifyFence runs after the static route's fence is confirmed on the gateway and re-reads every fact:
 //
 //  1. gather the facts, confirm the gateway is unchanged since the plan, and re-check that the route is still
-//     the static route on its source carrying kcp's fence (reconcile.CheckToDynamicFenced), then the
-//     credential checks; a refusal here comes before snapshot 1, because a denied probe means the listings
+//     the static route on its source carrying kcp's fence (reconcile.CheckToDynamicFenced), then reconcile's
+//     link and cluster checks (offset sync off, cluster identities; reconcile.CheckToDynamicLinkAndClusters),
+//     then the credential checks; a refusal here comes before snapshot 1, because a denied probe means the listings
 //     may be partial;
 //  2. to 8. groupsync.Verify: snapshot 1, the group rule over the link's mirrors with the plan-time wording
 //     (reconcile.CheckGroupScope with ToDynamic, so a group that began committing on an unmirrored topic
@@ -63,6 +64,13 @@ func (a *S2DActions) VerifyFence(ctx context.Context, config *migrun.MigrationCo
 			}
 		}
 		report.Preconditions = reconcile.CheckToDynamicFenced(a.deps.Input, facts.Gateway)
+		if report.Refused() {
+			return a.refuse(config, report)
+		}
+		// Reconcile's link and cluster checks, on the post-fence facts: offset sync turned on since the plan
+		// would overwrite the offsets sync_offsets copies.
+		report.Preconditions = append(report.Preconditions,
+			reconcile.CheckToDynamicLinkAndClusters(a.deps.Input, facts.Link.OffsetSyncEnabled, facts.IDs)...)
 		if report.Refused() {
 			return a.refuse(config, report)
 		}

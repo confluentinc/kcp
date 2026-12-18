@@ -231,3 +231,48 @@ func TestVerifyFence_TheFactsCarryNoLinkStatus(t *testing.T) {
 	assert.NotErrorIs(t, err, ErrVerifyRefused)
 	assert.Empty(t, w.rendered.String())
 }
+
+// The link and cluster checks reconcile ran at plan time re-run on the post-fence facts: consumer offset sync
+// turned on since the plan would overwrite the offsets sync_offsets copies, and a changed cluster means the
+// copy would land on the wrong one.
+func TestVerifyFence_RefusesOnTheLinkAndClusterChecksAfterTheFence(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		check string
+		edit  func(*world)
+	}{
+		{"offset sync was turned on since the plan", "consumer offset sync disabled on link", func(w *world) {
+			w.facts.Link.OffsetSyncEnabled = true
+		}},
+		{"the link mirrors from another source cluster", "source cluster matches the cluster link", func(w *world) {
+			w.facts.IDs = reconcile.ClusterIDs{Source: "src-1", Target: "dst-1", LinkSource: "src-other"}
+		}},
+		{"the target cluster is not the manifest's", "target cluster matches the manifest", func(w *world) {
+			w.facts.IDs = reconcile.ClusterIDs{Source: "src-1", Target: "dst-other", LinkSource: "src-1"}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := cleanWorld()
+			tc.edit(w)
+
+			a, err := verify(t, w)
+
+			require.ErrorIs(t, err, ErrVerifyRefused)
+			assert.Contains(t, err.Error(), tc.check+": ", "the error names the failed check and its detail")
+			assert.Contains(t, w.rendered.String(), "[FAIL] "+tc.check)
+			assert.Zero(t, w.src.lists, "refused before any snapshot")
+			assert.Nil(t, a.handoff)
+		})
+	}
+}
+
+// The same clusters as at plan time pass the re-check.
+func TestVerifyFence_UnchangedLinkAndClustersPass(t *testing.T) {
+	w := cleanWorld()
+	w.facts.IDs = reconcile.ClusterIDs{Source: "src-1", Target: "dst-1", LinkSource: "src-1"}
+
+	a, err := verify(t, w)
+
+	require.NoError(t, err)
+	assert.NotNil(t, a.handoff)
+}

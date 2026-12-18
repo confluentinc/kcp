@@ -100,6 +100,23 @@ func CheckToDynamicFenced(in ReconcileInput, gw *GatewayConfig) []PreconditionRe
 	return []PreconditionResult{sourceCheck, fenceCheck}
 }
 
+// CheckToDynamicLinkAndClusters is a static-to-dynamic conversion's link and
+// cluster checks: consumer offset sync is off on the cluster link (a dynamic
+// route requires it off, and in destination mode it would overwrite the
+// copied offsets), the link mirrors from spec.source, and the target is the
+// manifest's. Reconcile runs them, and a destination-mode run's verify_fence
+// re-runs them after the fence.
+func CheckToDynamicLinkAndClusters(in ReconcileInput, offsetSyncEnabled bool, ids ClusterIDs) []PreconditionResult {
+	var res []PreconditionResult
+	if offsetSyncEnabled {
+		res = append(res, fail(toDynamicOffsetSyncName,
+			"consumer offset sync is enabled on the cluster link; disable it before running staticToDynamicConversion: a dynamic route requires it off"))
+	} else {
+		res = append(res, pass(toDynamicOffsetSyncName))
+	}
+	return checkClusterIdentities(res, in, ids)
+}
+
 func reconcileStaticToDynamic(in ReconcileInput, gw *GatewayConfig, offsetSyncEnabled bool, ids ClusterIDs, missingSecrets []string, secretCheckSkipped string, link ToDynamicLinkFacts) *Plan {
 	report := Report{}
 	refused := func() *Plan { return &Plan{Report: report, Mode: ModeConvertToDynamic} }
@@ -166,14 +183,7 @@ func reconcileStaticToDynamic(in ReconcileInput, gw *GatewayConfig, offsetSyncEn
 		clientTLSCheck(rc),
 	)
 
-	if offsetSyncEnabled {
-		report.Preconditions = append(report.Preconditions, fail(toDynamicOffsetSyncName,
-			"consumer offset sync is enabled on the cluster link; disable it before running staticToDynamicConversion: a dynamic route requires it off"))
-	} else {
-		report.Preconditions = append(report.Preconditions, pass(toDynamicOffsetSyncName))
-	}
-
-	report.Preconditions = checkClusterIdentities(report.Preconditions, in, ids)
+	report.Preconditions = append(report.Preconditions, CheckToDynamicLinkAndClusters(in, offsetSyncEnabled, ids)...)
 	if report.Refused() {
 		return refused()
 	}
