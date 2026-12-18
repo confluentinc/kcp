@@ -1,15 +1,15 @@
 # Route Conversion Settings in the Migration Manifest
 
 The `spec.dynamicToStaticConversion` section of the migration manifest replaces the dynamic route
-that a topic-based migration leaves behind with a static route bound to the destination, and copies the consumer groups' committed offsets
-there, so group coordination moves too. If the route already coordinates consumer groups on the destination, the conversion only switches the route and copies nothing. Run it after every topic on the cluster link
+that a topic-based migration leaves behind with a static route bound to the destination. If the route coordinates consumer groups on the source, it copies their committed offsets
+to the destination, and if it already coordinates on the destination, it only switches the route. Run it after every topic on the cluster link
 is migrated and the last batch has switched.
 
 A topic-based migration leaves its route dynamic: each migrated topic is
 routed to the destination by a routing condition, and consumer-group
-coordination stays pinned to the cluster you chose when you
-[converted the route to dynamic](static-to-dynamic-conversion.md#consumer-group-coordination).
-kcp reads the choice from the live route, so this section has no setting for it.
+coordination stays pinned to the cluster the route pins it to (see
+[`consumerGroupCoordination`](static-to-dynamic-conversion.md#consumer-group-coordination)).
+kcp reads that from the live route, so this section has no setting for it.
 
 ```yaml
 spec:
@@ -111,7 +111,7 @@ With destination coordination, the conversion has two steps and no fence:
 1. **Initialize.** kcp re-reads the route and checks that it can be converted.
 2. **Switch.** kcp replaces the route with a static route bound to `targetStreamingDomain`, with no `rules` and no `streamingDomains`. `security` and the rest of the route are kept. kcp confirms the change on every Gateway pod.
 
-kcp doesn't fence the route, doesn't copy offsets, and doesn't run the consumer group, split-brain, or offset-write credential checks, because no group moves. The route checks and the cluster link topic checks still apply: every mirror topic on the link must be promoted, named as on the source, present on the destination with the same partition count, and routed to the destination. The conversion refuses a route that still carries kcp's conversion fence from an earlier run. Remove kcp's entry from `rules.fencing`, or restore the unfenced dynamic route, and re-run.
+kcp doesn't fence the route, doesn't copy offsets, and doesn't run the credential checks (list, describe, and offset-write), the consumer group checks, the split-brain check, or the share group check, because no group moves. The route checks and the cluster link topic checks still apply: every mirror topic on the link must be promoted, named as on the source, present on the destination with the same partition count, and routed to the destination. The conversion refuses a route that still carries kcp's conversion fence from an earlier run. Remove kcp's entry from `rules.fencing`, or restore the unfenced dynamic route, and re-run.
 
 Clients see no pause from kcp. A Gateway without hot reload still rolls its pods on the switch, so connections drop briefly and clients reconnect to the same address. Consumers don't rejoin their groups because of a coordinator change, because the coordinator is already the destination.
 

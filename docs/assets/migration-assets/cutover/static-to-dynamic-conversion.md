@@ -17,7 +17,7 @@ A conversion selects no topics and has no `topicGroup`. The rest of the manifest
 
 ## Consumer group coordination
 
-`consumerGroupCoordination` sets which cluster coordinates consumer groups while the route is dynamic. It is `source` or `destination`, and it defaults to `source`. The choice holds for the life of the route: the topic-based migration and the dynamic-to-static conversion read it from the live route, and kcp never moves coordination on a route that is already dynamic. For how to choose, see [Choosing where coordination lives](../../technical-guides/migrations/gateway/overview.md#choosing-where-coordination-lives).
+`consumerGroupCoordination` sets which cluster coordinates consumer groups while the route is dynamic. It is `source` or `destination`, and it defaults to `source`. The choice holds for the life of the route: the topic-based migration and the dynamic-to-static conversion read it from the live route, and kcp never changes which cluster a dynamic route coordinates on while it stays dynamic. For how to choose, see [Choosing where coordination lives](../../technical-guides/migrations/gateway/overview.md#choosing-where-coordination-lives).
 
 - **`source`.** The route coordinates consumer groups on the source. The conversion is the change described in [Conversion steps](#conversion-steps), with no fence and no pause. The dynamic-to-static conversion later moves the groups.
 - **`destination`.** The route coordinates consumer groups on the destination. The conversion first fences the route, copies the groups' committed offsets from the source to the destination, and then converts. The dynamic-to-static conversion later needs no fence and no offset copy.
@@ -39,7 +39,7 @@ With `destination`, clients see a one-off pause, and these limits apply:
 | `target domain is declared` and `target domain declares exactly one bootstrap server id` | `targetStreamingDomain` isn't in the CR's `spec.streamingDomains`, or declares no bootstrap server ID or more than one. | Declare the destination with exactly one bootstrap server ID. |
 | `route carries pre-staged auth for the target domain` | The route has no `security.cluster.<targetStreamingDomain>` block, or the block has no `secretStore` or no `authentication`. | Add the destination's swap authentication to the route. |
 | `staged auth secrets exist` | A Secret that the staged authentication references doesn't exist. If kcp's Kubernetes identity can't read Secrets, the check is skipped with a warning instead (see [Permissions](../../technical-guides/migrations/gateway/permissions.md#kubernetes)). | Create the Secret. |
-| `route carries no fence` | The route has a `fence` that blocks anything, kcp's own included, or a non-empty `rules.fencing`. | Find out what the fence is for, then remove it. The conversion replaces `rules`, so it would drop the fence. |
+| `route carries no fence` | The route has a `fence` that blocks anything, or a non-empty `rules.fencing`. kcp's own static fence is not refused when you resume a destination-coordination run. | Find out what the fence is for, then remove it. The conversion replaces `rules`, so it would drop the fence. |
 | `route uses the host (SNI) broker identification strategy` | The route uses the `port` strategy, or any strategy but `host`. | Switch the static route to host (SNI) first. That changes the broker addresses and needs client TLS, so it is a client-facing change you make outside kcp. |
 | `route has client TLS` | The route has no `security.client.tls`. | Add client-to-Gateway TLS to the route. |
 | `consumer offset sync disabled on link` | The cluster link's consumer offset sync is on. | Disable it. A dynamic route requires it off, and kcp doesn't change the link. |
@@ -50,7 +50,7 @@ With `consumerGroupCoordination: destination`, the run also checks consumer grou
 
 | Check | The run is refused when | Fix |
 |---|---|---|
-| `consumer groups commit only on cluster-link topics` | A source consumer group has a committed offset on a topic that isn't mirrored on the cluster link. The refusal names the groups and topics. | Mirror the topic on the cluster link (a mirror topic with the same name on the destination), or stop the group, and re-run. |
+| `every source consumer group commits only on cluster-link topics` | A source consumer group has a committed offset on a topic that isn't mirrored on the cluster link. The refusal names the groups and topics. | Mirror the topic on the cluster link (a mirror topic with the same name on the destination), or stop the group, and re-run. |
 | `no in-scope consumer group is active on the destination` | A group that exists on the source also has members on the destination. | Stop the destination members. A destination group with offsets and no members passes with a warning, because kcp overwrites its offsets. |
 | `no in-scope consumer group is a share group on the destination` | A group that exists on the source also exists as a share group on the destination. | Delete the destination share group. |
 | Credential checks | The source or destination credential can't list every consumer group or describe every topic, or the destination credential can't write consumer group offsets. | Grant what the refusal names. |
@@ -97,7 +97,7 @@ The checks in [Conversion checks](#conversion-checks) list the fix for each refu
 ## Interruptions
 
 - **A killed run leaves the fence up (`destination`).** If you stop kcp (Ctrl+C, `SIGTERM`) or it crashes after the fence, the route keeps blocking client traffic until you re-run the same manifest, which resumes from kcp's own fence.
-- **A failure before the convert unfences (`destination`).** If the verify or the offset copy fails, kcp removes the fence and restores the static route. A group with live members is such a failure: stop its members and re-run.
+- **A failure before the convert unfences (`destination`).** If the verify or the offset copy fails, kcp removes the fence and restores the static route. A group with live members on the destination is such a failure: stop its destination members and re-run. Source-side clients need not stop for the offset copy, but the fence pauses the route.
 - **An unconfirmed change is rolled back.** If the dynamic route reaches the Gateway CR but kcp can't confirm it on every Gateway pod, kcp warns and restores the static route, which is safe because both routes send every topic to the source. If the restore also fails, the error says the CR might hold either route.
 - **A change that never reached the CR stops the run.** There is nothing to undo.
 - **A changed Gateway CR stops the run.** If the CR changed after the plan, kcp stops without writing to the Gateway.
@@ -105,10 +105,11 @@ The checks in [Conversion checks](#conversion-checks) list the fix for each refu
 
 A finished conversion prints `Route conversion completed: <metadata.name>`. Re-running it prints `Route conversion completed: <metadata.name> — nothing to do: the route is already dynamic on its source domain`.
 
-A dry run ends with one of these footers:
+A dry run ends with one of these footers. The second is the plan with destination coordination:
 
 ```text
 Plan: route to dynamic on its source  (plan ready)
+Plan: fence, group offsets to the destination, route to dynamic on its source  (plan ready)
 Plan: route already dynamic on its source  (nothing to do)
 Plan: route to dynamic  (refused — no artifacts)
 ```

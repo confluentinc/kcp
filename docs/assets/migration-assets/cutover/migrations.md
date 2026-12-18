@@ -60,7 +60,7 @@ source and the target), with `coordination.group` pinned to one of them, and
 the cluster link's consumer offset sync must already be disabled, which
 is why `spec.dynamicMigration` has no `consumerOffsetSync` section.
 
-Which domain coordinates consumer groups is a property of the route. You choose it
+Which domain coordinates consumer groups is a property of the route. A conversion sets it
 when you convert a static route to dynamic, with
 [`consumerGroupCoordination`](static-to-dynamic-conversion.md#consumer-group-coordination),
 and `spec.dynamicMigration` reads it from the live route.

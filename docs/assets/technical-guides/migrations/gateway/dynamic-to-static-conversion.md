@@ -2,7 +2,7 @@
 
 A conversion closes out a topic-based migration on Confluent Gateway. It replaces the dynamic route with a static route bound to the destination, and, if the route coordinates consumer groups on the source, copies each consumer group's committed offsets to the destination so group coordination moves too. If the route already coordinates on the destination, the conversion needs no fence and no offset copy.
 
-When every topic you're migrating has moved to Confluent Cloud, the route is still dynamic: it binds both clusters, and consumer group coordination is still pinned to the cluster you chose when you converted the route to dynamic. After the conversion, clients reconnect to the same Gateway address, and the source is no longer on the route.
+When every topic you're migrating has moved to Confluent Cloud, the route is still dynamic: it binds both clusters, and consumer group coordination is still pinned to the cluster the route pins it to. After the conversion, clients reconnect to the same Gateway address, and the source is no longer on the route.
 
 This guide walks through the prerequisites, the migration manifest, and a conversion run. For how conversions fit with the other migration types, see [Gateway migrations](overview.md).
 
@@ -46,6 +46,8 @@ This guide walks through the prerequisites, the migration manifest, and a conver
 
 **Limitations**
 
+These limitations apply with source coordination. With destination coordination, see [Direct mode](#direct-mode).
+
 - The whole route pauses, not a batch. Every topic on the route is blocked from the fence to the switch.
 - The point of no return is the switch. A failure before it removes the fence and leaves the route as it was. After the switch, kcp can't roll the route back to dynamic.
 - Ctrl+C leaves the fence in place. Re-run `execute` to continue.
@@ -61,6 +63,8 @@ This guide walks through the prerequisites, the migration manifest, and a conver
 
 ## How a conversion works
 
+This section describes source coordination. With destination coordination, see [Direct mode](#direct-mode).
+
 kcp keeps no state between runs. Each run reconciles the manifest against the live Gateway, both clusters, and the cluster link, and continues from wherever they already are. For a conversion the stages are:
 
 1. **Fence.** kcp adds a fence that blocks every topic on the route (`topicPatterns: ['.*']`, `blocked: true`) at the head of the route's `rules.fencing`, and waits for every Gateway pod to apply it. Clients get errors they can retry, and they buffer in the meantime.
@@ -74,9 +78,22 @@ As in a migration, kcp works out how the Gateway applies a new configuration, in
 
 A failure before the switch removes the fence and leaves the route as it was. Offsets already written to the destination have no effect until the switch.
 
+## Direct mode
+
+If the route coordinates consumer groups on the destination, the conversion runs in direct mode. The destination already holds the groups' committed offsets, so kcp doesn't fence the route and doesn't copy offsets. It verifies the route and the cluster link, then makes a single switch to the static route and confirms it on every Gateway pod.
+
+- Clients see no pause from kcp. Without hot reload, the Gateway pods roll on the switch and clients reconnect to the same address.
+- Consumers don't rejoin their groups because of a coordinator change.
+- If kcp can't confirm the switch, it restores the dynamic route. If the switch never reached the Gateway CR, nothing changed.
+- The link topic checks still apply, including the refusal of a cluster link that uses `cluster.link.prefix`. The group and credential checks don't.
+
+For the details, see [Direct mode](../../../migration-assets/cutover/route-conversion.md#direct-mode).
+
 ## What clients see
 
-- **A pause.** Every topic on the route is blocked from the fence to the switch: about `detectUnroutedCommitsDuration` (30 seconds by default) plus two Gateway reloads. Producers retry. Consumers fetch nothing and can't commit.
+This section describes source coordination.
+
+- **A pause.** Every topic on the route is blocked from the fence to the switch: about `detectUnroutedCommitsDuration` (if set) plus two Gateway reloads. Producers retry. Consumers fetch nothing and can't commit.
 - **A rejoin, and possibly a re-read.** After the switch, the consumers' group coordinator is on the destination. Each consumer's first commit or heartbeat there fails, because the destination doesn't know its member, so it rejoins its group and resumes from the copied offset. It might read again what it fetched between the switch and that first failed commit or heartbeat, and what it consumed just before the fence but couldn't commit. For a consumer that commits after every batch, that is up to one poll (`max.poll.records`). For one that auto-commits, it is up to the backlog the fence built. This is expected at-least-once behavior. Nothing is skipped.
 
 ## Set up
@@ -158,7 +175,8 @@ A dry run validates the manifest and credentials, then reads the live Gateway CR
 
 #### Refusals
 
-A run is refused, with nothing changed, when any of the following is true:
+A run is refused, with nothing changed, when any of the following is true. The consumer group and credential refusals apply with source coordination only.
+
 
 - The route isn't dynamic, doesn't bind exactly two domains, doesn't bind the target, or doesn't pin `coordination.group` to one of the two domains.
 - Consumer offset sync is still enabled on the cluster link.
@@ -176,7 +194,7 @@ kcp also warns, without refusing, about source topics that aren't on the link an
 
 ## Run the conversion
 
-Schedule a window. Every client on the route is paused from the fence until the switch.
+With source coordination, schedule a window: every client on the route is paused from the fence until the switch. With destination coordination, kcp adds no pause.
 
 ```bash
 kcp migration cutover execute --migration-yaml migration.yaml
@@ -187,6 +205,8 @@ You can override any policy for a single run with its flag, for example `--detec
 When it finishes, kcp prints `Route conversion completed: <metadata.name>`. Re-running a finished conversion reconciles to nothing to do.
 
 ### If a run stops
+
+This table describes source coordination. In direct mode, a switch that kcp can't confirm restores the dynamic route, and a switch that never reached the Gateway CR changes nothing.
 
 | Where it stopped                                                  | What happened                                                                                                    | What to do                                                                                  |
 | ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |

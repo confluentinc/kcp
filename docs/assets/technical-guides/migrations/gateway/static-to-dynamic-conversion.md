@@ -76,7 +76,7 @@ A run that stops after the fence leaves the fence on the route. Re-run the same 
 ## What clients see
 
 - **A reconnect.** The Gateway pods restart, every connection on the route drops, and clients reconnect to the same address. Consumer groups rebalance.
-- **Nothing moves.** Every produce, fetch, and group request goes to the source before and after the conversion. The destination receives no record.
+- **Nothing moves.** Every produce and fetch request goes to the source before and after the conversion. The destination receives no record. Group requests go to the source before the conversion, and with destination coordination they go to the destination afterward.
 - **A transient pod failure.** A Gateway pod that restarts in the middle of the roll reads the new configuration before it has the destination's Secret mount, and it can fail to start until the roll replaces it. The new pods are healthy.
 
 ## Set up
@@ -141,7 +141,7 @@ The complete annotated manifest is [`gateway-static-to-dynamic-conversion.yaml`]
 kcp migration cutover execute --migration-yaml migration.yaml --dry-run
 ```
 
-A dry run validates the manifest and credentials, reads the live Gateway CR and the cluster link, and prints the route checks. It changes nothing and exits non-zero if the plan is refused. Run it until it passes. A feasible plan ends with `Plan: route to dynamic on its source  (plan ready)`.
+A dry run validates the manifest and credentials, reads the live Gateway CR and the cluster link, and prints the route checks. It changes nothing and exits non-zero if the plan is refused. Run it until it passes. A feasible plan ends with `Plan: route to dynamic on its source  (plan ready)`. With destination coordination, it ends with `Plan: fence, group offsets to the destination, route to dynamic on its source  (plan ready)`.
 
 The [conversion reference](../../../migration-assets/cutover/static-to-dynamic-conversion.md#conversion-checks) lists every refusal and its fix.
 
@@ -153,7 +153,7 @@ kcp migration cutover execute --migration-yaml migration.yaml
 
 When it finishes, kcp prints `Route conversion completed: <metadata.name>`. Re-running a finished conversion prints the same line with `nothing to do: the route is already dynamic on its source domain`.
 
-If a run stops before the route reaches the CR, nothing changed and you can fix the cause and re-run. If the route reaches the CR but kcp can't confirm it, kcp restores the static route. If the CR changed during the run, kcp stops without writing to the Gateway. A re-run reconciles from either shape, so the conversion finishes from wherever the route is.
+With source coordination, if a run stops before the route reaches the CR, nothing changed and you can fix the cause and re-run. With destination coordination, a run that stops after the fence leaves the fence on the route until you re-run the same manifest, and a failure before the convert unfences the route. If the route reaches the CR but kcp can't confirm it, kcp restores the static route. If the CR changed during the run, kcp stops without writing to the Gateway. A re-run reconciles from either shape, so the conversion finishes from wherever the route is.
 
 ## After the conversion
 
