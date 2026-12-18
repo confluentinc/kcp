@@ -472,3 +472,58 @@ func TestCheckLinkScope_ManyOffendingGroupsAreCapped(t *testing.T) {
 		t.Errorf("detail = %q, want 20 groups named and \"and 5 more\"", pc.Detail)
 	}
 }
+
+func TestCheckGroupScope_MatchesCheckLinkScopeTail(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		tweak func(in *LinkScopeInput)
+	}{
+		{"in scope", func(in *LinkScopeInput) {}},
+		{"off-link group", func(in *LinkScopeInput) {
+			in.SourceTopics = append(in.SourceTopics, "refunds")
+			in.CommittedTopics["refunds-app"] = []string{"orders", "refunds"}
+		}},
+		{"untracked off-link topic", func(in *LinkScopeInput) {
+			in.SourceTopics = append(in.SourceTopics, "audit")
+		}},
+		{"split-brain", func(in *LinkScopeInput) {
+			in.TargetStates = map[string]string{"orders-app": "Stable"}
+		}},
+		{"idle on destination warns", func(in *LinkScopeInput) {
+			in.TargetStates = map[string]string{"orders-app": "Empty"}
+		}},
+		{"share clash", func(in *LinkScopeInput) {
+			in.TargetStates = map[string]string{"orders-app": "Empty"}
+			in.TargetTypes = map[string]string{"orders-app": "share"}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := linkInput()
+			tc.tweak(&in)
+
+			want := CheckLinkScope(in)
+			got := CheckGroupScope(GroupScopeInput{
+				Mirrors:         in.Mirrors,
+				SourceTopics:    in.SourceTopics,
+				CommittedTopics: in.CommittedTopics,
+				TargetStates:    in.TargetStates,
+				TargetTypes:     in.TargetTypes,
+			})
+
+			// CheckLinkScope's first precondition is the promoted-topics rule,
+			// which belongs to the topic stage, not the group stage.
+			if !reflect.DeepEqual(got.Preconditions, want.Preconditions[1:]) {
+				t.Errorf("Preconditions = %+v, want %+v", got.Preconditions, want.Preconditions[1:])
+			}
+			if !reflect.DeepEqual(got.InScopeGroups, want.InScopeGroups) {
+				t.Errorf("InScopeGroups = %v, want %v", got.InScopeGroups, want.InScopeGroups)
+			}
+			if !reflect.DeepEqual(got.Warnings, want.Warnings) {
+				t.Errorf("Warnings = %v, want %v", got.Warnings, want.Warnings)
+			}
+			if got.UntrackedTopicsWarning != want.UntrackedTopicsWarning {
+				t.Errorf("UntrackedTopicsWarning = %q, want %q", got.UntrackedTopicsWarning, want.UntrackedTopicsWarning)
+			}
+		})
+	}
+}

@@ -241,6 +241,41 @@ func CheckLinkScope(in LinkScopeInput) LinkScope {
 		return s
 	}
 
+	g := CheckGroupScope(GroupScopeInput{
+		Mirrors:         in.Mirrors,
+		SourceTopics:    in.SourceTopics,
+		CommittedTopics: in.CommittedTopics,
+		TargetStates:    in.TargetStates,
+		TargetTypes:     in.TargetTypes,
+	})
+	s.Preconditions = append(s.Preconditions, g.Preconditions...)
+	s.Warnings = g.Warnings
+	s.UntrackedTopicsWarning = g.UntrackedTopicsWarning
+	s.InScopeGroups = g.InScopeGroups
+	return s
+}
+
+// GroupScopeInput is what the group rule reads: the link's mirrors (whose
+// source topics are the link topics), the source topics, each source group's
+// committed topics, and the destination's group states and types.
+type GroupScopeInput struct {
+	Mirrors         []LinkMirror
+	SourceTopics    []string
+	CommittedTopics map[string][]string
+	TargetStates    map[string]string
+	TargetTypes     map[string]string
+	// ToDynamic selects the s2d wording of the group-scope refusal. Carried but
+	// not yet read.
+	ToDynamic bool
+}
+
+// CheckGroupScope applies the group rule (with the warning about untracked
+// topics off the link), then the split-brain and share-clash checks over the
+// in-scope groups. A group-rule refusal returns before the last two, which need
+// the in-scope groups the rule produces. CheckLinkScope calls it once the link
+// topic checks pass.
+func CheckGroupScope(in GroupScopeInput) LinkScope {
+	var s LinkScope
 	link := make(map[string]struct{}, len(in.Mirrors))
 	for _, m := range in.Mirrors {
 		link[m.SourceTopic] = struct{}{}
