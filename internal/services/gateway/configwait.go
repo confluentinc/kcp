@@ -2,14 +2,38 @@ package gateway
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/kubernetes"
+
+	"github.com/confluentinc/kcp/internal/tracing"
 )
+
+// podRef identifies a pod in a trace without naming it (span attributes never
+// carry pod names): a short hash of its UID, stable for the pod's life and new
+// for any replacement.
+func podRef(uid string) string {
+	sum := sha256.Sum256([]byte(uid))
+	return hex.EncodeToString(sum[:4])
+}
+
+// podRefs is the sorted podRefs of pods, for comparing pod sets across a wait.
+func podRefs(pods []corev1.Pod) []string {
+	refs := make([]string, 0, len(pods))
+	for i := range pods {
+		refs = append(refs, podRef(string(pods[i].UID)))
+	}
+	slices.Sort(refs)
+	return refs
+}
 
 const (
 	// configProbeRequestTimeout bounds a single GET /config call. Short, because
@@ -223,6 +247,23 @@ func waitForGatewayConfigID(ctx context.Context, clientset kubernetes.Interface,
 	// budget: on a roll with no RollTimeout it would otherwise wait forever.
 	silent := newSilentPods()
 
+	// The pod set as first and last seen, and when each pod first reported want,
+	// go on the caller's span: the same pods at both ends is the proof that the
+	// change was applied in place rather than by replacing pods.
+	waitSpan := trace.SpanFromContext(ctx)
+	var startPods, endPods []string
+	reportedWant := map[string]bool{}
+	pass := 0
+	defer func() {
+		waitSpan.SetAttributes(
+			attribute.Int("kcp.gateway.config_wait.passes", pass),
+			attribute.String("kcp.gateway.config_wait.mechanism", string(mechanism)),
+			attribute.StringSlice("kcp.gateway.pods.at_start", startPods),
+			attribute.StringSlice("kcp.gateway.pods.at_end", endPods),
+			attribute.Bool("kcp.gateway.pods.unchanged", slices.Equal(startPods, endPods)),
+		)
+	}()
+
 poll:
 	for !budgetExpired() {
 		select {
@@ -230,10 +271,15 @@ poll:
 			return ctx.Err()
 		default:
 		}
+		pass++
 
 		gatewayPods, err := listGatewayPods(ctx, clientset, namespace, gatewayName)
 		if err != nil {
 			return err
+		}
+		endPods = podRefs(gatewayPods)
+		if startPods == nil {
+			startPods = endPods
 		}
 
 		// A terminating pod still listed well past its deletion deadline will
@@ -352,6 +398,14 @@ poll:
 				silent.markAnswered(endpoint.Name)
 				if result.ConfigID == want {
 					atWant++
+					if !reportedWant[endpoint.UID] {
+						reportedWant[endpoint.UID] = true
+						waitSpan.AddEvent("gateway pod reports the configId", trace.WithAttributes(
+							append(probeAttrs(result),
+								attribute.String("kcp.gateway.pod", podRef(endpoint.UID)),
+								attribute.Int64("kcp.gateway.config_wait.elapsed_ms", time.Since(start).Milliseconds()),
+								attribute.Int("kcp.gateway.config_wait.pass", pass))...))
+					}
 				} else {
 					slog.Debug("gateway pod still reports a previous configId", "pod", endpoint.Name, "addr", result.Addr, "got", result.ConfigID, "want", want)
 				}
@@ -400,6 +454,16 @@ poll:
 		if opts.OnProgress != nil {
 			opts.OnProgress(lastProgress)
 		}
+		waitSpan.AddEvent("config poll", trace.WithAttributes(
+			attribute.Int("kcp.gateway.config_wait.pass", pass),
+			attribute.Int("kcp.gateway.pods.total", len(endpoints)),
+			attribute.Int("kcp.gateway.pods.ready", readyCount),
+			attribute.Int("kcp.gateway.pods.at_want", atWant),
+			attribute.Int("kcp.gateway.pods.terminating", terminatingCount),
+			attribute.Bool("kcp.gateway.deployment.rollout_complete", rolloutComplete),
+			attribute.Int64("kcp.gateway.deployment.generation", dep.Generation),
+			attribute.String("kcp.gateway.config_wait.mechanism", string(mechanism)),
+			attribute.Bool("kcp.gateway.config_wait.converged", converged)))
 
 		if converged {
 			slog.Debug("all ready gateway pods report the applied configId",
@@ -407,10 +471,8 @@ poll:
 			return nil
 		}
 
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(opts.PollInterval):
+		if err := tracing.Wait(ctx, "config_poll_interval", opts.PollInterval); err != nil {
+			return err
 		}
 	}
 

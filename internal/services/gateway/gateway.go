@@ -14,6 +14,7 @@ import (
 	"github.com/confluentinc/kcp/internal/tracing"
 	"github.com/goccy/go-yaml"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -281,8 +282,16 @@ func patchGatewayRoute(ctx context.Context, dynamicClient dynamic.Interface, nam
 
 	slog.Debug("patching gateway CR (JSON patch)", "namespace", namespace, "gateway", gatewayName, "route", rp.RouteName, "field", rp.Field, "configId", configID)
 	start := time.Now()
+	// Its own span, apart from the read and guards before it, so the moment the
+	// API server stored the change is exact in a trace.
+	_, requestSpan := tracing.Start(ctx, tracerName, "gateway.patch_request", attribute.String("kcp.gateway.config_id", configID))
 	patched, err := dynamicClient.Resource(gatewayGVR).Namespace(namespace).
 		Patch(ctx, gatewayName, types.JSONPatchType, data, metav1.PatchOptions{})
+	if err == nil {
+		requestSpan.SetAttributes(attribute.Int64("kcp.gateway.generation", patched.GetGeneration()),
+			attribute.String("kcp.gateway.resource_version", patched.GetResourceVersion()))
+	}
+	tracing.End(requestSpan, err)
 	if err != nil {
 		return PatchResult{}, patchFailure(ctx, dynamicClient, namespace, gatewayName, expectedGeneration, fmt.Errorf("failed to patch gateway route: %w", err))
 	}
@@ -373,8 +382,14 @@ func patchGatewayConfigID(ctx context.Context, dynamicClient dynamic.Interface, 
 	}
 
 	slog.Debug("patching gateway configId (JSON patch)", "namespace", namespace, "gateway", gatewayName, "configId", configID)
+	_, requestSpan := tracing.Start(ctx, tracerName, "gateway.patch_request", attribute.String("kcp.gateway.config_id", configID))
 	patched, err := dynamicClient.Resource(gatewayGVR).Namespace(namespace).
 		Patch(ctx, gatewayName, types.JSONPatchType, data, metav1.PatchOptions{})
+	if err == nil {
+		requestSpan.SetAttributes(attribute.Int64("kcp.gateway.generation", patched.GetGeneration()),
+			attribute.String("kcp.gateway.resource_version", patched.GetResourceVersion()))
+	}
+	tracing.End(requestSpan, err)
 	if err != nil {
 		return PatchResult{}, patchFailure(ctx, dynamicClient, namespace, gatewayName, expectedGeneration, fmt.Errorf("failed to patch gateway configId: %w", err))
 	}
@@ -553,6 +568,12 @@ func waitForGatewayAccepted(ctx context.Context, dynamicClient dynamic.Interface
 		// this generation from it refusing this generation while a stale
 		// condition from an earlier, resolved generation just happens to sit
 		// on the CR (cfet1 #6205997094).
+		trace.SpanFromContext(ctx).AddEvent("gateway status", trace.WithAttributes(
+			attribute.Int64("kcp.gateway.generation", generation),
+			attribute.Int64("kcp.gateway.observed_generation", observed),
+			attribute.Bool("kcp.gateway.status_present", found),
+			attribute.StringSlice("kcp.gateway.conditions", conditionSummaries(gw))))
+
 		rejection, err := findGatewayRejection(gw, gatewayName, generation, observed, waitStartedAt)
 		if err != nil {
 			return err
@@ -586,10 +607,8 @@ func waitForGatewayAccepted(ctx context.Context, dynamicClient dynamic.Interface
 
 		slog.Debug("waiting for gateway reconcile", "gateway", gatewayName, "generation", generation, "observedGeneration", observed, "statusPresent", found)
 
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(pollInterval):
+		if err := tracing.Wait(ctx, "accepted_poll_interval", pollInterval); err != nil {
+			return err
 		}
 	}
 
@@ -600,6 +619,22 @@ func waitForGatewayAccepted(ctx context.Context, dynamicClient dynamic.Interface
 		return pending
 	}
 	return fmt.Errorf("timed out waiting for gateway %q to be observed by the operator (timeout: %s)", gatewayName, timeout)
+}
+
+// conditionSummaries renders each of the Gateway CR's status.conditions as one
+// "type=status reason (lastTransitionTime)" string, for a trace. The message is
+// left out: it can name resources, which span attributes never carry.
+func conditionSummaries(gw *unstructured.Unstructured) []string {
+	conditions, _, _ := unstructured.NestedSlice(gw.Object, "status", "conditions")
+	out := make([]string, 0, len(conditions))
+	for _, c := range conditions {
+		m, ok := c.(map[string]any)
+		if !ok {
+			continue
+		}
+		out = append(out, fmt.Sprintf("%v=%v %v (%v)", m["type"], m["status"], m["reason"], m["lastTransitionTime"]))
+	}
+	return out
 }
 
 // findGatewayRejection scans the Gateway CR's status.conditions for a condition

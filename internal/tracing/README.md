@@ -142,7 +142,7 @@ The label is on every span's resource, so runs can be told apart and compared in
 
 Names are `<area>.<operation>`; state-machine steps are `step.<event>`; waits kcp chooses to make are `wait.<reason>`, so
 time spent waiting on purpose can be separated from time spent waiting on a cluster. kcp's own attributes are under
-`kcp.*`. **Attributes never carry topic, group or pod names** — only counts, sizes, durations and modes. (A failed span
+`kcp.*`. **Attributes never carry topic, group or pod names** — only counts, sizes, durations and modes. A pod is identified, where it must be, by a pod ref: a short hash of its UID. (A failed span
 records kcp's error message, which may name topics, as the terminal output does.)
 
 ### Every `kcp migration cutover execute`
@@ -192,7 +192,11 @@ kcp migration cutover execute                       root span, one per command
 | `gateway.verify_hot_reload` | Only when the gateway hot-reloads; contains `gateway.wait_accepted`, `gateway.wait_config_applied` |
 | `gateway.patch_cr` | `kcp.gateway.config_id_injected`; on a gateway whose pods roll, contains `gateway.capture_pods` |
 | `gateway.capture_pods` | A rolling gateway only (no configId): the pod list taken just before the patch; `kcp.gateway.pods` (how many) |
-| `gateway.wait_accepted`, `gateway.wait_config_applied` | — |
+| `gateway.patch_request` | Child of `gateway.patch_cr` (and of the hot-reload check's patch): the PATCH request alone, so its end is when the API server stored the change; `kcp.gateway.config_id`, `kcp.gateway.generation`, `kcp.gateway.resource_version` |
+| `gateway.wait_accepted` | One `gateway status` event per poll: `kcp.gateway.generation`, `kcp.gateway.observed_generation`, `kcp.gateway.status_present`, `kcp.gateway.conditions` (each `type=status reason (lastTransitionTime)`); `wait.accepted_poll_interval` between polls |
+| `gateway.wait_config_applied` | `kcp.gateway.config_wait.passes`, `kcp.gateway.config_wait.mechanism`, `kcp.gateway.pods.at_start` / `.at_end` (pod refs) and `kcp.gateway.pods.unchanged` (the same pods at both ends: applied in place). One `config poll` event per pass (pod counts, rollout state, Deployment generation); one `gateway pod reports the configId` event per pod, the first time it does (`kcp.gateway.config_wait.elapsed_ms`, the pod's `appliedAt`); `gateway.probe_config` per probe; `wait.config_poll_interval` between passes |
+| `gateway.probe_config` | One GET /config on one pod: `kcp.gateway.pod` (a pod ref), `kcp.gateway.probe.outcome`, `kcp.gateway.probe.config_id`, and the pod's own `kcp.gateway.probe.applied_at` / `.applied_at_unix_ms` when it reports one |
+| `wait.test_delay_before_gateway_step` | Test only: `KCP_TEST_DELAY_BEFORE_GATEWAY_STEP` (`step=duration,...`) holding a gateway patch back |
 | `gateway.verify_transition` | `kcp.gateway.mechanism` = `config_id` \| `rollout`; contains `gateway.wait_config_applied`, or `gateway.wait_pods` (→ `gateway.observe_rollout`, `kcp.gateway.rolled`) |
 | `gateway.wait_pods` | Every fence, unfence and switchover on a gateway whose pods roll: waits for the Deployment's rollout and for the pods captured before the patch to be gone; `kcp.gateway.pods.captured` |
 | `gateway.wait_old_pods_gone` | Child of `gateway.wait_pods`, and the cost of waiting for the replaced pods rather than only for the rollout: opens when the Deployment reports its rollout complete while captured pods remain, closes when they are gone; `kcp.gateway.pods.old_at_start`. Absent when they were already gone |

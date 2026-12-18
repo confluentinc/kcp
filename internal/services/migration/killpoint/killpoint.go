@@ -1,4 +1,4 @@
-// Package killpoint holds the migration FSMs' three test-only seams.
+// Package killpoint holds the migration FSMs' test-only seams.
 //
 // The kill point lets a live resume test deterministically simulate an abrupt
 // kcp exit (a Ctrl-C, lost network, power loss) at a chosen point: it cancels
@@ -17,7 +17,10 @@
 // say) and then let the run carry on. The run signals it is holding by creating
 // "<file>.held"; the test creates "<file>" to release it.
 //
-// All three are inert unless their environment variable is set, so they never
+// The gateway-step delay holds a gateway patch back for a set time, so a live
+// test can vary the gap between two gateway changes.
+//
+// All are inert unless their environment variable is set, so they never
 // fire in production. Each env var is a per-invocation switch the e2e harness
 // sets on the kcp process under test; a normal run never sets them.
 package killpoint
@@ -27,7 +30,10 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
+
+	"github.com/confluentinc/kcp/internal/tracing"
 )
 
 // EnvVar names the checkpoint after which the run should cancel itself. When
@@ -66,6 +72,40 @@ const FailEnvVar = "KCP_TEST_FAIL_AT"
 func FailAt(step string) error {
 	if want := os.Getenv(FailEnvVar); want != "" && want == step {
 		return fmt.Errorf("test failure hook: %s failed (%s=%s)", step, FailEnvVar, want)
+	}
+	return nil
+}
+
+// DelayEnvVar delays the gateway patch of named transitions, as a comma-separated
+// list of step=duration pairs such as "switchover=20s,fence=5s". The steps are
+// the gateway transition steps (fence, switchover, unfence, convert, restore).
+// It lets a live test vary the gap between two gateway changes without changing
+// what kcp does in between. When unset (the production default) it is inert.
+const DelayEnvVar = "KCP_TEST_DELAY_BEFORE_GATEWAY_STEP"
+
+// DelayBeforeGatewayStep sleeps, inside a wait.test_delay_before_gateway_step
+// span, for the duration DelayEnvVar gives step, and returns at once when it
+// gives none. An unparseable value is an error, so a mistyped test fails rather
+// than silently running undelayed.
+func DelayBeforeGatewayStep(ctx context.Context, step string) error {
+	raw := os.Getenv(DelayEnvVar)
+	if raw == "" {
+		return nil
+	}
+	for _, pair := range strings.Split(raw, ",") {
+		name, value, ok := strings.Cut(strings.TrimSpace(pair), "=")
+		if !ok {
+			return fmt.Errorf("test delay %s=%q: %q is not step=duration", DelayEnvVar, raw, pair)
+		}
+		if name != step {
+			continue
+		}
+		d, err := time.ParseDuration(value)
+		if err != nil {
+			return fmt.Errorf("test delay %s=%q: %w", DelayEnvVar, raw, err)
+		}
+		slog.Warn("test delay before gateway step", "step", step, "delay", d)
+		return tracing.Wait(ctx, "test_delay_before_gateway_step", d)
 	}
 	return nil
 }

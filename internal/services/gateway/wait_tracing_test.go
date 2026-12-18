@@ -138,3 +138,60 @@ func TestTracing_WaitForGatewayConfigID_TimeoutEndsTheSpanWithTheError(t *testin
 	wait := tracingtest.Find(t, tracingtest.Spans(rec), "gateway.wait_terminating_pods")
 	assert.Equal(t, codes.Error, wait.Status().Code)
 }
+
+// The config wait records, on the caller's span, each pass and when each pod
+// first reported the configId, and whether the pod set changed; and each probe
+// is a span carrying the pod's appliedAt. None of it names a pod.
+func TestTracing_WaitForGatewayConfigID_RecordsPassesProbesAndThePodSet(t *testing.T) {
+	rec := tracingtest.Install(t)
+	const ns, gw, want = "confluent", "test-gateway", "kcp-new"
+	cs := newFakeClientset(
+		completeGatewayDeployment(gw, ns, 2),
+		gatewayPodWithIP("gw-a", ns, gw, "uid-a", "10.0.1.1", true),
+		gatewayPodWithIP("gw-b", ns, gw, "uid-b", "10.0.1.2", true),
+	)
+	appliedAt := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	calls := 0
+	probe := newConfigProber(time.Second, func(_ context.Context, pod string) (ProbeResult, error) {
+		calls++
+		if calls <= 2 {
+			return ProbeResult{Addr: pod, Outcome: ProbeApplied, ConfigID: "kcp-old"}, nil
+		}
+		return ProbeResult{Addr: pod, Outcome: ProbeApplied, ConfigID: want, AppliedAt: appliedAt}, nil
+	})
+
+	ctx, parent := tracing.Start(context.Background(), tracerName, "gateway.wait_config_applied")
+	err := waitForGatewayConfigID(ctx, cs, probe, ns, gw,
+		ConfigWaitOptions{ConfigID: want, PollInterval: testPollInterval, HotReloadTimeout: testWaitTimeout})
+	tracing.End(parent, err)
+	require.NoError(t, err)
+
+	spans := tracingtest.Spans(rec)
+	wait := tracingtest.Find(t, spans, "gateway.wait_config_applied")
+	children := tracingtest.Names(tracingtest.Children(spans, wait))
+	assert.Len(t, tracingtest.FindAll(spans, "gateway.probe_config"), 4, "two passes over two pods")
+	assert.Contains(t, children, "wait.config_poll_interval")
+
+	passes, _ := tracingtest.Attr(wait, "kcp.gateway.config_wait.passes")
+	assert.Equal(t, int64(2), passes.AsInt64())
+	unchanged, _ := tracingtest.Attr(wait, "kcp.gateway.pods.unchanged")
+	assert.True(t, unchanged.AsBool(), "a hot reload keeps the same pods")
+
+	var polls, reported int
+	for _, e := range wait.Events() {
+		switch e.Name {
+		case "config poll":
+			polls++
+		case "gateway pod reports the configId":
+			reported++
+		}
+	}
+	assert.Equal(t, 2, polls)
+	assert.Equal(t, 2, reported, "one event per pod, the first time it reports the configId")
+
+	probed := tracingtest.FindAll(spans, "gateway.probe_config")[3]
+	at, ok := tracingtest.Attr(probed, "kcp.gateway.probe.applied_at_unix_ms")
+	require.True(t, ok)
+	assert.Equal(t, appliedAt.UnixMilli(), at.AsInt64())
+	tracingtest.AssertNoValues(t, spans, "gw-a", "gw-b", "uid-a", "uid-b")
+}

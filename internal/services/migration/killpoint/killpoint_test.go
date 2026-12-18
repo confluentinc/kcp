@@ -140,3 +140,48 @@ func TestHoldAfter_NeedsFile(t *testing.T) {
 		t.Fatalf("HoldAfter = %v, want an error naming %s", err, HoldFileEnvVar)
 	}
 }
+
+func TestDelayBeforeGatewayStep_DelaysOnlyTheNamedStep(t *testing.T) {
+	t.Setenv(DelayEnvVar, "fence=1ms, switchover=60ms")
+
+	start := time.Now()
+	if err := DelayBeforeGatewayStep(context.Background(), "switchover"); err != nil {
+		t.Fatalf("DelayBeforeGatewayStep(switchover) = %v, want nil", err)
+	}
+	if got := time.Since(start); got < 60*time.Millisecond {
+		t.Fatalf("switchover delayed %s, want at least 60ms", got)
+	}
+
+	start = time.Now()
+	if err := DelayBeforeGatewayStep(context.Background(), "unfence"); err != nil {
+		t.Fatalf("DelayBeforeGatewayStep(unfence) = %v, want nil", err)
+	}
+	if got := time.Since(start); got > 50*time.Millisecond {
+		t.Fatalf("unfence delayed %s, want no delay for a step the variable does not name", got)
+	}
+}
+
+func TestDelayBeforeGatewayStep_UnsetIsInert(t *testing.T) {
+	t.Setenv(DelayEnvVar, "")
+	if err := DelayBeforeGatewayStep(context.Background(), "switchover"); err != nil {
+		t.Fatalf("DelayBeforeGatewayStep must be inert when %s is unset, got %v", DelayEnvVar, err)
+	}
+}
+
+func TestDelayBeforeGatewayStep_RejectsAMalformedValue(t *testing.T) {
+	for _, raw := range []string{"switchover", "switchover=soon"} {
+		t.Setenv(DelayEnvVar, raw)
+		if err := DelayBeforeGatewayStep(context.Background(), "switchover"); err == nil {
+			t.Fatalf("%s=%q: want an error, so a mistyped test fails instead of running undelayed", DelayEnvVar, raw)
+		}
+	}
+}
+
+func TestDelayBeforeGatewayStep_EndsWithTheContext(t *testing.T) {
+	t.Setenv(DelayEnvVar, "switchover=1h")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := DelayBeforeGatewayStep(ctx, "switchover"); err == nil {
+		t.Fatalf("want the context's error when it ends mid-delay")
+	}
+}

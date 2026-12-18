@@ -8,10 +8,13 @@ import (
 	"strconv"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/kubernetes"
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
+
+	"github.com/confluentinc/kcp/internal/tracing"
 )
 
 const (
@@ -88,12 +91,34 @@ type configFetcher func(ctx context.Context, podName string) (ProbeResult, error
 // under its own timeout, and probeVerdict turns that timeout into the pod being
 // unreachable, so only the caller's own context can end the check.
 func newConfigProber(timeout time.Duration, fetch configFetcher) podProber {
-	return func(parent context.Context, endpoint GatewayPodEndpoint) (ProbeResult, error) {
-		ctx, cancel := context.WithTimeout(parent, timeout)
+	return func(parent context.Context, endpoint GatewayPodEndpoint) (result ProbeResult, err error) {
+		spanCtx, span := tracing.Start(parent, tracerName, "gateway.probe_config",
+			attribute.String("kcp.gateway.pod", podRef(endpoint.UID)))
+		defer func() {
+			span.SetAttributes(probeAttrs(result)...)
+			tracing.End(span, err)
+		}()
+		ctx, cancel := context.WithTimeout(spanCtx, timeout)
 		defer cancel()
-		result, err := fetch(ctx, endpoint.Name)
+		result, err = fetch(ctx, endpoint.Name)
 		return probeVerdict(parent, endpoint.Name, result, err)
 	}
+}
+
+// probeAttrs describes one probe's answer. appliedAt is the gateway's own clock
+// for when it applied the revision, so set against gateway.patch_cr it gives the
+// reload latency on that pod, free of kcp's poll interval.
+func probeAttrs(r ProbeResult) []attribute.KeyValue {
+	attrs := []attribute.KeyValue{
+		attribute.String("kcp.gateway.probe.outcome", string(r.Outcome)),
+		attribute.String("kcp.gateway.probe.config_id", r.ConfigID),
+	}
+	if !r.AppliedAt.IsZero() {
+		attrs = append(attrs,
+			attribute.String("kcp.gateway.probe.applied_at", r.AppliedAt.UTC().Format(time.RFC3339Nano)),
+			attribute.Int64("kcp.gateway.probe.applied_at_unix_ms", r.AppliedAt.UnixMilli()))
+	}
+	return attrs
 }
 
 // k8sConfigProber is newConfigProber over the API server's pods/proxy: the

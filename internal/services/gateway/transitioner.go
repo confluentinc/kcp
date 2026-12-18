@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/confluentinc/kcp/internal/services/migration/killpoint"
 )
 
 // Target names the gateway a Transitioner drives and the route edits the run
@@ -273,6 +275,9 @@ func (t *Transitioner) Apply(ctx context.Context, target Target, tr Transition) 
 	}
 	v := t.verifier()
 
+	if err := killpoint.DelayBeforeGatewayStep(ctx, tr.Step); err != nil {
+		return TransitionResult{Err: err}
+	}
 	applied, err := v.PatchCR(ctx, target.Namespace, target.Name, patch, tr.Step)
 	if !t.startCaptured && !tr.RestoresStart && !target.StartRouteFenced && applied.PreApplyPodUIDs != nil {
 		t.startPods = applied.PreApplyPodUIDs
