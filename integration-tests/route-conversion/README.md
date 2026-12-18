@@ -48,6 +48,7 @@ deleted on both clusters.
 | `refusal_e2e_test.go` | an unpromoted link topic, a group committing outside the link, a group live on the destination (classic and KIP-848), a destination member joining during the window, a direct commit during the window, a refusal with kcp's fence already up |
 | `continuous_e2e_test.go` | `TestContinuousClients_Conversion` and `TestContinuousClients_ResumeAfterOffsetsSynced`: producers and consumers through the gateway across the conversion |
 | `generation_e2e_test.go` | `TestGeneration_CRChangedAfterFenceRefusesVerify` and `TestGeneration_CRChangedBeforeSyncOffsetsStopsWithNoWrite`: the gateway CR changes while a run is held, and kcp stops with no gateway write |
+| `direct_e2e_test.go` | the route coordinating on the destination: `TestDirect_SwitchMovesNoGroup` (no fence, no offset copy, clients keep their membership) and `TestDirect_FailedSwitchLeavesDynamic` (the switch fails through `KCP_TEST_FAIL_AT=switch` before reaching the CR; the route is unchanged) |
 | `drift_e2e_test.go` | `TestDrift_StalledSwitchRerunIsRefused`: the CR holds the static route the operator never observed, and a dry-run and a re-run refuse |
 
 The generation and drift tests hold a run after a state with the hold seam
