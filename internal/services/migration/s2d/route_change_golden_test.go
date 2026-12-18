@@ -12,8 +12,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The goldens are shared with the gateway package's RouteChange tests. s2d has no fence, so the convert change
-// (switch.yaml) stands where d2s uses fence.yaml; the restore is pinned by unfence_patch.golden.
+// The goldens are shared with the gateway package's RouteChange tests. A source-mode s2d has no fence, so the
+// convert change (switch.yaml) stands where d2s uses fence.yaml; the restore is pinned by unfence_patch.golden.
+// A destination-mode s2d fences the static route first (fence.yaml, fence_patch.golden), below.
 
 type patchGolden struct {
 	RouteName string `json:"route_name"`

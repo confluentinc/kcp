@@ -114,12 +114,17 @@ func TestWorkflowFor_PicksTheWorkflowFromGroupsMove(t *testing.T) {
 	assert.Equal(t, []string{EventInitialize, EventFence, EventVerifyFence, EventSyncOffsets, EventConvert}, events)
 }
 
+// The run is initialized for real (config carries every artifact), so a convert past the guard would write the
+// dynamic route: the empty patch list is the guard's doing.
 func TestConvertGuard_RefusesFromInitializedWhenGroupsMove(t *testing.T) {
 	rec := &patchRecorder{}
 	run := newDestinationRun(rec.service(), &groupSteps{})
-	run.orch.fsm.SetState(StateInitialized)
+	params := ExecutionParams{ReconcileResult: destinationResult(t)}
+	require.NoError(t, run.orch.fsm.Event(context.Background(), EventInitialize, params))
+	require.Equal(t, StateInitialized, run.state())
+	require.NotEmpty(t, run.config.SwitchoverYAML, "a convert past the guard would have a route to write")
 
-	err := run.orch.fsm.Event(context.Background(), EventConvert, ExecutionParams{ReconcileResult: destinationResult(t)})
+	err := run.orch.fsm.Event(context.Background(), EventConvert, params)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "groups move")
@@ -127,12 +132,16 @@ func TestConvertGuard_RefusesFromInitializedWhenGroupsMove(t *testing.T) {
 	assert.Empty(t, rec.patches, "no gateway write")
 }
 
+// As above: initialized for real, then moved to offsets_synced, so only the guard keeps the convert from writing.
 func TestConvertGuard_RefusesFromOffsetsSyncedWhenDirect(t *testing.T) {
 	rec := &patchRecorder{}
 	run := newDestinationRun(rec.service(), &groupSteps{})
+	params := ExecutionParams{ReconcileResult: convertResult(t)}
+	require.NoError(t, run.orch.fsm.Event(context.Background(), EventInitialize, params))
+	require.NotEmpty(t, run.config.SwitchoverYAML, "a convert past the guard would have a route to write")
 	run.orch.fsm.SetState(StateOffsetsSynced)
 
-	err := run.orch.fsm.Event(context.Background(), EventConvert, ExecutionParams{ReconcileResult: convertResult(t)})
+	err := run.orch.fsm.Event(context.Background(), EventConvert, params)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no group moves")

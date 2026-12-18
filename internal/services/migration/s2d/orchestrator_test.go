@@ -668,3 +668,41 @@ func TestFencedStoppedAt(t *testing.T) {
 	assert.Equal(t, "route converted", fencedStoppedAt(StateConverted, false))
 	assert.Equal(t, "run stopped at state x", fencedStoppedAt("x", false))
 }
+
+// RollbackAllowed=false (a plan that forbids a rollback) keeps an unconfirmed fence, with the shared wording.
+func TestFence_UnconfirmedRollbackForbiddenKeepsTheFence(t *testing.T) {
+	rec := &patchRecorder{}
+	gw := rec.service()
+	acceptFailsAt(gw, 1)
+	steps := &groupSteps{}
+	run := newDestinationRun(gw, steps)
+	res := destinationResult(t)
+	res.RollbackAllowed = false
+
+	err := run.orch.Execute(context.Background(), res)
+
+	require.ErrorIs(t, err, migrun.ErrFenceUnconfirmed)
+	assert.Empty(t, steps.calls)
+	require.Equal(t, []string{"fence"}, rec.fields(), "the fence only: no removal")
+	out := run.out.String()
+	assert.Contains(t, out, gateway.FenceKeptWarning(rollbackForbiddenReason))
+	assert.NotContains(t, out, "attempting to remove")
+}
+
+// RollbackAllowed=false keeps this run's fence after a later step fails: no abort_fence.
+func TestAbortFence_RollbackForbiddenKeepsTheFence(t *testing.T) {
+	rec := &patchRecorder{}
+	run := newDestinationRun(rec.service(), &groupSteps{verifyErr: fmt.Errorf("fence re-check refused")})
+	res := destinationResult(t)
+	res.RollbackAllowed = false
+
+	err := run.orch.Execute(context.Background(), res)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "fence re-check refused")
+	assert.Equal(t, StateFenced, run.state(), "no abort_fence")
+	require.Equal(t, []string{"fence"}, rec.fields(), "the fence only: no unfence")
+	out := run.out.String()
+	assert.Contains(t, out, "Verifying fence failed — keeping the fence: "+rollbackForbiddenReason)
+	assert.NotContains(t, out, "attempting to remove the fence")
+}

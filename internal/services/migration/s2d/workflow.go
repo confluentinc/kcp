@@ -4,13 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/confluentinc/kcp/internal/services/gateway"
+	"github.com/confluentinc/kcp/internal/services/groupoffsets"
 	"github.com/confluentinc/kcp/internal/services/migplan"
 	"github.com/confluentinc/kcp/internal/services/migplan/reconcile"
+	"github.com/confluentinc/kcp/internal/services/migration/groupsync"
 	"github.com/confluentinc/kcp/internal/services/migration/migrun"
+	"github.com/confluentinc/kcp/internal/services/offset"
 )
 
 // ErrConvertUnconfirmed marks a convert whose dynamic route reached the Gateway CR but was not confirmed. It is
@@ -34,6 +40,129 @@ type S2DActions struct {
 	// until an Option wires them; a run that moves groups refuses to start without both.
 	verifyFence stepFunc
 	syncOffsets stepFunc
+
+	// deps is what verify_fence and sync_offsets read or write besides the gateway, set by WithGroupSync. nil
+	// when the group steps are not wired through it.
+	deps *Dependencies
+
+	// handoff is verify_fence's last snapshot (2, or 1 when the direct-commit check is skipped), restricted to
+	// the in-scope groups, for sync_offsets in the same run. nil until verify_fence passes in this process;
+	// sync_offsets never reads the source itself.
+	handoff groupoffsets.Snapshot
+}
+
+// Policy is a destination-mode conversion's execute-time policies; Workers is already resolved to its default.
+type Policy struct {
+	// DetectUnroutedCommitsDuration is the gap between verify_fence's two snapshots; 0 skips the check.
+	DetectUnroutedCommitsDuration time.Duration
+	// Workers is the number of offset-fetch and offset-commit workers, each with its own client.
+	Workers int
+}
+
+// FactsGatherer reads a conversion's facts after the fence: migplan.GatherConvertFacts over this run's
+// providers.
+type FactsGatherer func(ctx context.Context) (*migplan.ConvertFacts, error)
+
+// GroupStateLister lists the destination's consumer groups with their states, strictly (every broker).
+type GroupStateLister = groupsync.GroupStateLister
+
+// Dependencies is everything a destination-mode conversion's verify_fence and sync_offsets read or write
+// besides the gateway. The command layer builds it from the manifest; tests pass fakes.
+type Dependencies struct {
+	// Input is the reconcile input (spec.route, the declared coordination) the fence re-check runs against.
+	Input reconcile.ReconcileInput
+	// Gather reads the post-fence facts (verify_fence step 1).
+	Gather FactsGatherer
+	// SourceGroups lists every source group, strictly, for both snapshots.
+	SourceGroups groupoffsets.GroupLister
+	// DestinationGroups lists the destination's groups for the second split-brain check.
+	DestinationGroups GroupStateLister
+	// Fetchers builds one source offset fetcher per worker.
+	Fetchers groupoffsets.FetcherFactory
+	// Wait waits out the detection window; groupoffsets.Sleep when nil.
+	Wait groupoffsets.WaitFunc
+	// DestinationTopics lists the destination's non-internal topics afresh, before the high-water-mark sweep.
+	DestinationTopics groupoffsets.TopicLister
+	// HighWaterMarks sweeps the destination's high-water marks. Its client must never auto-create a topic.
+	HighWaterMarks offset.Provider
+	// Committers builds one destination committer per worker.
+	Committers groupoffsets.CommitterFactory
+	// Out receives a verify_fence refusal, rendered as --dry-run renders a report; os.Stdout when nil.
+	Out io.Writer
+}
+
+// groupsync is the part of d the shared verify and sync read.
+func (d Dependencies) groupsync() groupsync.Dependencies {
+	return groupsync.Dependencies{
+		SourceGroups:      d.SourceGroups,
+		DestinationGroups: d.DestinationGroups,
+		Fetchers:          d.Fetchers,
+		Wait:              d.Wait,
+		DestinationTopics: d.DestinationTopics,
+		HighWaterMarks:    d.HighWaterMarks,
+		Committers:        d.Committers,
+	}
+}
+
+// missing names the unset Dependencies fields a destination-mode conversion cannot run without.
+func (d Dependencies) missing() []string {
+	var missing []string
+	if d.Input.Route == "" {
+		missing = append(missing, "Input.Route")
+	}
+	if d.Gather == nil {
+		missing = append(missing, "Gather")
+	}
+	if d.SourceGroups == nil {
+		missing = append(missing, "SourceGroups")
+	}
+	if d.DestinationGroups == nil {
+		missing = append(missing, "DestinationGroups")
+	}
+	if d.Fetchers == nil {
+		missing = append(missing, "Fetchers")
+	}
+	if d.DestinationTopics == nil {
+		missing = append(missing, "DestinationTopics")
+	}
+	if d.HighWaterMarks == nil {
+		missing = append(missing, "HighWaterMarks")
+	}
+	if d.Committers == nil {
+		missing = append(missing, "Committers")
+	}
+	return missing
+}
+
+// groupsync is p as the shared verify and sync read it.
+func (p Policy) groupsync() groupsync.Policy {
+	return groupsync.Policy{DetectUnroutedCommitsDuration: p.DetectUnroutedCommitsDuration, Workers: p.Workers}
+}
+
+// groupsyncReporter adapts the conversion's reporter to groupsync.Reporter, whose Warn is the reporter's
+// unexported warn.
+type groupsyncReporter struct{ *reporter }
+
+func (r groupsyncReporter) Warn(format string, a ...any) { r.warn(format, a...) }
+
+// WithGroupSync wires a destination-mode conversion's verify_fence and sync_offsets: VerifyFence and SyncOffsets
+// over deps, with policy p. Execute refuses a run that moves groups when deps misses a field.
+func WithGroupSync(deps Dependencies, p Policy) Option {
+	return func(a *S2DActions) {
+		if deps.Wait == nil {
+			deps.Wait = groupoffsets.Sleep
+		}
+		if deps.Out == nil {
+			deps.Out = os.Stdout
+		}
+		a.deps = &deps
+		a.verifyFence = func(ctx context.Context, config *migrun.MigrationConfig) error {
+			return a.VerifyFence(ctx, config, p)
+		}
+		a.syncOffsets = func(ctx context.Context, config *migrun.MigrationConfig) error {
+			return a.SyncOffsets(ctx, config, p)
+		}
+	}
 }
 
 // stepFunc is one step of a run that moves consumer groups, run against the run's config.
@@ -67,10 +196,16 @@ func (a *S2DActions) validate() error {
 // cannot finish.
 var errGroupSyncNotWired = errors.New("the route conversion is missing dependencies: group sync (verify_fence, sync_offsets)")
 
-// validateGroupSync reports a run that moves groups whose verify_fence or sync_offsets is not wired.
+// validateGroupSync reports a run that moves groups whose verify_fence or sync_offsets is not wired, or whose
+// WithGroupSync Dependencies miss a field.
 func (a *S2DActions) validateGroupSync() error {
 	if a.verifyFence == nil || a.syncOffsets == nil {
 		return errGroupSyncNotWired
+	}
+	if a.deps != nil {
+		if missing := a.deps.missing(); len(missing) > 0 {
+			return fmt.Errorf("the route conversion is missing dependencies: %s", strings.Join(missing, ", "))
+		}
 	}
 	return nil
 }
