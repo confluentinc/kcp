@@ -228,7 +228,42 @@ func Reconcile(ctx context.Context, g *manifest.GatewayMigration, opts ...Option
 	}
 	defer func() { _ = tgtCloser.Close() }()
 
-	return runAndRender(ctx, NewReconciliationEngine(gw, src, tgt, link, secrets), in, g, o)
+	engine := NewReconciliationEngine(gw, src, tgt, link, secrets)
+	if in.Type == reconcile.TypeDynamic {
+		// Consumer-group clients are built only if the live route turns out to
+		// be destination-coordinated; a source-coordinated run opens none.
+		engine.WithGroupListerFactory(func() (GroupLister, GroupLister, io.Closer, error) {
+			return buildGroupListers(g)
+		})
+	}
+	return runAndRender(ctx, engine, in, g, o)
+}
+
+// buildGroupListers builds the source and destination consumer-group listers
+// from the manifest, with a closer for both.
+func buildGroupListers(g *manifest.GatewayMigration) (GroupLister, GroupLister, io.Closer, error) {
+	var opened closers
+	srcConn, err := sourceConn(g)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	srcGroups, srcCloser, err := buildGroupLister(srcConn, offsetSyncWorkers(g))
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	opened = append(opened, srcCloser)
+	tgtConn, err := targetConn(g)
+	if err != nil {
+		_ = opened.Close()
+		return nil, nil, nil, err
+	}
+	tgtGroups, tgtCloser, err := buildGroupLister(tgtConn, offsetSyncWorkers(g))
+	if err != nil {
+		_ = opened.Close()
+		return nil, nil, nil, err
+	}
+	opened = append(opened, tgtCloser)
+	return srcGroups, tgtGroups, opened, nil
 }
 
 // needsGroupListers reports whether a run reads consumer-group facts, and so

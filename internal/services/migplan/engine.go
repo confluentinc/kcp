@@ -3,6 +3,7 @@ package migplan
 import (
 	"context"
 	"fmt"
+	"io"
 
 	"go.opentelemetry.io/otel/attribute"
 
@@ -39,6 +40,23 @@ type ReconciliationEngine struct {
 	// conversion reads them.
 	sourceGroups GroupLister
 	targetGroups GroupLister
+
+	// groupFactory builds group listers on demand; only a dynamic-route run
+	// that finds its route destination-coordinated calls it.
+	groupFactory GroupListerFactory
+}
+
+// GroupListerFactory builds the source and destination consumer-group listers
+// on demand, with a closer for both. An error means the credentials or
+// connections are unavailable.
+type GroupListerFactory func() (source, target GroupLister, closer io.Closer, err error)
+
+// WithGroupListerFactory supplies group listers built lazily, so a run that
+// never needs them (a source-coordinated or static migration) opens no
+// consumer-group connection. Listers set by WithGroupListers take precedence.
+func (e *ReconciliationEngine) WithGroupListerFactory(f GroupListerFactory) *ReconciliationEngine {
+	e.groupFactory = f
+	return e
 }
 
 func NewReconciliationEngine(gateway GatewayConfigSource, source, target TopicLister, link LinkStatusProvider, secrets SecretExistenceChecker) *ReconciliationEngine {
@@ -109,6 +127,9 @@ func (e *ReconciliationEngine) Run(ctx context.Context, in reconcile.ReconcileIn
 	}
 
 	plan := reconcile.Reconcile(in, gw, src, tgt, link.Mirrors, link.OffsetSyncEnabled, ids, missingSecrets, secretCheckSkipped)
+	if in.Type == reconcile.TypeDynamic {
+		e.addDestinationGroupWarnings(ctx, plan, link.LinkMirrors)
+	}
 	// A permission denial is a skip, not a precondition failure — surfaced as
 	// a warning (never blocking) rather than folded into missingSecrets,
 	// which would otherwise read as "these specific secrets don't exist"
@@ -128,6 +149,71 @@ func (e *ReconciliationEngine) Run(ctx context.Context, in reconcile.ReconcileIn
 	plan.GatewayYAML = gw.RawYAML
 	plan.GatewayGeneration = gw.Generation
 	return plan, nil
+}
+
+// addDestinationGroupWarnings is a topic migration's best-effort check of
+// consumer groups, run only when the live route is destination-coordinated and
+// the plan is not refused (a source-coordinated run reads nothing here). A
+// group committing on a topic off the cluster link becomes a warning, never a
+// refusal: a topic migration cannot fix it. If the listers or credentials are
+// unavailable, or any read fails, the check is reported as skipped instead.
+func (e *ReconciliationEngine) addDestinationGroupWarnings(ctx context.Context, plan *reconcile.Plan, mirrors []reconcile.LinkMirror) {
+	if plan.Report.Coordination != reconcile.CoordinationDestination || plan.Report.Refused() {
+		return
+	}
+	skipWith := func(reason string) {
+		plan.Report.Preconditions = append(plan.Report.Preconditions, reconcile.DynamicGroupsSkipped(reason))
+	}
+	// Only the source's groups are read: the destination's state is not part
+	// of a warning-only rule.
+	srcGroups := e.sourceGroups
+	if srcGroups == nil {
+		if e.groupFactory == nil {
+			skipWith("no consumer-group access is configured for this run")
+			return
+		}
+		s, _, closer, err := e.groupFactory()
+		if closer != nil {
+			defer func() { _ = closer.Close() }()
+		}
+		if err != nil {
+			skipWith(err.Error())
+			return
+		}
+		srcGroups = s
+	}
+	tracked, reason, err := committedTopicsIfVisible(ctx, srcGroups)
+	if err != nil {
+		skipWith(err.Error())
+		return
+	}
+	if reason != "" {
+		skipWith(reason)
+		return
+	}
+	plan.Report.Warnings = append(plan.Report.Warnings, reconcile.DynamicGroupScopeWarnings(mirrors, tracked)...)
+}
+
+// committedTopicsIfVisible fetches the topics every source group has committed
+// on, provided the source credential can see every group and topic. Otherwise
+// the listing may be partial: it returns the reason and no topics.
+func committedTopicsIfVisible(ctx context.Context, source GroupLister) (tracked map[string][]string, reason string, err error) {
+	canGroups, err := source.CanDescribeAnyGroup(ctx)
+	if err != nil {
+		return nil, "", fmt.Errorf("checking the source credential's group access: %w", err)
+	}
+	if !canGroups {
+		return nil, "the source credential cannot describe arbitrary consumer groups", nil
+	}
+	canTopics, err := source.CanDescribeAnyTopic(ctx)
+	if err != nil {
+		return nil, "", fmt.Errorf("checking the source credential's topic access: %w", err)
+	}
+	if !canTopics {
+		return nil, "the source credential cannot describe arbitrary topics", nil
+	}
+	tracked, err = committedTopics(ctx, source)
+	return tracked, "", err
 }
 
 // convertProviders is the engine's seams as GatherConvertFacts takes them.
@@ -177,7 +263,12 @@ func (e *ReconciliationEngine) runConvert(ctx context.Context, in reconcile.Reco
 // committed on, in a migplan.committed_topics span whose workers each have a
 // kafka.group_worker span.
 func (e *ReconciliationEngine) sourceCommittedTopics(ctx context.Context) (map[string][]string, error) {
-	srcGroups, err := groupoffsets.ListGroups(ctx, "source", e.sourceGroups.ListGroups)
+	return committedTopics(ctx, e.sourceGroups)
+}
+
+// committedTopics is sourceCommittedTopics over any source lister.
+func committedTopics(ctx context.Context, source GroupLister) (map[string][]string, error) {
+	srcGroups, err := groupoffsets.ListGroups(ctx, "source", source.ListGroups)
 	if err != nil {
 		return nil, fmt.Errorf("listing source consumer groups: %w", err)
 	}
@@ -186,7 +277,7 @@ func (e *ReconciliationEngine) sourceCommittedTopics(ctx context.Context) (map[s
 		srcIDs = append(srcIDs, g.GroupID)
 	}
 	fetchCtx, span := tracing.Start(ctx, tracerName, "migplan.committed_topics", attribute.Int("kcp.groups", len(srcIDs)))
-	tracked, err := e.sourceGroups.CommittedTopics(fetchCtx, srcIDs)
+	tracked, err := source.CommittedTopics(fetchCtx, srcIDs)
 	tracing.End(span, err)
 	if err != nil {
 		return nil, fmt.Errorf("fetching committed offsets of source consumer groups: %w", err)

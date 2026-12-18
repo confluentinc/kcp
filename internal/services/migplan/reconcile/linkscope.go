@@ -288,13 +288,7 @@ type GroupScopeInput struct {
 // topic checks pass.
 func CheckGroupScope(in GroupScopeInput) LinkScope {
 	var s LinkScope
-	link := make(map[string]struct{}, len(in.Mirrors))
-	for _, m := range in.Mirrors {
-		if in.ToDynamic && m.MirrorTopic != m.SourceTopic {
-			continue
-		}
-		link[m.SourceTopic] = struct{}{}
-	}
+	link := linkTopicSet(in.Mirrors, in.ToDynamic)
 	var groupCheck PreconditionResult
 	var inScope []string
 	if in.ToDynamic {
@@ -314,6 +308,19 @@ func CheckGroupScope(in GroupScopeInput) LinkScope {
 	s.Preconditions = append(s.Preconditions, splitBrain, CheckGroupShareClash(inScope, in.TargetTypes))
 	s.Warnings = append(s.Warnings, warnings...)
 	return s
+}
+
+// linkTopicSet is the set of source topics on the link. With toDynamic a topic
+// counts only if its mirror keeps the source name.
+func linkTopicSet(mirrors []LinkMirror, toDynamic bool) map[string]struct{} {
+	link := make(map[string]struct{}, len(mirrors))
+	for _, m := range mirrors {
+		if toDynamic && m.MirrorTopic != m.SourceTopic {
+			continue
+		}
+		link[m.SourceTopic] = struct{}{}
+	}
+	return link
 }
 
 // groupScopeSplit splits the source groups with commits into those whose
