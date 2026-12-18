@@ -42,8 +42,10 @@ var fsmChanges = map[string]struct{ fence, sw, unfence RouteEdit }{
 	"aao": {EditRouteFence, EditRoute, EditRoute},
 	"tbm": {EditRouteRules, EditRouteRules, EditRouteRules},
 	"d2s": {EditRouteRules, EditRoute, EditRouteRules},
-	// s2d is one whole-route replace; it has no fence.yaml, so the loops use
-	// switch.yaml for the fence slot (the s2d golden test passes the convert as both).
+	// s2d without a fence is one whole-route replace, so the loops use
+	// switch.yaml for the fence slot (the s2d golden test passes the convert as
+	// both). The static fence of s2d's fenced workflow (fence.yaml,
+	// fence_patch.golden, fence_fenced_cr.yaml) is pinned by the s2d package.
 	"s2d": {EditRoute, EditRoute, EditRoute},
 }
 

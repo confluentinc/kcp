@@ -321,3 +321,350 @@ func TestS2DNamesNoGatewayInternals(t *testing.T) {
 	}
 	assert.Positive(t, checked)
 }
+
+// ----- destination coordination: the fenced workflow -----
+
+// groupSteps counts and scripts the verify_fence and sync_offsets stubs a fenced run calls, in order.
+type groupSteps struct {
+	calls                []string
+	verifyErr, syncErr   error
+	verifyHook, syncHook func(config *migrun.MigrationConfig)
+}
+
+func (g *groupSteps) option() Option {
+	return withGroupSteps(
+		func(_ context.Context, config *migrun.MigrationConfig) error {
+			g.calls = append(g.calls, EventVerifyFence)
+			if g.verifyHook != nil {
+				g.verifyHook(config)
+			}
+			return g.verifyErr
+		},
+		func(_ context.Context, config *migrun.MigrationConfig) error {
+			g.calls = append(g.calls, EventSyncOffsets)
+			if g.syncHook != nil {
+				g.syncHook(config)
+			}
+			return g.syncErr
+		},
+	)
+}
+
+// withGroupSteps injects the group steps a fenced run calls; Task 9's WithGroupSync is the production option.
+func withGroupSteps(verify, sync stepFunc) Option {
+	return func(a *S2DActions) {
+		a.verifyFence = verify
+		a.syncOffsets = sync
+	}
+}
+
+// newDestinationRun is newTestRun with the group-step stubs wired.
+func newDestinationRun(gw gateway.TransitionClient, steps *groupSteps) *testRun {
+	config := &migrun.MigrationConfig{MigrationId: "test-s2d", K8sNamespace: "confluent", InitialCrName: "gateway"}
+	actions := NewS2DActions(fakeTransitioner(gw), steps.option())
+	out, errOut := &strings.Builder{}, &strings.Builder{}
+	actions.reporter = &reporter{out: out, err: errOut}
+	return &testRun{orch: NewS2DOrchestrator(config, actions), config: config, out: out, errOut: errOut}
+}
+
+// destinationResult is the reconcile result of a destination-mode conversion: groups move, so the plan carries
+// kcp's static fence and the unfenced start route as its rollback (the same route the restore puts back).
+func destinationResult(t *testing.T) *migplan.Result {
+	t.Helper()
+	res := convertResult(t)
+	res.GroupsMove = true
+	res.FenceYAML = routeChangeGolden(t, "fence.yaml")
+	res.RollbackFenceYAML = routeChangeGolden(t, "rollback.yaml")
+	res.RollbackAllowed = true
+	return res
+}
+
+func fenceValue(t *testing.T) any {
+	t.Helper()
+	v, err := gateway.FragmentValue([]byte(routeChangeGolden(t, "fence.yaml")), "fence")
+	require.NoError(t, err)
+	return v
+}
+
+func (p *patchRecorder) fields() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := []string{}
+	for _, rp := range p.patches {
+		out = append(out, rp.Field)
+	}
+	return out
+}
+
+// acceptFailsAt fails the n-th acceptance wait (1-based) so that patch lands but is never confirmed.
+func acceptFailsAt(gw *mockGatewayService, n int) {
+	accepts := 0
+	gw.WaitForGatewayAcceptedFn = func(context.Context, string, string, time.Duration, time.Duration) error {
+		accepts++
+		if accepts == n {
+			return fmt.Errorf("operator never reconciled")
+		}
+		return nil
+	}
+}
+
+func TestExecute_SourceMode_EmitsInitializeConvertOnly(t *testing.T) {
+	rec := &patchRecorder{}
+	steps := &groupSteps{}
+	run := newDestinationRun(rec.service(), steps)
+
+	require.NoError(t, run.orch.Execute(context.Background(), convertResult(t)))
+
+	assert.Equal(t, StateConverted, run.state())
+	assert.Equal(t, []string{""}, rec.fields(), "the convert only: no fence, no unfence")
+	assert.Empty(t, steps.calls, "verify_fence and sync_offsets never run")
+	assert.NotContains(t, strings.ToLower(run.out.String()), "fenc")
+	assert.False(t, run.config.FencedAtStart)
+	assert.False(t, run.config.RollbackAllowed, "source mode copies nothing beyond today's artifacts")
+	assert.Empty(t, run.config.FenceYAML)
+}
+
+func TestExecute_Destination_EmitsFullWorkflow(t *testing.T) {
+	rec := &patchRecorder{}
+	steps := &groupSteps{}
+	run := newDestinationRun(rec.service(), steps)
+	res := destinationResult(t)
+
+	require.NoError(t, run.orch.Execute(context.Background(), res))
+
+	assert.Equal(t, StateConverted, run.state())
+	assert.Equal(t, []string{EventVerifyFence, EventSyncOffsets}, steps.calls)
+	require.Equal(t, []string{"fence", ""}, rec.fields(), "the fence, then the convert")
+	assert.Equal(t, fenceValue(t), rec.patches[0].Value)
+	assert.Equal(t, fragmentRoute(t, res.SwitchoverYAML), rec.patches[1].Value)
+	out := run.out.String()
+	for _, header := range []string{"Initializing route conversion...", "Fencing route...", "Verifying fence...", "Syncing committed offsets...", "Converting route to dynamic..."} {
+		assert.Contains(t, out, header)
+	}
+	assert.Contains(t, out, "Route conversion complete!")
+}
+
+// A fenced run without its group steps wired refuses before any step: it must never fence a route it cannot
+// finish.
+func TestExecute_Destination_WithoutGroupSyncRefusesBeforeAnyStep(t *testing.T) {
+	rec := &patchRecorder{}
+	run := newTestRun(rec.service())
+
+	err := run.orch.Execute(context.Background(), destinationResult(t))
+
+	require.EqualError(t, err, "the route conversion is missing dependencies: group sync (verify_fence, sync_offsets)")
+	assert.Equal(t, StateUninitialized, run.state())
+	assert.Empty(t, rec.patches)
+	assert.Empty(t, run.out.String())
+}
+
+// A failure after this run's fence takes abort_fence: one unfence, the start-of-run static route back whole.
+func TestAbortFence_UnfencesToStartRoute(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		steps *groupSteps
+		calls []string
+	}{
+		{"verify_fence fails", &groupSteps{verifyErr: fmt.Errorf("fence re-check refused")}, []string{EventVerifyFence}},
+		{"sync_offsets fails", &groupSteps{syncErr: fmt.Errorf("commit refused")}, []string{EventVerifyFence, EventSyncOffsets}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &patchRecorder{}
+			run := newDestinationRun(rec.service(), tc.steps)
+			res := destinationResult(t)
+
+			err := run.orch.Execute(context.Background(), res)
+
+			require.Error(t, err)
+			assert.NotErrorIs(t, err, migrun.ErrFenceUnconfirmed)
+			assert.Equal(t, tc.calls, tc.steps.calls)
+			assert.Equal(t, StateInitialized, run.state(), "abort_fence took the FSM back to initialized")
+			require.Equal(t, []string{"fence", ""}, rec.fields(), "the fence, then exactly one unfence")
+			assert.Equal(t, fragmentRoute(t, res.RollbackFenceYAML), rec.patches[1].Value, "the unfenced start-of-run static route")
+			out := run.out.String()
+			assert.Contains(t, out, "failed — attempting to remove the fence")
+			assert.Contains(t, out, "Gateway unfenced — traffic restored to pre-fence state")
+			assert.NotContains(t, out, "Route conversion complete!")
+		})
+	}
+}
+
+// A failed unfence leaves the FSM fenced and says so in the error.
+func TestAbortFence_UnfenceFailureIsReported(t *testing.T) {
+	rec := &patchRecorder{failAt: map[int]error{2: fmt.Errorf("k8s API unavailable")}}
+	run := newDestinationRun(rec.service(), &groupSteps{verifyErr: fmt.Errorf("fence re-check refused")})
+
+	err := run.orch.Execute(context.Background(), destinationResult(t))
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "fence re-check refused")
+	assert.Contains(t, err.Error(), "k8s API unavailable")
+	assert.Contains(t, err.Error(), "inspect the gateway before re-running")
+	assert.Equal(t, StateFenced, run.state(), "the abort transition was cancelled")
+}
+
+func TestFence_UnconfirmedRemovesFence(t *testing.T) {
+	rec := &patchRecorder{}
+	gw := rec.service()
+	acceptFailsAt(gw, 1)
+	steps := &groupSteps{}
+	run := newDestinationRun(gw, steps)
+	res := destinationResult(t)
+
+	err := run.orch.Execute(context.Background(), res)
+
+	require.ErrorIs(t, err, migrun.ErrFenceUnconfirmed)
+	assert.NotErrorIs(t, err, ErrConvertUnconfirmed)
+	assert.Empty(t, steps.calls)
+	assert.Equal(t, StateInitialized, run.state(), "the fence transition never completed")
+	require.Equal(t, []string{"fence", ""}, rec.fields(), "the fence, then the patch removing it")
+	assert.Equal(t, fragmentRoute(t, res.RollbackFenceYAML), rec.patches[1].Value)
+	out := run.out.String()
+	assert.Contains(t, out, "Fence could not be confirmed on every gateway pod — attempting to remove it")
+	assert.Contains(t, out, "Fence removed — traffic restored to pre-fence state")
+}
+
+func TestFence_UnconfirmedRemovalFailureReportsBoth(t *testing.T) {
+	rec := &patchRecorder{failAt: map[int]error{2: fmt.Errorf("k8s API unavailable")}}
+	gw := rec.service()
+	acceptFailsAt(gw, 1)
+	run := newDestinationRun(gw, &groupSteps{})
+
+	err := run.orch.Execute(context.Background(), destinationResult(t))
+
+	require.ErrorIs(t, err, migrun.ErrFenceUnconfirmed)
+	assert.Contains(t, err.Error(), "operator never reconciled")
+	assert.Contains(t, err.Error(), "k8s API unavailable")
+	assert.Len(t, rec.patches, 2)
+}
+
+// Resume (R5a): an earlier run's fence is up at the start. The fence step re-applies it (a no-op in effect) and
+// the run proceeds.
+func TestFence_FencedAtStart_AppliesAndProceeds(t *testing.T) {
+	rec := &patchRecorder{}
+	var startFenced []bool
+	steps := &groupSteps{}
+	run := newDestinationRun(rec.service(), steps)
+	steps.verifyHook = func(config *migrun.MigrationConfig) {
+		startFenced = append(startFenced, run.orch.actions.target(config).StartRouteFenced)
+	}
+	res := destinationResult(t)
+	res.FencedAtStart = true
+
+	require.NoError(t, run.orch.Execute(context.Background(), res))
+
+	assert.Equal(t, StateConverted, run.state())
+	assert.True(t, run.config.FencedAtStart)
+	assert.Equal(t, []bool{true}, startFenced, "the target tells the gateway the start route is fenced")
+	assert.Equal(t, []string{EventVerifyFence, EventSyncOffsets}, steps.calls)
+	require.Equal(t, []string{"fence", ""}, rec.fields(), "the fence is re-applied, then the convert")
+	assert.Equal(t, fenceValue(t), rec.patches[0].Value)
+}
+
+// Resume: a fence step that never landed while an earlier run's fence is up unfences the gateway directly (no
+// FSM edge: this run never reached fenced).
+func TestFence_FencedAtStart_AFenceStepFailureUnfences(t *testing.T) {
+	rec := &patchRecorder{failAt: map[int]error{1: fmt.Errorf("k8s API unavailable")}}
+	run := newDestinationRun(rec.service(), &groupSteps{})
+	res := destinationResult(t)
+	res.FencedAtStart = true
+
+	err := run.orch.Execute(context.Background(), res)
+
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, migrun.ErrFenceUnconfirmed)
+	require.Equal(t, []string{"fence", ""}, rec.fields(), "the failed fence, then the unfence")
+	assert.Equal(t, fragmentRoute(t, res.RollbackFenceYAML), rec.patches[1].Value)
+	assert.Equal(t, StateInitialized, run.state())
+	assert.Contains(t, run.out.String(), "Fencing route failed — attempting to remove the fence")
+	assert.Contains(t, run.out.String(), "Gateway unfenced")
+}
+
+func TestFence_NotFencedAtStart_AFenceStepFailureLiftsNothing(t *testing.T) {
+	rec := &patchRecorder{failAt: map[int]error{1: fmt.Errorf("k8s API unavailable")}}
+	run := newDestinationRun(rec.service(), &groupSteps{})
+
+	err := run.orch.Execute(context.Background(), destinationResult(t))
+
+	require.Error(t, err)
+	assert.Len(t, rec.patches, 1, "the failed fence only")
+	assert.NotContains(t, run.out.String(), "attempting to remove the fence")
+	assert.Equal(t, StateInitialized, run.state())
+}
+
+// An unconfirmed convert in a fenced run is handled as today: the start-of-run static route is restored (it is
+// also the unfenced route), outside the FSM, and abort_fence is not taken.
+func TestConvert_UnconfirmedStillRestoresStaticRoute(t *testing.T) {
+	rec := &patchRecorder{}
+	gw := rec.service()
+	acceptFailsAt(gw, 2)
+	run := newDestinationRun(gw, &groupSteps{})
+	res := destinationResult(t)
+
+	err := run.orch.Execute(context.Background(), res)
+
+	require.ErrorIs(t, err, ErrConvertUnconfirmed)
+	assert.NotErrorIs(t, err, migrun.ErrFenceUnconfirmed)
+	assert.NotErrorIs(t, err, migrun.ErrSwitchUnconfirmed)
+	assert.Equal(t, StateOffsetsSynced, run.state(), "the convert transition never completed; no abort_fence")
+	require.Equal(t, []string{"fence", "", ""}, rec.fields(), "the fence, the convert, then exactly one restore")
+	assert.Equal(t, fragmentRoute(t, res.RestoreRouteYAML), rec.patches[2].Value)
+	out := run.out.String()
+	assert.Contains(t, out, "restoring the static route")
+	assert.Contains(t, out, "Static route restored")
+	assert.NotContains(t, out, "attempting to remove the fence")
+}
+
+// A convert that never reached the CR in a fenced run leaves this run's fence up: offsets on the destination are
+// still inert, so abort_fence unfences.
+func TestConvert_NotLandedInAFencedRunAbortsFence(t *testing.T) {
+	rec := &patchRecorder{failAt: map[int]error{2: fmt.Errorf("k8s API unavailable")}}
+	run := newDestinationRun(rec.service(), &groupSteps{})
+	res := destinationResult(t)
+
+	err := run.orch.Execute(context.Background(), res)
+
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrConvertUnconfirmed)
+	assert.Equal(t, StateInitialized, run.state())
+	require.Equal(t, []string{"fence", "", ""}, rec.fields(), "the fence, the failed convert, then the unfence")
+	assert.Equal(t, fragmentRoute(t, res.RollbackFenceYAML), rec.patches[2].Value)
+	assert.Contains(t, run.out.String(), "Converting route to dynamic failed — attempting to remove the fence")
+}
+
+// A Gateway CR changed since the plan stops a fenced run with no further write: no unfence.
+func TestExecute_Destination_GatewayChangedAtConvertStopsWithNoWrite(t *testing.T) {
+	var patches []gateway.RoutePatch
+	gw := &mockGatewayService{
+		// Someone edits the CR once kcp's fence is on it: the convert's check reads a newer version.
+		GetGatewayGenerationFn: func(context.Context, string, string) (int64, error) {
+			if len(patches) > 0 {
+				return 9, nil
+			}
+			return 4, nil
+		},
+	}
+	gw.PatchRouteGenFn = scriptedRoutePatches(&patches)
+	run := newDestinationRun(gw, &groupSteps{})
+	res := destinationResult(t)
+	res.PlanBaseline = 4
+
+	err := run.orch.Execute(context.Background(), res)
+
+	require.ErrorIs(t, err, gateway.ErrGatewayChanged)
+	require.Len(t, patches, 1, "the fence only: no convert, no unfence")
+	assert.Equal(t, "fence", patches[0].Field)
+	assert.Equal(t, StateOffsetsSynced, run.state())
+	assert.Contains(t, run.out.String(), "offsets synced, route not converted")
+	assert.NotContains(t, run.out.String(), "attempting to remove the fence")
+}
+
+func TestFencedStoppedAt(t *testing.T) {
+	assert.Equal(t, "no fence applied", fencedStoppedAt(StateInitialized, false))
+	assert.Equal(t, "an earlier run's fence applied", fencedStoppedAt(StateInitialized, true))
+	assert.Equal(t, "fence applied, not verified", fencedStoppedAt(StateFenced, false))
+	assert.Equal(t, "fence applied, offsets not synced", fencedStoppedAt(StateFenceVerified, false))
+	assert.Equal(t, "offsets synced, route not converted", fencedStoppedAt(StateOffsetsSynced, false))
+	assert.Equal(t, "route converted", fencedStoppedAt(StateConverted, false))
+	assert.Equal(t, "run stopped at state x", fencedStoppedAt("x", false))
+}

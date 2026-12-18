@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/confluentinc/kcp/internal/services/gateway"
 	"github.com/confluentinc/kcp/internal/services/migplan"
 	"github.com/confluentinc/kcp/internal/services/migplan/reconcile"
 	"github.com/confluentinc/kcp/internal/services/migration/migrun"
@@ -74,4 +75,118 @@ func TestInitialize_RejectsWrongModeAndMissingArtifacts(t *testing.T) {
 			assert.Empty(t, config.Route, "config is left alone")
 		})
 	}
+}
+
+// One table holds both workflows, built without the plan.
+func TestFSM_TableAllowsBothPaths(t *testing.T) {
+	run := newTestRun((&patchRecorder{}).service())
+
+	run.orch.fsm.SetState(StateInitialized)
+	assert.True(t, run.orch.fsm.Can(EventFence), "fence from initialized (groups move)")
+	assert.True(t, run.orch.fsm.Can(EventConvert), "convert from initialized (source coordination)")
+	assert.False(t, run.orch.fsm.Can(EventAbortFence), "no abort_fence from initialized")
+
+	run.orch.fsm.SetState(StateOffsetsSynced)
+	assert.True(t, run.orch.fsm.Can(EventConvert), "convert from offsets_synced (groups move)")
+
+	for _, s := range []string{StateFenced, StateFenceVerified, StateOffsetsSynced} {
+		run.orch.fsm.SetState(s)
+		assert.True(t, run.orch.fsm.Can(EventAbortFence), "abort_fence from %s", s)
+	}
+	for _, s := range []string{StateUninitialized, StateInitialized, StateConverted} {
+		run.orch.fsm.SetState(s)
+		assert.False(t, run.orch.fsm.Can(EventAbortFence), "no abort_fence from %s", s)
+	}
+	run.orch.fsm.SetState(StateFenced)
+	assert.True(t, run.orch.fsm.Can(EventVerifyFence))
+	run.orch.fsm.SetState(StateFenceVerified)
+	assert.True(t, run.orch.fsm.Can(EventSyncOffsets))
+}
+
+func TestWorkflowFor_PicksTheWorkflowFromGroupsMove(t *testing.T) {
+	assert.Equal(t, canonicalWorkflow, workflowFor(convertResult(t)), "source coordination: today's workflow")
+	assert.Equal(t, workflowGroupsMove, workflowFor(destinationResult(t)))
+	assert.Equal(t, canonicalWorkflow, workflowFor(nil), "a nil result takes today's workflow, whose initialize refuses it")
+	var events []string
+	for _, s := range workflowGroupsMove {
+		events = append(events, s.Event)
+	}
+	assert.Equal(t, []string{EventInitialize, EventFence, EventVerifyFence, EventSyncOffsets, EventConvert}, events)
+}
+
+func TestConvertGuard_RefusesFromInitializedWhenGroupsMove(t *testing.T) {
+	rec := &patchRecorder{}
+	run := newDestinationRun(rec.service(), &groupSteps{})
+	run.orch.fsm.SetState(StateInitialized)
+
+	err := run.orch.fsm.Event(context.Background(), EventConvert, ExecutionParams{ReconcileResult: destinationResult(t)})
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "groups move")
+	assert.Equal(t, StateInitialized, run.state())
+	assert.Empty(t, rec.patches, "no gateway write")
+}
+
+func TestConvertGuard_RefusesFromOffsetsSyncedWhenDirect(t *testing.T) {
+	rec := &patchRecorder{}
+	run := newDestinationRun(rec.service(), &groupSteps{})
+	run.orch.fsm.SetState(StateOffsetsSynced)
+
+	err := run.orch.fsm.Event(context.Background(), EventConvert, ExecutionParams{ReconcileResult: convertResult(t)})
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no group moves")
+	assert.Equal(t, StateOffsetsSynced, run.state())
+	assert.Empty(t, rec.patches, "no gateway write")
+}
+
+func TestInitialize_Destination_CopiesTheFenceArtifacts(t *testing.T) {
+	a := gatewayActions(&mockGatewayService{})
+	config := &migrun.MigrationConfig{}
+	res := destinationResult(t)
+	res.FencedAtStart = true
+
+	require.NoError(t, a.Initialize(context.Background(), config, res))
+
+	assert.Equal(t, res.FenceYAML, config.FenceYAML)
+	assert.Equal(t, res.RollbackFenceYAML, config.RollbackFenceYAML)
+	assert.Equal(t, res.RestoreRouteYAML, config.RestoreRouteYAML)
+	assert.True(t, config.RollbackAllowed)
+	assert.True(t, config.FencedAtStart)
+}
+
+func TestInitialize_Destination_RejectsAPlanWithoutItsFenceArtifacts(t *testing.T) {
+	for name, edit := range map[string]func(*migplan.Result){
+		"fence":    func(r *migplan.Result) { r.FenceYAML = "" },
+		"rollback": func(r *migplan.Result) { r.RollbackFenceYAML = "" },
+		"restore":  func(r *migplan.Result) { r.RestoreRouteYAML = "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			res := destinationResult(t)
+			edit(res)
+			config := &migrun.MigrationConfig{}
+
+			err := gatewayActions(&mockGatewayService{}).Initialize(context.Background(), config, res)
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "without its "+name+" artifact")
+			assert.Empty(t, config.Route, "config is left alone")
+		})
+	}
+}
+
+// The fenced workflow's target carries the static fence and the convert; the direct workflow's is today's
+// (TestTarget_CarriesTheConvertChangeAsFenceAndSwitch).
+func TestTarget_Destination_CarriesTheFenceAndTheConvert(t *testing.T) {
+	a := gatewayActions(&mockGatewayService{})
+	config := &migrun.MigrationConfig{}
+	res := destinationResult(t)
+	res.FencedAtStart = true
+	require.NoError(t, a.Initialize(context.Background(), config, res))
+
+	tg := a.target(config)
+
+	assert.Equal(t, gateway.RouteChange{Edit: gateway.EditRouteFence, Artifact: []byte(res.FenceYAML)}, tg.Fence)
+	assert.Equal(t, convertChange(config), tg.Switch)
+	assert.True(t, tg.StartRouteFenced)
 }
