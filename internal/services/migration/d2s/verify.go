@@ -100,6 +100,7 @@ func (a *D2SActions) VerifyFence(ctx context.Context, config *migrun.MigrationCo
 		Reporter:   groupsyncReporter{a.reporter},
 		SpanPrefix: "d2s",
 		PolicyPath: "spec.dynamicToStaticConversion.policies",
+		Refused:    ErrVerifyRefused,
 	})
 	var refusal *groupsync.Refusal
 	if errors.As(err, &refusal) {

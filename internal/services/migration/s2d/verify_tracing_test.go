@@ -2,6 +2,7 @@ package s2d
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/confluentinc/kcp/internal/services/groupoffsets"
@@ -50,6 +51,8 @@ func TestTracing_S2D_OffLinkRefusalEndsTheScopeSpanWithError(t *testing.T) {
 
 	s := tracingtest.Find(t, tracingtest.Spans(rec), "s2d.check_link_scope")
 	assert.Equal(t, codes.Error, s.Status().Code)
+	assert.True(t, strings.HasPrefix(s.Status().Description, ErrVerifyRefused.Error()+":\n"),
+		"the span's status names the refusal: %q", s.Status().Description)
 }
 
 // A refused fence re-check ends s2d.gather_facts with an error.

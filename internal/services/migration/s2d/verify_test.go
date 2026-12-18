@@ -1,7 +1,9 @@
 package s2d
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"testing"
 	"time"
 
@@ -275,4 +277,18 @@ func TestVerifyFence_UnchangedLinkAndClustersPass(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.NotNil(t, a.handoff)
+}
+
+// The post-fence success line names every check that ran before the first snapshot: the route, the link and
+// clusters, and the credentials.
+func TestVerifyFence_SuccessLineNamesTheLinkAndClusterChecks(t *testing.T) {
+	w := cleanWorld()
+	color.NoColor = true
+	var out bytes.Buffer
+	a := groupSyncActions(&mockGatewayService{}, w, testPolicy())
+	a.reporter = &reporter{out: &out, err: io.Discard}
+
+	require.NoError(t, a.VerifyFence(context.Background(), destinationConfig(t), testPolicy()))
+
+	assert.Contains(t, out.String(), "Route, cluster link, clusters and credentials re-checked after the fence")
 }

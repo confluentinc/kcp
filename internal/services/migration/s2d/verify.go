@@ -82,7 +82,7 @@ func (a *S2DActions) VerifyFence(ctx context.Context, config *migrun.MigrationCo
 	}); err != nil {
 		return err
 	}
-	a.reporter.Success("Route and credentials re-checked after the fence")
+	a.reporter.Success("Route, cluster link, clusters and credentials re-checked after the fence")
 
 	// 2. to 8. Snapshot, group checks, the direct-commit window, split brain, hand-off.
 	handoff, err := groupsync.Verify(ctx, groupsync.VerifyInput{
@@ -104,6 +104,7 @@ func (a *S2DActions) VerifyFence(ctx context.Context, config *migrun.MigrationCo
 		Reporter:   groupsyncReporter{a.reporter},
 		SpanPrefix: "s2d",
 		PolicyPath: "spec.staticToDynamicConversion.policies",
+		Refused:    ErrVerifyRefused,
 	})
 	var refusal *groupsync.Refusal
 	if errors.As(err, &refusal) {

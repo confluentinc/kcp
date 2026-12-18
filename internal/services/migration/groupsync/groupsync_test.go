@@ -264,7 +264,7 @@ func TestSync_BuildsPlanAndApplies(t *testing.T) {
 	w := cleanWorld()
 	snap := w.src.rounds[0]
 
-	require.NoError(t, Sync(context.Background(), snap, w.deps(), policy(), &recReporter{}, "test"))
+	require.NoError(t, Sync(context.Background(), snap, w.deps(), policy(), &recReporter{}))
 
 	assert.Equal(t, map[string]groupoffsets.Offsets(snap), w.dst.commits)
 	assert.Equal(t, 1, w.dst.sweeps)
@@ -274,7 +274,7 @@ func TestSync_LiveMembersError(t *testing.T) {
 	w := cleanWorld()
 	w.dst.commitErr = map[string]error{"orders-app": fmt.Errorf("x: %w", sarama.ErrUnknownMemberId)}
 
-	err := Sync(context.Background(), w.src.rounds[0], w.deps(), policy(), &recReporter{}, "test")
+	err := Sync(context.Background(), w.src.rounds[0], w.deps(), policy(), &recReporter{})
 
 	var live *LiveMembersError
 	require.ErrorAs(t, err, &live)
@@ -287,7 +287,7 @@ func TestSync_NoCommitsIsSkipped(t *testing.T) {
 	w := cleanWorld()
 	r := &recReporter{}
 
-	require.NoError(t, Sync(context.Background(), groupoffsets.Snapshot{}, w.deps(), policy(), r, "test"))
+	require.NoError(t, Sync(context.Background(), groupoffsets.Snapshot{}, w.deps(), policy(), r))
 
 	assert.Zero(t, w.dst.builds)
 	assert.Contains(t, r.lines, "ok: No in-scope consumer group has committed offsets — nothing to sync")
@@ -297,10 +297,43 @@ func TestSync_OutOfRangeRefusesWritesNothing(t *testing.T) {
 	w := cleanWorld()
 	w.dst.hwm["orders"][0] = 4
 
-	err := Sync(context.Background(), w.src.rounds[0], w.deps(), policy(), &recReporter{}, "test")
+	err := Sync(context.Background(), w.src.rounds[0], w.deps(), policy(), &recReporter{})
 
 	require.ErrorIs(t, err, groupoffsets.ErrOutOfRange)
 	assert.Zero(t, w.dst.builds)
 	assert.Empty(t, w.dst.commits)
 	assert.False(t, errors.Is(err, context.Canceled))
+}
+
+// A refusal carries the caller's sentinel: errors.Is matches it and the text leads with it.
+func TestVerify_RefusalWrapsTheCallersSentinel(t *testing.T) {
+	w := cleanWorld()
+	refuse := func(*migplan.ConvertFacts, map[string][]string) reconcile.LinkScope {
+		return reconcile.LinkScope{Preconditions: []reconcile.PreconditionResult{{Name: "x", Detail: "bad"}}}
+	}
+	sentinel := errors.New("the checks refused")
+	in := verifyIn(w, &recReporter{}, refuse, policy())
+	in.Refused = sentinel
+
+	_, err := Verify(context.Background(), in)
+
+	require.ErrorIs(t, err, sentinel)
+	assert.Equal(t, "the checks refused:\nx: bad", err.Error())
+}
+
+// Verify never writes into the caller's report slices.
+func TestVerify_LeavesTheCallersReportAlone(t *testing.T) {
+	w := cleanWorld()
+	refuse := func(*migplan.ConvertFacts, map[string][]string) reconcile.LinkScope {
+		return reconcile.LinkScope{Preconditions: []reconcile.PreconditionResult{{Name: "x", Detail: "bad"}}}
+	}
+	backing := make([]reconcile.PreconditionResult, 1, 4)
+	backing[0] = reconcile.PreconditionResult{Name: "route", OK: true}
+	in := verifyIn(w, &recReporter{}, refuse, policy())
+	in.Report.Preconditions = backing
+
+	_, err := Verify(context.Background(), in)
+
+	require.Error(t, err)
+	assert.Equal(t, reconcile.PreconditionResult{}, backing[:2][1], "the caller's backing array is untouched")
 }

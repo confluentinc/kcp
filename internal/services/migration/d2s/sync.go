@@ -27,5 +27,5 @@ func (a *D2SActions) SyncOffsets(ctx context.Context, config *migrun.MigrationCo
 	if err := a.gw.VerifyUnchangedSincePlan(ctx, a.target(config), "sync_offsets"); err != nil {
 		return err
 	}
-	return groupsync.Sync(ctx, snap, a.deps.groupsync(), p.groupsync(), groupsyncReporter{a.reporter}, "d2s")
+	return groupsync.Sync(ctx, snap, a.deps.groupsync(), p.groupsync(), groupsyncReporter{a.reporter})
 }

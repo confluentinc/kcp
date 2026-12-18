@@ -52,10 +52,8 @@ func liveMembersAware(newCommitter groupoffsets.CommitterFactory) groupoffsets.C
 // auto-creates a topic (groupoffsets.DestinationHighWaterMarks); the out-of-range guard, which refuses the
 // whole sync on any offset past its partition's high-water mark or any partition the destination lacks
 // (groupoffsets.BuildPlan); then one admin commit per group on p.Workers workers (groupoffsets.Apply). A
-// refusal writes nothing. spanPrefix is kept for the callers' span naming; the engine's own spans are named
-// by groupoffsets.
-func Sync(ctx context.Context, h Handoff, deps Dependencies, p Policy, r Reporter, spanPrefix string) error {
-	_ = spanPrefix
+// refusal writes nothing. The engine's spans are named by groupoffsets.
+func Sync(ctx context.Context, h Handoff, deps Dependencies, p Policy, r Reporter) error {
 	hwm, err := groupoffsets.DestinationHighWaterMarks(ctx, deps.DestinationTopics, deps.HighWaterMarks, h)
 	if err != nil {
 		return err

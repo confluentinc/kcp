@@ -31,5 +31,5 @@ func (a *S2DActions) SyncOffsets(ctx context.Context, config *migrun.MigrationCo
 	if err := a.gw.VerifyUnchangedSincePlan(ctx, a.target(config), "sync_offsets"); err != nil {
 		return err
 	}
-	return groupsync.Sync(ctx, snap, a.deps.groupsync(), p.groupsync(), groupsyncReporter{a.reporter}, "s2d")
+	return groupsync.Sync(ctx, snap, a.deps.groupsync(), p.groupsync(), groupsyncReporter{a.reporter})
 }

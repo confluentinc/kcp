@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -27,7 +28,7 @@ type ScopeFunc func(facts *migplan.ConvertFacts, committed map[string][]string) 
 type VerifyInput struct {
 	// Facts are the gathered facts; Facts.Link must be set.
 	Facts *migplan.ConvertFacts
-	// Report is the checks already run; Verify extends a copy of it.
+	// Report is the checks already run; Verify extends a clone of it and never writes to the caller's slices.
 	Report reconcile.Report
 	// Scope runs the link and group checks.
 	Scope ScopeFunc
@@ -39,15 +40,30 @@ type VerifyInput struct {
 	SpanPrefix string
 	// PolicyPath is the manifest path of the policies section, named when detection is disabled.
 	PolicyPath string
+	// Refused is the caller's refusal sentinel (d2s.ErrVerifyRefused, s2d.ErrVerifyRefused). A *Refusal
+	// wraps it, so a refused check's span ends with the caller's wording.
+	Refused error
 }
 
 // Refusal is a check that refused. Report is every check run so far, for the caller to render; Verify never
 // renders.
 type Refusal struct {
 	Report reconcile.Report
+	// Sentinel is the caller's refusal sentinel (VerifyInput.Refused); nil leaves the reasons alone.
+	Sentinel error
 }
 
-func (r *Refusal) Error() string { return Reasons(r.Report) }
+// Error is the sentinel's text, a colon and a newline, then every reason; or only the reasons without a
+// sentinel.
+func (r *Refusal) Error() string {
+	if r.Sentinel == nil {
+		return Reasons(r.Report)
+	}
+	return r.Sentinel.Error() + ":\n" + Reasons(r.Report)
+}
+
+// Unwrap is the sentinel, so errors.Is matches it.
+func (r *Refusal) Unwrap() error { return r.Sentinel }
 
 // Reasons lists every failed check and refused topic of report, one per line.
 func Reasons(report reconcile.Report) string {
@@ -69,6 +85,9 @@ func Reasons(report reconcile.Report) string {
 // a read failure or rogue commit is a plain error.
 func Verify(ctx context.Context, in VerifyInput) (Handoff, error) {
 	report := in.Report
+	report.Preconditions = slices.Clone(report.Preconditions)
+	report.FailFast = slices.Clone(report.FailFast)
+	report.Warnings = slices.Clone(report.Warnings)
 	deps, p, r := in.Deps, in.Policy, in.Reporter
 
 	// Snapshot 1.
@@ -96,7 +115,7 @@ func Verify(ctx context.Context, in VerifyInput) (Handoff, error) {
 			tracing.SetAttributes(ctx, attribute.Int("kcp.groups.in_scope", len(scope.InScopeGroups)))
 		}
 		if scope.Refused() {
-			return &Refusal{Report: report}
+			return &Refusal{Report: report, Sentinel: in.Refused}
 		}
 		return nil
 	}); err != nil {
@@ -130,7 +149,7 @@ func Verify(ctx context.Context, in VerifyInput) (Handoff, error) {
 		splitBrain, _ := reconcile.CheckGroupSplitBrain(inScope, groupStates(listing))
 		if !splitBrain.OK {
 			report.Preconditions = replacePrecondition(report.Preconditions, splitBrain)
-			return &Refusal{Report: report}
+			return &Refusal{Report: report, Sentinel: in.Refused}
 		}
 		return nil
 	}); err != nil {
