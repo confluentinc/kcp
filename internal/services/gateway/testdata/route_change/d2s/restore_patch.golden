@@ -1,0 +1,41 @@
+{
+  "field": "",
+  "route_name": "migration-route",
+  "value": {
+    "endpoint": "kafka-gw.example.com:9092",
+    "name": "migration-route",
+    "rules": {
+      "routing": {
+        "conditions": [
+          {
+            "streamingDomain": "target",
+            "topics": [
+              "orders"
+            ]
+          }
+        ],
+        "coordination": {
+          "group": "target"
+        },
+        "default": "source"
+      }
+    },
+    "security": {
+      "cluster": {
+        "target": {
+          "auth": "passthrough"
+        }
+      }
+    },
+    "streamingDomains": [
+      {
+        "bootstrapServerId": "sasl-scram",
+        "name": "source"
+      },
+      {
+        "bootstrapServerId": "sasl-plain",
+        "name": "target"
+      }
+    ]
+  }
+}

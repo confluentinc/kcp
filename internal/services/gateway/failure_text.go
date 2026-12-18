@@ -81,3 +81,28 @@ func ConvertUnconfirmedWarning(stepFailure error) string {
 func ConvertRestoreFailed(stepFailure, err error) error {
 	return fmt.Errorf("%w; additionally, restoring the static route failed: %w; the Gateway CR may hold the static or the dynamic route. Re-run kcp: it finishes the conversion from either shape", stepFailure, err)
 }
+
+// UnconfirmedDirectSwitchStopped says where a run stopped when a dynamic-to-static
+// switch that moved no group reached the CR but the dynamic route could not be
+// put back.
+const UnconfirmedDirectSwitchStopped = "static route applied but unconfirmed; dynamic route not restored"
+
+// DirectSwitchUnconfirmedWarning is the warning announcing the restore for a
+// dynamic-to-static switch that moved no group and whose static route reached
+// the CR but was never confirmed. A definite rejection is told as such, with
+// the operator's own reason. The restore is safe because consumer groups
+// already coordinate on the destination and no offsets moved.
+func DirectSwitchUnconfirmedWarning(stepFailure error) string {
+	const restoring = "restoring the dynamic route (consumer groups already coordinate on the destination and no offsets moved, so restoring is safe)"
+	var rejected *GatewayRejectedError
+	if errors.As(stepFailure, &rejected) {
+		return stepFailure.Error() + "; Confluent operator rejected the static route (reason: " + rejected.Reason + ") — it never took effect — " + restoring
+	}
+	return stepFailure.Error() + "; the static route reached the Gateway CR but was not confirmed on every Gateway pod — " + restoring
+}
+
+// DirectSwitchRestoreFailed joins a failed restore of the dynamic route onto
+// the direct switch's own failure.
+func DirectSwitchRestoreFailed(stepFailure, err error) error {
+	return fmt.Errorf("%w; additionally, restoring the dynamic route failed: %w; the Gateway CR may hold the static or the dynamic route, so inspect the gateway before re-running", stepFailure, err)
+}

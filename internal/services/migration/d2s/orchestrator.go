@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/confluentinc/kcp/internal/services/gateway"
@@ -25,14 +26,57 @@ type WorkflowStep struct {
 	ToState     string
 }
 
-// canonicalWorkflow is the ordered list of forward transitions Execute walks. abort_fence is a compensating
-// rollback, not a forward step (see EventAbortFence and handleStepFailure).
-var canonicalWorkflow = []WorkflowStep{
+// workflowGroupsMove is the ordered list of forward transitions Execute walks when the plan moves consumer
+// groups (the route coordinates on the source): fence, re-check, copy offsets, then switch. abort_fence is a
+// compensating rollback, not a forward step (see EventAbortFence and handleStepFailure).
+var workflowGroupsMove = []WorkflowStep{
 	{EventInitialize, "initializing route conversion", StateUninitialized, StateInitialized},
 	{EventFence, "fencing route", StateInitialized, StateFenced},
 	{EventVerifyFence, "verifying fence", StateFenced, StateFenceVerified},
 	{EventSyncOffsets, "syncing committed offsets", StateFenceVerified, StateOffsetsSynced},
 	{EventSwitch, "switching route to static", StateOffsetsSynced, StateSwitched},
+}
+
+// workflowDirect is the ordered list of forward transitions Execute walks when the plan moves no group (the
+// route already coordinates on the destination): nothing to fence or copy, so the switch follows initialize.
+var workflowDirect = []WorkflowStep{
+	{EventInitialize, "initializing route conversion", StateUninitialized, StateInitialized},
+	{EventSwitch, "switching route to static", StateInitialized, StateSwitched},
+}
+
+// workflowFor picks the workflow from the plan's one fact, whether groups move. A nil result takes the
+// groups-move workflow, whose initialize refuses it.
+func workflowFor(res *migplan.Result) (steps []WorkflowStep, direct bool) {
+	if res != nil && !res.GroupsMove {
+		return workflowDirect, true
+	}
+	return workflowGroupsMove, false
+}
+
+// transitionTable is the one table covering both workflows, built without the plan: each event's sources
+// are the union of its sources across the workflows (switch: initialized or offsets_synced), plus the
+// abort_fence rollback. onSwitch's guard keeps each run on its own workflow's edge.
+func transitionTable() fsm.Events {
+	var events fsm.Events
+	index := map[string]int{}
+	for _, wf := range [][]WorkflowStep{workflowGroupsMove, workflowDirect} {
+		for _, step := range wf {
+			i, seen := index[step.Event]
+			if !seen {
+				index[step.Event] = len(events)
+				events = append(events, fsm.EventDesc{Name: step.Event, Src: []string{step.FromState}, Dst: step.ToState})
+				continue
+			}
+			if !slices.Contains(events[i].Src, step.FromState) {
+				events[i].Src = append(events[i].Src, step.FromState)
+			}
+		}
+	}
+	return append(events, fsm.EventDesc{
+		Name: EventAbortFence,
+		Src:  []string{StateFenced, StateFenceVerified, StateOffsetsSynced},
+		Dst:  StateInitialized,
+	})
 }
 
 // stepHeaders is the banner Execute prints as it starts each step.
@@ -67,6 +111,9 @@ type D2SOrchestrator struct {
 	fsm      *fsm.FSM
 	actions  *D2SActions
 	reporter *reporter
+
+	// direct is true while Execute walks workflowDirect: the plan moves no group.
+	direct bool
 }
 
 // NewD2SOrchestrator creates the orchestrator. The FSM always starts at uninitialized: there is nothing to
@@ -74,17 +121,7 @@ type D2SOrchestrator struct {
 func NewD2SOrchestrator(config *migrun.MigrationConfig, actions *D2SActions) *D2SOrchestrator {
 	o := &D2SOrchestrator{config: config, actions: actions, reporter: actions.reporter}
 
-	events := make(fsm.Events, 0, len(canonicalWorkflow)+1)
-	for _, step := range canonicalWorkflow {
-		events = append(events, fsm.EventDesc{Name: step.Event, Src: []string{step.FromState}, Dst: step.ToState})
-	}
-	events = append(events, fsm.EventDesc{
-		Name: EventAbortFence,
-		Src:  []string{StateFenced, StateFenceVerified, StateOffsetsSynced},
-		Dst:  StateInitialized,
-	})
-
-	o.fsm = fsm.NewFSM(StateUninitialized, events, fsm.Callbacks{
+	o.fsm = fsm.NewFSM(StateUninitialized, transitionTable(), fsm.Callbacks{
 		"before_event":               o.beforeEventCallback,
 		"after_event":                o.afterEventCallback,
 		"enter_state":                o.enterStateCallback,
@@ -100,7 +137,8 @@ func NewD2SOrchestrator(config *migrun.MigrationConfig, actions *D2SActions) *D2
 }
 
 // Execute runs the whole conversion from uninitialized. res is the reconcile result the caller computed live
-// for this manifest; policy is the conversion's effective policies.
+// for this manifest; policy is the conversion's effective policies. res.GroupsMove picks the workflow:
+// workflowGroupsMove when the run moves consumer groups, else workflowDirect.
 func (o *D2SOrchestrator) Execute(ctx context.Context, res *migplan.Result, policy Policy) (err error) {
 	runAttrs := []attribute.KeyValue{
 		attribute.String("kcp.migration.id", o.config.MigrationId),
@@ -119,8 +157,10 @@ func (o *D2SOrchestrator) Execute(ctx context.Context, res *migplan.Result, poli
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	workflow, direct := workflowFor(res)
+	o.direct = direct
 	params := ExecutionParams{ReconcileResult: res, Policy: policy}
-	for _, step := range canonicalWorkflow {
+	for _, step := range workflow {
 		if header, ok := stepHeaders[step.Event]; ok {
 			o.reporter.section(header)
 		}
@@ -176,8 +216,11 @@ func (o *D2SOrchestrator) Execute(ctx context.Context, res *migplan.Result, poli
 //     cancelled context its patch fails fast and is reported alongside the fence's own failure.
 //
 // A failed compensation is folded into the returned error, which main logs; it is only slog.Debug'd here so
-// the user does not see it twice.
+// the user does not see it twice. A direct run (workflowDirect) is handled by handleDirectStepFailure.
 func (o *D2SOrchestrator) handleStepFailure(ctx context.Context, step WorkflowStep, stepErr error) error {
+	if o.direct {
+		return o.handleDirectStepFailure(ctx, step, stepErr)
+	}
 	stepFailure := fmt.Errorf("failed during %s: %w", step.Description, stepErr)
 
 	// The CR is no longer the one kcp last knew, so no rollback either: every compensation below writes to the
@@ -253,6 +296,68 @@ func (o *D2SOrchestrator) handleStepFailure(ctx context.Context, step WorkflowSt
 		return fmt.Errorf("%w; additionally, removing the fence failed: %w; the route may still block every topic, so inspect the gateway before re-running", stepFailure, abortErr)
 	}
 	return stepFailure
+}
+
+// handleDirectStepFailure maps a failed step of a direct run (no group moves, no fence) to its compensation:
+//   - a changed gateway CR stops the run with no gateway write;
+//   - a switch that reached the CR but was not confirmed (ErrDirectSwitchUnconfirmed) restores the start-of-run
+//     dynamic route. Unlike the groups-move switch this is safe: coordination is already on the destination and
+//     no offsets moved, so the two routes are equivalent for consumer groups, while an unconfirmed static route
+//     may be live but broken;
+//   - a switch that never reached the CR changes nothing: the route is unchanged and still dynamic;
+//   - a cancelled context leaves the world for the next run, since the restore IO cannot run;
+//   - any other failure (initialize) has nothing to undo.
+func (o *D2SOrchestrator) handleDirectStepFailure(ctx context.Context, step WorkflowStep, stepErr error) error {
+	stepFailure := fmt.Errorf("failed during %s: %w", step.Description, stepErr)
+
+	if errors.Is(stepErr, gateway.ErrGatewayChanged) {
+		return o.stopOnGatewayChange(stepFailure, stepErr, directStoppedAt(o.fsm.Current()))
+	}
+	if step.Event != EventSwitch {
+		return stepFailure
+	}
+	if !errors.Is(stepErr, ErrDirectSwitchUnconfirmed) {
+		o.reporter.warn("Switch failed — the static route never reached the Gateway CR, so the route is unchanged and still dynamic; resolve the failure, then re-run to finish the switch")
+		return fmt.Errorf("%w; the route is unchanged and still dynamic", stepFailure)
+	}
+	if ctx.Err() != nil {
+		return stepFailure
+	}
+	return o.restoreAfterUnconfirmedSwitch(ctx, stepFailure)
+}
+
+// restoreAfterUnconfirmedSwitch puts the start-of-run dynamic route back after a direct switch that reached the
+// cluster but could not be confirmed. A failed restore is reported with the switch's own failure.
+func (o *D2SOrchestrator) restoreAfterUnconfirmedSwitch(ctx context.Context, stepFailure error) error {
+	ctx, rollback := tracing.Start(ctx, tracerName, "migration.rollback",
+		attribute.String("kcp.rollback.path", migrun.RollbackPathUnconfirmedSwitch))
+	var rollbackErr error
+	defer func() { tracing.End(rollback, rollbackErr) }()
+
+	o.reporter.warn("%s", gateway.DirectSwitchUnconfirmedWarning(stepFailure))
+	if err := o.actions.restoreDynamicRoute(ctx, o.config); err != nil {
+		rollbackErr = err
+		if errors.Is(err, gateway.ErrGatewayChanged) {
+			return o.stopOnGatewayChange(stepFailure, err, gateway.UnconfirmedDirectSwitchStopped)
+		}
+		slog.Debug("failed to restore the dynamic route after an unconfirmed switch", "error", err)
+		return gateway.DirectSwitchRestoreFailed(stepFailure, err)
+	}
+	o.reporter.Success("Dynamic route restored — traffic unchanged, consumer groups still coordinate on the destination")
+	return stepFailure
+}
+
+// directStoppedAt says where a direct run stopped, for a stop on a changed gateway CR, read from the FSM state
+// the run halted at.
+func directStoppedAt(state string) string {
+	switch state {
+	case StateUninitialized, StateInitialized:
+		return "route not switched"
+	case StateSwitched:
+		return "route switched"
+	default:
+		return "run stopped at state " + state
+	}
 }
 
 // rollbackForbiddenReason is why a failure keeps the fence when reconcile forbade a rollback. A conversion's
@@ -375,7 +480,19 @@ func (o *D2SOrchestrator) onSyncOffsets(ctx context.Context, e *fsm.Event) {
 	}
 }
 
+// onSwitch guards the switch's two sources against the plan: from initialized only when no group moves (the
+// direct workflow), from offsets_synced only when groups move (after the fence and the offset copy).
 func (o *D2SOrchestrator) onSwitch(ctx context.Context, e *fsm.Event) {
+	res := execParamsFromEvent(e).ReconcileResult
+	groupsMove := res != nil && res.GroupsMove
+	switch {
+	case e.Src == StateInitialized && groupsMove:
+		e.Cancel(errors.New("refusing to switch from initialized: the plan says consumer groups move, so the route must be fenced and their offsets synced first"))
+		return
+	case e.Src == StateOffsetsSynced && !groupsMove:
+		e.Cancel(errors.New("refusing to switch from offsets_synced: the plan says no group moves, so the switch follows initialize directly"))
+		return
+	}
 	if err := o.actions.Switch(ctx, o.config); err != nil {
 		e.Cancel(err)
 	}
