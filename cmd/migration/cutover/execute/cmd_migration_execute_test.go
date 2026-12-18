@@ -712,10 +712,12 @@ func TestExecute_DryRun_FailsAtReconcile(t *testing.T) {
 // first thing either state machine's branch does, so zero builds means no
 // state machine ran.
 type serviceBuilds struct {
-	offsets, gateway, clusterLink, convert int
+	offsets, gateway, clusterLink, convert, groupSync int
 }
 
-func (b *serviceBuilds) total() int { return b.offsets + b.gateway + b.clusterLink + b.convert }
+func (b *serviceBuilds) total() int {
+	return b.offsets + b.gateway + b.clusterLink + b.convert + b.groupSync
+}
 
 // countingDeps wraps base so every service build is counted in b.
 func countingDeps(base executorDependencies, b *serviceBuilds) executorDependencies {
@@ -737,6 +739,12 @@ func countingDeps(base executorDependencies, b *serviceBuilds) executorDependenc
 		counted.convert = func(g *manifest.GatewayMigration, gw *gateway.K8sService) (convertServices, error) {
 			b.convert++
 			return base.convert(g, gw)
+		}
+	}
+	if base.groupSync != nil {
+		counted.groupSync = func(g *manifest.GatewayMigration, gw *gateway.K8sService) (groupSyncServices, error) {
+			b.groupSync++
+			return base.groupSync(g, gw)
 		}
 	}
 	return counted

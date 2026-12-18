@@ -63,9 +63,9 @@ func ReconcileStaticToDynamic(in ReconcileInput, gw *GatewayConfig, offsetSyncEn
 // reads beyond the route: the cluster link's mirrors (the topics a group may
 // commit on once the route coordinates on the destination), every topic on
 // each cluster, and the consumer-group facts (GroupFacts). Enabled says the
-// caller gathered them; the engine sets it exactly in destination mode. With
-// Enabled false, or in source mode, none of it is read and no group or
-// credential check runs.
+// caller gathered them; the engine sets it exactly in destination mode. In
+// source mode none of it is read and no group or credential check runs; in
+// destination mode Enabled false refuses (ToDynamicGroupFactsReadCheckName).
 type ToDynamicLinkFacts struct {
 	Mirrors                    []LinkMirror
 	SourceTopics, TargetTopics []string
@@ -241,15 +241,22 @@ func reconcileStaticToDynamic(in ReconcileInput, gw *GatewayConfig, offsetSyncEn
 	}}
 }
 
+// ToDynamicGroupFactsReadCheckName names the precondition a destination-mode
+// conversion fails when its caller did not read the link and group facts.
+const ToDynamicGroupFactsReadCheckName = "cluster link and consumer-group facts were read"
+
 // toDynamicGroupChecks adds a destination-mode conversion's group checks to
-// report, when link carries them (Enabled): the five credential checks
-// (ConvertCredentialChecks), then, only if they pass, the group rule over the
-// link's mirrors with the s2d wording, the split-brain and share-clash checks
-// (CheckGroupScope with ToDynamic), and the warning about unmirrored topics no
-// group commits on. A credential refusal returns before the group rule: the
-// listings it reads may be partial.
+// report: the five credential checks (ConvertCredentialChecks), then, only if
+// they pass, the group rule over the link's mirrors with the s2d wording, the
+// split-brain and share-clash checks (CheckGroupScope with ToDynamic), and the
+// warning about unmirrored topics no group commits on. A credential refusal
+// returns before the group rule: the listings it reads may be partial. When
+// link does not carry the facts (Enabled false) it fails closed: the plan
+// moves groups, so it must never pass without the checks that scope them.
 func toDynamicGroupChecks(report *Report, link ToDynamicLinkFacts) {
 	if !link.Enabled {
+		report.Preconditions = append(report.Preconditions, fail(ToDynamicGroupFactsReadCheckName,
+			"consumerGroupCoordination is destination, so the conversion moves consumer groups, but the cluster link and consumer-group facts were not read: kcp cannot check which groups move"))
 		return
 	}
 	report.Preconditions = append(report.Preconditions, ConvertCredentialChecks(link.Groups)...)

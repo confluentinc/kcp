@@ -602,7 +602,7 @@ func TestReconcileToDynamic_AlreadyDynamicOtherCoordination_Refuses(t *testing.T
 // the fence.
 func TestReconcileToDynamic_OwnStaticFence_ResumesInDestinationMode(t *testing.T) {
 	gw := s2dGateway(t, func(_, r map[string]any) { r["fence"] = kcpStaticFence() })
-	plan := ReconcileStaticToDynamic(toDynamicInput(CoordinationDestination), gw, false, ClusterIDs{}, nil, "", ToDynamicLinkFacts{})
+	plan := destPlan(gw, destLink(nil))
 	if plan.Report.Refused() || plan.Artifacts == nil || plan.NothingToDo || !plan.Report.ConvertToDynamic {
 		t.Fatalf("expected a feasible plan, failed: %v (%+v)", failedNames(plan.Report), plan.Report.Preconditions)
 	}
@@ -995,4 +995,30 @@ func hasPassed(r Report, name string) bool {
 		}
 	}
 	return false
+}
+
+// TestReconcileToDynamic_Destination_LinkFactsNotReadRefuses: a destination-mode plan moves consumer groups, so
+// it must never skip the group checks because its caller did not read the link and group facts (Enabled false):
+// it refuses, failing closed. Source mode reads none of them and is unchanged.
+func TestReconcileToDynamic_Destination_LinkFactsNotReadRefuses(t *testing.T) {
+	plan := ReconcileStaticToDynamic(toDynamicInput(CoordinationDestination), s2dGateway(t, nil), false, ClusterIDs{}, nil, "", ToDynamicLinkFacts{})
+	if !plan.Report.Refused() || plan.Artifacts != nil || plan.GroupsMove {
+		t.Fatalf("expected a refusal, got %+v", plan)
+	}
+	if got := failedNames(plan.Report); len(got) != 1 || got[0] != ToDynamicGroupFactsReadCheckName {
+		t.Fatalf("failed checks = %v, want only %q", got, ToDynamicGroupFactsReadCheckName)
+	}
+	if d := failedDetail(t, plan.Report, ToDynamicGroupFactsReadCheckName); !strings.Contains(d, "consumerGroupCoordination is destination") {
+		t.Errorf("detail = %q", d)
+	}
+
+	source := ReconcileStaticToDynamic(toDynamicInput(CoordinationSource), s2dGateway(t, nil), false, ClusterIDs{}, nil, "", ToDynamicLinkFacts{})
+	if source.Report.Refused() {
+		t.Fatalf("source mode must not need link facts, failed: %v", failedNames(source.Report))
+	}
+	for _, pc := range source.Report.Preconditions {
+		if pc.Name == ToDynamicGroupFactsReadCheckName {
+			t.Errorf("source mode ran %q", pc.Name)
+		}
+	}
 }

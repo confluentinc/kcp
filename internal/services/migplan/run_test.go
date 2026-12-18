@@ -544,3 +544,40 @@ func TestOffsetSyncWorkers_StaticToDynamic(t *testing.T) {
 	g.Spec.StaticToDynamicConversion.Policies.OffsetSyncConcurrency = 3
 	assert.Equal(t, 3, offsetSyncWorkers(g), "reconcile reads committed topics with the s2d policy's workers")
 }
+
+// A destination-mode static-to-dynamic Reconcile wires its staged-secret check over a gateway service: the
+// injected one when given, else one it builds from the manifest's kubeconfig; an injected secret checker means
+// none is built. The manifest has no target Kafka, so once wired the provider build fails the same way every
+// time; only the unwired branch reaches the unresolvable kubeconfig.
+func TestReconcile_S2DDestination_WiresTheSecretCheckOverTheRunsGatewayService(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	g := gm("migration-route", "cc", nil)
+	asS2DConversion(g)
+	g.Spec.StaticToDynamicConversion.ConsumerGroupCoordination = manifest.CoordinationDestination
+	g.Spec.Gateway.Kubeconfig = "~/kube"
+	g.Spec.Gateway.Namespace = "confluent"
+	g.Spec.Gateway.CrName = "my-gateway"
+	const providersErr = "spec.target.kafka: required"
+
+	t.Run("nothing injected builds a service", func(t *testing.T) {
+		_, err := Reconcile(context.Background(), g, WithOutput(io.Discard))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "spec.gateway.kubeconfig", "the unwired secret check builds a service from the kubeconfig")
+	})
+	t.Run("an injected service is used and none is built", func(t *testing.T) {
+		_, err := Reconcile(context.Background(), g, WithGatewayService(gateway.NewK8sService("")), WithOutput(io.Discard))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), providersErr)
+		assert.NotContains(t, err.Error(), "spec.gateway.kubeconfig")
+	})
+	t.Run("an injected secret checker builds no service", func(t *testing.T) {
+		_, err := Reconcile(context.Background(), g,
+			WithSecretExistenceChecker(&fakeSecretChecker{}),
+			WithGatewaySource(NewGatewayFile(s2dFixture, "migration-route")),
+			WithOutput(io.Discard))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), providersErr)
+		assert.NotContains(t, err.Error(), "spec.gateway.kubeconfig")
+	})
+}
