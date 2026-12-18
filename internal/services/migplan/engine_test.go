@@ -1025,3 +1025,162 @@ func TestEngineRun_StaticToDynamicSpansItsFacts(t *testing.T) {
 	children := tracingtest.Children(spans, tracingtest.Find(t, spans, "migplan.reconcile"))
 	assert.Equal(t, []string{"migplan.gather_facts"}, tracingtest.Names(children))
 }
+
+// forbiddenGroupLister fails the test on any call: a source-mode
+// static-to-dynamic conversion moves no group, so it reads no group fact.
+type forbiddenGroupLister struct{ t *testing.T }
+
+func (f *forbiddenGroupLister) fail(what string) {
+	f.t.Helper()
+	f.t.Fatalf("a source-mode static-to-dynamic conversion must not call %s", what)
+}
+func (f *forbiddenGroupLister) ListGroups(context.Context) ([]types.ConsumerGroupListing, error) {
+	f.fail("ListGroups")
+	return nil, nil
+}
+func (f *forbiddenGroupLister) CommittedTopics(context.Context, []string) (map[string][]string, error) {
+	f.fail("CommittedTopics")
+	return nil, nil
+}
+func (f *forbiddenGroupLister) CanDescribeAnyGroup(context.Context) (bool, error) {
+	f.fail("CanDescribeAnyGroup")
+	return false, nil
+}
+func (f *forbiddenGroupLister) CanDescribeAnyTopic(context.Context) (bool, error) {
+	f.fail("CanDescribeAnyTopic")
+	return false, nil
+}
+func (f *forbiddenGroupLister) CanCommitAnyOffsets(context.Context) (bool, error) {
+	f.fail("CanCommitAnyOffsets")
+	return false, nil
+}
+func (f *forbiddenGroupLister) PartitionCounts(context.Context, []string) (map[string]int, error) {
+	f.fail("PartitionCounts")
+	return nil, nil
+}
+
+// TestReconcileToDynamic_SourceMode_ReadsNoGroupFacts: with group listers
+// wired, a source-mode static-to-dynamic conversion still reads exactly what
+// it reads today: no group fact, no topic list, no mirror listing.
+func TestReconcileToDynamic_SourceMode_ReadsNoGroupFacts(t *testing.T) {
+	for _, c := range []reconcile.Coordination{"", reconcile.CoordinationSource} {
+		t.Run(string(c), func(t *testing.T) {
+			link := &fakeLink{ls: &LinkStatus{}}
+			eng := s2dEngine(t, link, &fakeSecretChecker{}).
+				WithGroupListers(&forbiddenGroupLister{t: t}, &forbiddenGroupLister{t: t})
+			in := s2dIn
+			in.Coordination = c
+			plan, err := eng.Run(context.Background(), in)
+			require.NoError(t, err)
+			require.False(t, plan.Report.Refused(), "%+v", plan.Report.Preconditions)
+			assert.False(t, plan.GroupsMove)
+			assert.Zero(t, link.statusCalls, "source mode must not read the link's mirror topics")
+			assert.Equal(t, 1, link.metadataCalls)
+		})
+	}
+}
+
+// s2dDestIn is s2dIn declaring destination coordination.
+var s2dDestIn = func() reconcile.ReconcileInput {
+	in := s2dIn
+	in.Coordination = reconcile.CoordinationDestination
+	return in
+}()
+
+// s2dDestEngine is a destination-mode s2d engine over the s2d fixture: orders
+// is mirrored on the link, payments is a source topic with no mirror.
+func s2dDestEngine(link *fakeLink, secrets *fakeSecretChecker, src, tgt GroupLister) *ReconciliationEngine {
+	return NewReconciliationEngine(NewGatewayFile(s2dFixture, "migration-route"),
+		&fakeLister{topics: []string{"orders", "payments"}},
+		&fakeLister{topics: []string{"orders"}},
+		link, secrets).WithGroupListers(src, tgt)
+}
+
+func s2dDestLink() *fakeLink {
+	return &fakeLink{ls: &LinkStatus{
+		Mirrors:     map[string]reconcile.MirrorState{"orders": reconcile.MirrorActive},
+		LinkMirrors: []reconcile.LinkMirror{{SourceTopic: "orders", MirrorTopic: "orders", State: reconcile.MirrorActive, Status: "ACTIVE"}},
+	}}
+}
+
+// TestEngineRun_StaticToDynamicDestination_GathersGroupFacts: destination mode
+// reads the conversion's facts (topics, mirrors, probes, destination groups)
+// and the source groups' committed topics, and the plan moves groups.
+func TestEngineRun_StaticToDynamicDestination_GathersGroupFacts(t *testing.T) {
+	src := &fakeGroupLister{
+		groups:  []types.ConsumerGroupListing{{GroupID: "orders-app"}},
+		tracked: map[string][]string{"orders-app": {"orders"}},
+	}
+	tgt := &fakeGroupLister{}
+	link, secrets := s2dDestLink(), &fakeSecretChecker{}
+
+	plan, err := s2dDestEngine(link, secrets, src, tgt).Run(context.Background(), s2dDestIn)
+	require.NoError(t, err)
+	require.False(t, plan.Report.Refused(), "%+v", plan.Report.Preconditions)
+	assert.True(t, plan.GroupsMove)
+	require.NotNil(t, plan.Artifacts)
+	assert.NotEmpty(t, plan.Artifacts.FenceRules)
+	assert.NotEmpty(t, plan.GatewayYAML)
+	assert.Equal(t, 1, link.statusCalls, "destination mode reads the link's mirrors")
+	assert.Equal(t, 1, src.calls)
+	assert.Equal(t, 1, src.trackedN)
+	assert.Equal(t, 1, tgt.calls)
+	assert.Zero(t, tgt.trackedN, "committed topics are read on the source only")
+	assert.NotNil(t, secrets.calledWith, "a static route's staged secrets are still checked")
+	var warned bool
+	for _, w := range plan.Report.Warnings {
+		warned = warned || strings.Contains(w, "payments")
+	}
+	assert.True(t, warned, "the unmirrored payments topic is warned about: %q", plan.Report.Warnings)
+}
+
+// TestEngineRun_StaticToDynamicDestination_RefusesAnOffLinkCommit: the source
+// groups' committed topics reach the group rule.
+func TestEngineRun_StaticToDynamicDestination_RefusesAnOffLinkCommit(t *testing.T) {
+	src := &fakeGroupLister{
+		groups:  []types.ConsumerGroupListing{{GroupID: "mixed-app"}},
+		tracked: map[string][]string{"mixed-app": {"orders", "payments"}},
+	}
+	plan, err := s2dDestEngine(s2dDestLink(), &fakeSecretChecker{}, src, &fakeGroupLister{}).Run(context.Background(), s2dDestIn)
+	require.NoError(t, err)
+	require.True(t, plan.Report.Refused())
+	var detail string
+	for _, p := range plan.Report.Preconditions {
+		if p.Name == reconcile.GroupScopeCheckName && !p.OK {
+			detail = p.Detail
+		}
+	}
+	assert.Contains(t, detail, "mixed-app (payments)")
+}
+
+// TestEngineRun_StaticToDynamicDestination_SkipsSourceGroupReadsWhenAProbeDenied:
+// as for d2s, a denied DESCRIBE probe refuses before the source groups are
+// listed, so a filtered credential cannot turn the refusal into an error.
+func TestEngineRun_StaticToDynamicDestination_SkipsSourceGroupReadsWhenAProbeDenied(t *testing.T) {
+	boom := errors.New("GROUP_AUTHORIZATION_FAILED")
+	src := &fakeGroupLister{denied: true, err: boom, trackedErr: boom}
+	plan, err := s2dDestEngine(s2dDestLink(), &fakeSecretChecker{}, src, &fakeGroupLister{}).Run(context.Background(), s2dDestIn)
+	require.NoError(t, err)
+	assert.Zero(t, src.calls)
+	assert.Zero(t, src.trackedN)
+	require.True(t, plan.Report.Refused())
+}
+
+func TestEngineRun_StaticToDynamicDestination_WithoutGroupListersIsAnError(t *testing.T) {
+	eng := NewReconciliationEngine(NewGatewayFile(s2dFixture, "migration-route"),
+		&fakeLister{}, &fakeLister{}, s2dDestLink(), &fakeSecretChecker{})
+	_, err := eng.Run(context.Background(), s2dDestIn)
+	require.Error(t, err)
+}
+
+func TestEngineRun_StaticToDynamicDestination_Spans(t *testing.T) {
+	rec := tracingtest.Install(t)
+	src := &fakeGroupLister{groups: []types.ConsumerGroupListing{{GroupID: "a"}}, tracked: map[string][]string{"a": {"orders"}}}
+	ctx, parent := tracing.Start(context.Background(), "test", "migplan.reconcile")
+	_, err := s2dDestEngine(s2dDestLink(), &fakeSecretChecker{}, src, &fakeGroupLister{}).Run(ctx, s2dDestIn)
+	parent.End()
+	require.NoError(t, err)
+	spans := tracingtest.Spans(rec)
+	children := tracingtest.Children(spans, tracingtest.Find(t, spans, "migplan.reconcile"))
+	assert.Equal(t, []string{"migplan.gather_facts", "groupoffsets.list_groups", "migplan.committed_topics"}, tracingtest.Names(children))
+}

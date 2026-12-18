@@ -557,3 +557,26 @@ func TestCheckLinkScope_SkipGroupChecksRunsOnlyTheTopicChecks(t *testing.T) {
 		t.Error("an unpromoted link topic must still refuse with the group checks skipped")
 	}
 }
+
+// TestCheckGroupScope_ToDynamicPrefixedMirrorIsNotMirrored: under the s2d
+// rule a mirror renamed by cluster.link.prefix does not hold the topic under
+// the name clients commit on, so a group committing on it refuses; the
+// dynamic-to-static rule still counts it as a link topic.
+func TestCheckGroupScope_ToDynamicPrefixedMirrorIsNotMirrored(t *testing.T) {
+	in := GroupScopeInput{
+		Mirrors:         []LinkMirror{{SourceTopic: "orders", MirrorTopic: "src.orders", State: MirrorActive}},
+		SourceTopics:    []string{"orders"},
+		CommittedTopics: map[string][]string{"orders-app": {"orders"}},
+	}
+	if s := CheckGroupScope(in); s.Refused() {
+		t.Fatalf("dynamic-to-static rule refused: %+v", s.Preconditions)
+	}
+	in.ToDynamic = true
+	s := CheckGroupScope(in)
+	if !s.Refused() || len(s.Preconditions) != 1 || s.Preconditions[0].Name != GroupScopeCheckName {
+		t.Fatalf("s2d rule = %+v, want the group-scope refusal", s.Preconditions)
+	}
+	if !strings.Contains(s.Preconditions[0].Detail, "orders-app (orders)") {
+		t.Errorf("detail = %q", s.Preconditions[0].Detail)
+	}
+}

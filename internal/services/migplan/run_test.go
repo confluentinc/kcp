@@ -517,3 +517,30 @@ func TestBuildReconcileInput_StaticToDynamicCarriesCoordination(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, reconcile.CoordinationDestination, in.Coordination)
 }
+
+// TestNeedsGroupListers: Reconcile wires consumer-group listers (through
+// buildConvertProviders) for a dynamic-to-static conversion and for a
+// destination-mode static-to-dynamic conversion only.
+func TestNeedsGroupListers(t *testing.T) {
+	cases := []struct {
+		in   reconcile.ReconcileInput
+		want bool
+	}{
+		{reconcile.ReconcileInput{Type: reconcile.TypeDynamicToStatic}, true},
+		{reconcile.ReconcileInput{Type: reconcile.TypeStaticToDynamic, Coordination: reconcile.CoordinationDestination}, true},
+		{reconcile.ReconcileInput{Type: reconcile.TypeStaticToDynamic, Coordination: reconcile.CoordinationSource}, false},
+		{reconcile.ReconcileInput{Type: reconcile.TypeStaticToDynamic}, false},
+		{reconcile.ReconcileInput{Type: reconcile.TypeDynamic, Coordination: reconcile.CoordinationDestination}, false},
+		{reconcile.ReconcileInput{Type: reconcile.TypeStatic}, false},
+	}
+	for _, tc := range cases {
+		assert.Equal(t, tc.want, needsGroupListers(tc.in), "%s/%q", tc.in.Type, tc.in.Coordination)
+	}
+}
+
+func TestOffsetSyncWorkers_StaticToDynamic(t *testing.T) {
+	g := gm("migration-route", "cc", nil)
+	asS2DConversion(g)
+	g.Spec.StaticToDynamicConversion.Policies.OffsetSyncConcurrency = 3
+	assert.Equal(t, 3, offsetSyncWorkers(g), "reconcile reads committed topics with the s2d policy's workers")
+}

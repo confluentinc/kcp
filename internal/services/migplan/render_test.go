@@ -427,3 +427,28 @@ func TestRender_DestinationCoordinationLine(t *testing.T) {
 		t.Errorf("source mode must not print a coordination line; got:\n%s", out)
 	}
 }
+
+// TestRenderReport_ToDynamic_Destination: a destination-mode static-to-dynamic
+// plan states its coordination and that group offsets are copied (R21), and
+// shows its warnings; source mode keeps today's footer (TestRenderReport_ToDynamic).
+func TestRenderReport_ToDynamic_Destination(t *testing.T) {
+	color.NoColor = true
+	r := reconcile.Report{
+		Preconditions:    []reconcile.PreconditionResult{{Name: "route is static on the source domain", OK: true}},
+		ConvertToDynamic: true,
+		Coordination:     reconcile.CoordinationDestination,
+		Warnings:         []string{"topic(s) payments are not mirrored on the cluster link"},
+	}
+	var buf bytes.Buffer
+	RenderReport(&buf, r, RenderView{Route: "migration-route", TargetDomain: "cc", ArtifactNote: "plan ready", ToDynamic: true})
+	out := buf.String()
+	for _, want := range []string{
+		"\nCoordination: destination\n",
+		"Plan: fence, group offsets to the destination, route to dynamic on its source  (plan ready)",
+		"[WARN] topic(s) payments are not mirrored on the cluster link",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q; got:\n%s", want, out)
+		}
+	}
+}

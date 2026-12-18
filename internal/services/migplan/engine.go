@@ -194,11 +194,16 @@ func (e *ReconciliationEngine) sourceCommittedTopics(ctx context.Context) (map[s
 	return tracked, nil
 }
 
-// runStaticToDynamic reconciles a static-to-dynamic route conversion. Nothing
-// moves, so it reads only the gateway CR, the link's offset-sync setting and
-// source cluster id, the two cluster ids and, for a static route, the staged
-// auth secrets: no topic list, consumer group, probe or partition count.
+// runStaticToDynamic reconciles a static-to-dynamic route conversion. In
+// source mode nothing moves, so it reads only the gateway CR, the link's
+// offset-sync setting and source cluster id, the two cluster ids and, for a
+// static route, the staged auth secrets: no topic list, consumer group, probe
+// or partition count. Destination mode moves consumer groups, so it reads the
+// conversion's facts as runConvert does (runStaticToDynamicDestination).
 func (e *ReconciliationEngine) runStaticToDynamic(ctx context.Context, in reconcile.ReconcileInput) (*reconcile.Plan, error) {
+	if in.Coordination == reconcile.CoordinationDestination {
+		return e.runStaticToDynamicDestination(ctx, in)
+	}
 	gatherCtx, span := tracing.Start(ctx, tracerName, "migplan.gather_facts")
 	gw, link, ids, missingSecrets, secretCheckSkipped, err := e.gatherStaticToDynamicFacts(gatherCtx, in)
 	tracing.End(span, err)
@@ -206,14 +211,50 @@ func (e *ReconciliationEngine) runStaticToDynamic(ctx context.Context, in reconc
 		return nil, err
 	}
 
-	plan := reconcile.ReconcileStaticToDynamic(in, gw, link.OffsetSyncEnabled, ids, missingSecrets, secretCheckSkipped)
-	// As in Run: a skipped secret check is surfaced as a warning too.
+	plan := reconcile.ReconcileStaticToDynamic(in, gw, link.OffsetSyncEnabled, ids, missingSecrets, secretCheckSkipped, reconcile.ToDynamicLinkFacts{})
+	return finishStaticToDynamic(plan, gw, secretCheckSkipped), nil
+}
+
+// runStaticToDynamicDestination reconciles a destination-mode static-to-dynamic
+// conversion: it reads the conversion's facts (GatherConvertFacts, as d2s
+// does) and the staged auth secrets, then lists every source group and fetches
+// the topics each has committed on, and hands them to the core's group checks.
+// The source group reads are skipped when a DESCRIBE probe denied, as in
+// runConvert: the core refuses on the probe before it reads them.
+func (e *ReconciliationEngine) runStaticToDynamicDestination(ctx context.Context, in reconcile.ReconcileInput) (*reconcile.Plan, error) {
+	gatherCtx, span := tracing.Start(ctx, tracerName, "migplan.gather_facts")
+	facts, missingSecrets, secretCheckSkipped, err := e.gatherStaticToDynamicDestinationFacts(gatherCtx, in)
+	tracing.End(span, err)
+	if err != nil {
+		return nil, err
+	}
+	var tracked map[string][]string
+	if facts.describeAllowed() {
+		if tracked, err = e.sourceCommittedTopics(ctx); err != nil {
+			return nil, err
+		}
+	}
+
+	plan := reconcile.ReconcileStaticToDynamic(in, facts.Gateway, facts.Link.OffsetSyncEnabled, facts.IDs, missingSecrets, secretCheckSkipped,
+		reconcile.ToDynamicLinkFacts{
+			Mirrors:      facts.Link.LinkMirrors,
+			SourceTopics: facts.SourceTopics,
+			TargetTopics: facts.TargetTopics,
+			Groups:       facts.GroupFacts(tracked),
+			Enabled:      true,
+		})
+	return finishStaticToDynamic(plan, facts.Gateway, secretCheckSkipped), nil
+}
+
+// finishStaticToDynamic surfaces a skipped secret check as a warning too (as
+// in Run) and carries the CR the plan was computed against.
+func finishStaticToDynamic(plan *reconcile.Plan, gw *reconcile.GatewayConfig, secretCheckSkipped string) *reconcile.Plan {
 	if secretCheckSkipped != "" {
 		plan.Report.Warnings = append(plan.Report.Warnings, secretCheckSkipped)
 	}
 	plan.GatewayYAML = gw.RawYAML
 	plan.GatewayGeneration = gw.Generation
-	return plan, nil
+	return plan
 }
 
 func (e *ReconciliationEngine) gatherStaticToDynamicFacts(ctx context.Context, in reconcile.ReconcileInput) (gw *reconcile.GatewayConfig, link *LinkStatus, ids reconcile.ClusterIDs, missingSecrets []string, secretCheckSkipped string, err error) {
@@ -232,12 +273,39 @@ func (e *ReconciliationEngine) gatherStaticToDynamicFacts(ctx context.Context, i
 		return nil, nil, ids, nil, "", fmt.Errorf("reading target cluster id: %w", err)
 	}
 	ids = reconcile.ClusterIDs{Source: srcID, Target: tgtID, LinkSource: link.SourceClusterID}
-	if gw != nil && gw.Route != nil && gw.Route.Mode == reconcile.RouteModeStatic {
-		if names := reconcile.ResolveStagedSecretNames(gw, in.TargetDomain); len(names) > 0 {
-			if missingSecrets, secretCheckSkipped, err = e.secrets.MissingSecrets(ctx, names); err != nil {
-				return nil, nil, ids, nil, "", fmt.Errorf("checking staged auth secrets: %w", err)
-			}
-		}
+	if missingSecrets, secretCheckSkipped, err = e.stagedSecrets(ctx, gw, in); err != nil {
+		return nil, nil, ids, nil, "", err
 	}
 	return gw, link, ids, missingSecrets, secretCheckSkipped, nil
+}
+
+// gatherStaticToDynamicDestinationFacts reads a destination-mode conversion's
+// facts through GatherConvertFacts (its single gateway read included) and the
+// staged auth secrets of the CR it read.
+func (e *ReconciliationEngine) gatherStaticToDynamicDestinationFacts(ctx context.Context, in reconcile.ReconcileInput) (*ConvertFacts, []string, string, error) {
+	facts, err := GatherConvertFacts(ctx, e.convertProviders())
+	if err != nil {
+		return nil, nil, "", err
+	}
+	missing, skipped, err := e.stagedSecrets(ctx, facts.Gateway, in)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	return facts, missing, skipped, nil
+}
+
+// stagedSecrets checks, for a static route, that every secret the target
+// domain's staged auth references exists; nothing is read otherwise.
+func (e *ReconciliationEngine) stagedSecrets(ctx context.Context, gw *reconcile.GatewayConfig, in reconcile.ReconcileInput) (missing []string, skipped string, err error) {
+	if gw == nil || gw.Route == nil || gw.Route.Mode != reconcile.RouteModeStatic {
+		return nil, "", nil
+	}
+	names := reconcile.ResolveStagedSecretNames(gw, in.TargetDomain)
+	if len(names) == 0 {
+		return nil, "", nil
+	}
+	if missing, skipped, err = e.secrets.MissingSecrets(ctx, names); err != nil {
+		return nil, "", fmt.Errorf("checking staged auth secrets: %w", err)
+	}
+	return missing, skipped, nil
 }

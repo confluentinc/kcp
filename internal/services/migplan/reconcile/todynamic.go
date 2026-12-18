@@ -35,20 +35,72 @@ const (
 // in.Coordination (the manifest's consumerGroupCoordination; empty means
 // source) picks the domain the converted route coordinates on. In destination
 // mode kcp's own static fence on the route is an earlier run interrupted
-// between its fence and its convert: the plan resumes from it (FencedAtStart)
-// and its restore route is the static route without that fence. In source
-// mode, which has no fence step, the fence is refused like any other.
+// between its fence and its convert: the plan resumes from it (FencedAtStart).
+// In source mode, which has no fence step, the fence is refused like any other.
+//
+// Destination mode moves consumer groups (Plan.GroupsMove): the run fences the
+// static route, copies group offsets to the destination, then converts. With
+// link.Enabled the plan also runs the credential checks
+// (ConvertCredentialChecks) and, if they pass, the group rule over the link's
+// mirrors with the split-brain and share-clash checks (CheckGroupScope with
+// ToDynamic): a group with any commit on a topic not mirrored on the link
+// refuses, and unmirrored topics no group commits on are a warning. Its
+// artifacts add kcp's static fence fragment (BuildFenceFragment); the unfence
+// and the restore route are both the start route without a fence, whole
+// (BuildRollbackFenceRoute). Source mode reads none of link and its plan is
+// unchanged.
 //
 // A dynamic route that is exactly kcp's starting shape with the declared
 // coordination is a completed conversion: nothing to do. The same shape
 // coordinating on the other domain is refused: kcp never moves coordination
 // on a dynamic route. Any other dynamic route is refused: kcp does not rewrite
 // a dynamic route it did not produce.
-func ReconcileStaticToDynamic(in ReconcileInput, gw *GatewayConfig, offsetSyncEnabled bool, ids ClusterIDs, missingSecrets []string, secretCheckSkipped string) *Plan {
-	return applyGatewaySync(reconcileStaticToDynamic(in, gw, offsetSyncEnabled, ids, missingSecrets, secretCheckSkipped), gw)
+func ReconcileStaticToDynamic(in ReconcileInput, gw *GatewayConfig, offsetSyncEnabled bool, ids ClusterIDs, missingSecrets []string, secretCheckSkipped string, link ToDynamicLinkFacts) *Plan {
+	return applyGatewaySync(reconcileStaticToDynamic(in, gw, offsetSyncEnabled, ids, missingSecrets, secretCheckSkipped, link), gw)
 }
 
-func reconcileStaticToDynamic(in ReconcileInput, gw *GatewayConfig, offsetSyncEnabled bool, ids ClusterIDs, missingSecrets []string, secretCheckSkipped string) *Plan {
+// ToDynamicLinkFacts is what a destination-mode static-to-dynamic conversion
+// reads beyond the route: the cluster link's mirrors (the topics a group may
+// commit on once the route coordinates on the destination), every topic on
+// each cluster, and the consumer-group facts (GroupFacts). Enabled says the
+// caller gathered them; the engine sets it exactly in destination mode. With
+// Enabled false, or in source mode, none of it is read and no group or
+// credential check runs.
+type ToDynamicLinkFacts struct {
+	Mirrors                    []LinkMirror
+	SourceTopics, TargetTopics []string
+	Groups                     GroupFacts
+	Enabled                    bool
+}
+
+// toDynamicFenceCheckedName names CheckToDynamicFenced's fence check.
+const toDynamicFenceCheckedName = "route carries kcp's static fence"
+
+// CheckToDynamicFenced re-checks the route after a destination-mode
+// conversion's fence step: it must still exist, still be static on its source
+// domain, and still carry kcp's static fence (BuildFenceFragment). Every later
+// check of verify_fence assumes the fence is up. A missing route or a route
+// that is no longer static is reported alone, since the rest cannot be read.
+func CheckToDynamicFenced(in ReconcileInput, gw *GatewayConfig) []PreconditionResult {
+	if gw == nil || gw.Route == nil || gw.Route.Name != in.Route {
+		return []PreconditionResult{fail("route exists", fmt.Sprintf("route %q not found in the gateway CR", in.Route))}
+	}
+	rc := gw.Route
+	if rc.Mode != RouteModeStatic {
+		return []PreconditionResult{fail(toDynamicSourceCheckName, fmt.Sprintf(
+			"route %q is %q; after the fence step it must still be the static route on its source", rc.Name, rc.Mode))}
+	}
+	sourceCheck, _, _ := staticSourceCheck(rc, in.TargetDomain)
+	fenceCheck := pass(toDynamicFenceCheckedName)
+	if !hasKcpStaticFence(rc.Raw) {
+		fenceCheck = fail(toDynamicFenceCheckedName, fmt.Sprintf(
+			"route %q no longer carries kcp's fence (scope %s, errorCode %s): it was removed or changed after the fence step",
+			rc.Name, staticFenceScope, staticFenceErrorCode))
+	}
+	return []PreconditionResult{sourceCheck, fenceCheck}
+}
+
+func reconcileStaticToDynamic(in ReconcileInput, gw *GatewayConfig, offsetSyncEnabled bool, ids ClusterIDs, missingSecrets []string, secretCheckSkipped string, link ToDynamicLinkFacts) *Plan {
 	report := Report{}
 	refused := func() *Plan { return &Plan{Report: report, Mode: ModeConvertToDynamic} }
 
@@ -97,6 +149,12 @@ func reconcileStaticToDynamic(in ReconcileInput, gw *GatewayConfig, offsetSyncEn
 	// Only a destination-mode run fences the static route, so only there is
 	// kcp's own fence an interrupted run of this conversion to resume.
 	fencedAtStart := coordination == CoordinationDestination && hasKcpStaticFence(rc.Raw)
+	// A destination-mode run moves consumer-group coordination: it fences the
+	// static route, copies group offsets to the destination, then converts.
+	groupsMove := coordination == CoordinationDestination
+	if groupsMove {
+		report.Coordination = CoordinationDestination
+	}
 
 	targetCheck, targetID := targetDomainBootstrapCheck(in, gw)
 	report.Preconditions = append(report.Preconditions,
@@ -120,15 +178,24 @@ func reconcileStaticToDynamic(in ReconcileInput, gw *GatewayConfig, offsetSyncEn
 		return refused()
 	}
 
+	if groupsMove {
+		toDynamicGroupChecks(&report, link)
+		if report.Refused() {
+			return refused()
+		}
+	}
+
 	converted, err := BuildConvertedDynamicRoute(rc.Raw, source, sourceID, in.TargetDomain, targetID, coordination)
 	if err != nil {
 		report.Preconditions = append(report.Preconditions, fail("converted route builds", err.Error()))
 		return refused()
 	}
-	// The restore route is the static route the conversion started from; on a
-	// resume that is the route before the interrupted run fenced it.
+	// The restore route is the static route the conversion started from. In
+	// destination mode it is that route without a fence, whole: the start
+	// route is unfenced (a route-level fence that blocks something is refused
+	// above), and on a resume this takes out the interrupted run's fence.
 	build := BuildRestoreStaticRoute
-	if fencedAtStart {
+	if groupsMove {
 		build = BuildRollbackFenceRoute
 	}
 	restore, err := build(rc.Raw)
@@ -138,12 +205,60 @@ func reconcileStaticToDynamic(in ReconcileInput, gw *GatewayConfig, offsetSyncEn
 	}
 
 	report.ConvertToDynamic = true
-	return &Plan{Report: report, Mode: ModeConvertToDynamic, Artifacts: &Artifacts{
-		SwitchoverRules: converted,
-		RestoreRoute:    restore,
-		RollbackAllowed: true,
-		FencedAtStart:   fencedAtStart,
+	if !groupsMove {
+		return &Plan{Report: report, Mode: ModeConvertToDynamic, Artifacts: &Artifacts{
+			SwitchoverRules: converted,
+			RestoreRoute:    restore,
+			RollbackAllowed: true,
+			FencedAtStart:   fencedAtStart,
+		}}
+	}
+
+	fence, err := BuildFenceFragment()
+	if err != nil {
+		report.Preconditions = append(report.Preconditions, fail("fence fragment builds", err.Error()))
+		return refused()
+	}
+	// The fence's rollback (abort_fence) and an unconfirmed convert's restore
+	// both put back the same unfenced start route.
+	return &Plan{Report: report, Mode: ModeConvertToDynamic, GroupsMove: true, Artifacts: &Artifacts{
+		FenceRules:         fence,
+		SwitchoverRules:    converted,
+		RollbackFenceRules: restore,
+		RestoreRoute:       restore,
+		RollbackAllowed:    true,
+		FencedAtStart:      fencedAtStart,
 	}}
+}
+
+// toDynamicGroupChecks adds a destination-mode conversion's group checks to
+// report, when link carries them (Enabled): the five credential checks
+// (ConvertCredentialChecks), then, only if they pass, the group rule over the
+// link's mirrors with the s2d wording, the split-brain and share-clash checks
+// (CheckGroupScope with ToDynamic), and the warning about unmirrored topics no
+// group commits on. A credential refusal returns before the group rule: the
+// listings it reads may be partial.
+func toDynamicGroupChecks(report *Report, link ToDynamicLinkFacts) {
+	if !link.Enabled {
+		return
+	}
+	report.Preconditions = append(report.Preconditions, ConvertCredentialChecks(link.Groups)...)
+	if report.Refused() {
+		return
+	}
+	scope := CheckGroupScope(GroupScopeInput{
+		Mirrors:         link.Mirrors,
+		SourceTopics:    link.SourceTopics,
+		CommittedTopics: link.Groups.TrackedTopics,
+		TargetStates:    link.Groups.TargetStates,
+		TargetTypes:     link.Groups.TargetTypes,
+		ToDynamic:       true,
+	})
+	report.Preconditions = append(report.Preconditions, scope.Preconditions...)
+	if scope.UntrackedTopicsWarning != "" {
+		report.Warnings = append(report.Warnings, scope.UntrackedTopicsWarning)
+	}
+	report.Warnings = append(report.Warnings, scope.Warnings...)
 }
 
 // toDynamicCoordination is the coordination a static-to-dynamic conversion

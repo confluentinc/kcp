@@ -284,6 +284,9 @@ func unattachedWarnings(r reconcile.Report) []string {
 // route to convert, or nothing (a refusal names no outcome).
 func toDynamicFooterParts(r reconcile.Report) []string {
 	switch {
+	case r.ConvertToDynamic && r.Coordination == reconcile.CoordinationDestination:
+		// Destination coordination fences the route and copies group offsets first.
+		return []string{"fence", "group offsets to the destination", "route to dynamic on its source"}
 	case r.ConvertToDynamic:
 		return []string{"route to dynamic on its source"}
 	case r.Refused():

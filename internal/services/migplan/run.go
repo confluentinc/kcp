@@ -183,13 +183,25 @@ func Reconcile(ctx context.Context, g *manifest.GatewayMigration, opts ...Option
 	// verify_fence uses (BuildConvertProviders), so the two read the live world
 	// through identical wiring (decision 22). Only the gateway source stays
 	// injectable here, for testing.
-	if in.Type == reconcile.TypeDynamicToStatic {
-		p, closer, err := buildConvertProviders(g, o.gateway, true, o.svc)
+	// A destination-mode static-to-dynamic conversion moves consumer groups, so
+	// it reads the same facts through the same wiring; it also checks the
+	// static route's staged secrets.
+	if needsGroupListers(in) {
+		secrets, svc := o.secrets, o.svc
+		if in.Type == reconcile.TypeStaticToDynamic && secrets == nil {
+			if svc == nil {
+				if svc, err = buildGatewayService(g); err != nil {
+					return nil, err
+				}
+			}
+			secrets = buildSecretExistenceChecker(g, svc)
+		}
+		p, closer, err := buildConvertProviders(g, o.gateway, true, svc)
 		if err != nil {
 			return nil, err
 		}
 		defer func() { _ = closer.Close() }()
-		engine := NewReconciliationEngine(p.Gateway, p.Source, p.Target, p.Link, o.secrets).
+		engine := NewReconciliationEngine(p.Gateway, p.Source, p.Target, p.Link, secrets).
 			WithGroupListers(p.SourceGroups, p.TargetGroups)
 		return runAndRender(ctx, engine, in, g, o)
 	}
@@ -217,6 +229,20 @@ func Reconcile(ctx context.Context, g *manifest.GatewayMigration, opts ...Option
 	defer func() { _ = tgtCloser.Close() }()
 
 	return runAndRender(ctx, NewReconciliationEngine(gw, src, tgt, link, secrets), in, g, o)
+}
+
+// needsGroupListers reports whether a run reads consumer-group facts, and so
+// builds its providers through buildConvertProviders: a dynamic-to-static
+// conversion, and a static-to-dynamic conversion with destination
+// coordination. Every other run reads exactly what it read before.
+func needsGroupListers(in reconcile.ReconcileInput) bool {
+	switch in.Type {
+	case reconcile.TypeDynamicToStatic:
+		return true
+	case reconcile.TypeStaticToDynamic:
+		return in.Coordination == reconcile.CoordinationDestination
+	}
+	return false
 }
 
 // runAndRender runs engine on in, renders the report and returns the Result.
@@ -533,11 +559,14 @@ func buildGroupLister(conn types.KafkaSourceConn, workers int) (GroupLister, io.
 	return NewKafkaGroupLister(cg, fetchers, workers), cg, nil
 }
 
-// offsetSyncWorkers is the conversion's offset sync worker count: reconcile reads
-// the source groups' committed topics with as many workers as the conversion's
-// snapshots read their offsets.
+// offsetSyncWorkers is the conversion's offset sync worker count (d2s, or s2d
+// in destination mode): reconcile reads the source groups' committed topics
+// with as many workers as the conversion's snapshots read their offsets.
 func offsetSyncWorkers(g *manifest.GatewayMigration) int {
 	if c := g.Spec.DynamicToStaticConversion; c != nil {
+		return c.Policies.EffectiveOffsetSyncConcurrency()
+	}
+	if c := g.Spec.StaticToDynamicConversion; c != nil {
 		return c.Policies.EffectiveOffsetSyncConcurrency()
 	}
 	return manifest.DefaultOffsetSyncConcurrency
