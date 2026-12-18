@@ -28,8 +28,9 @@ type ReconcileInput struct {
 	// strategy's own preconditions.
 	Type MigrationType
 	// Coordination is the manifest's consumerGroupCoordination for a
-	// staticToDynamicConversion (default source); empty for every other type.
-	// Nothing reads it yet.
+	// staticToDynamicConversion (default source; empty is read as source);
+	// empty for every other type. ReconcileStaticToDynamic reads it: the
+	// converted route coordinates on the declared domain.
 	Coordination Coordination
 }
 

@@ -2,6 +2,7 @@ package reconcile
 
 import (
 	"fmt"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -63,8 +64,15 @@ func s2dGateway(t *testing.T, mutate func(doc, route map[string]any)) *GatewayCo
 // route, after mutate (if any) has edited that route.
 func canonicalS2DGateway(t *testing.T, mutate func(route map[string]any)) *GatewayConfig {
 	t.Helper()
+	return canonicalS2DGatewayWith(t, CoordinationSource, mutate)
+}
+
+// canonicalS2DGatewayWith is canonicalS2DGateway with the converted route
+// built for coordination.
+func canonicalS2DGatewayWith(t *testing.T, coordination Coordination, mutate func(route map[string]any)) *GatewayConfig {
+	t.Helper()
 	doc := loadS2DDoc(t)
-	b, err := BuildConvertedDynamicRoute(s2dRouteOf(t, doc), "source-domain", "SOURCE", "destination-domain", "DESTINATION")
+	b, err := BuildConvertedDynamicRoute(s2dRouteOf(t, doc), "source-domain", "SOURCE", "destination-domain", "DESTINATION", coordination)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +111,7 @@ func TestReconcileStaticToDynamic_Feasible(t *testing.T) {
 	if a == nil || !a.RollbackAllowed {
 		t.Fatalf("artifacts = %+v, want both routes and RollbackAllowed", a)
 	}
-	wantSwitch, err := BuildConvertedDynamicRoute(gw.Route.Raw, "source-domain", "SOURCE", "destination-domain", "DESTINATION")
+	wantSwitch, err := BuildConvertedDynamicRoute(gw.Route.Raw, "source-domain", "SOURCE", "destination-domain", "DESTINATION", CoordinationSource)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +264,7 @@ func TestReconcileStaticToDynamic_Refusals(t *testing.T) {
 			name: "dynamic not canonical",
 			gw: func(t *testing.T) *GatewayConfig {
 				return canonicalS2DGateway(t, func(r map[string]any) {
-					r["rules"].(map[string]any)["routing"].(map[string]any)["coordination"].(map[string]any)["group"] = "destination-domain"
+					r["rules"].(map[string]any)["routing"].(map[string]any)["coordination"].(map[string]any)["group"] = "third"
 				})
 			},
 			check:    "dynamic route is kcp's starting shape",
@@ -413,8 +421,8 @@ func TestReconcileStaticToDynamic_DynamicNotCanonical(t *testing.T) {
 		"condition with a narrower pattern": func(r map[string]any) {
 			routing(r)["conditions"].([]any)[0].(map[string]any)["topicPatterns"] = []any{"orders.*"}
 		},
-		"coordination on target": func(r map[string]any) {
-			routing(r)["coordination"].(map[string]any)["group"] = "destination-domain"
+		"coordination on neither domain": func(r map[string]any) {
+			routing(r)["coordination"].(map[string]any)["group"] = "third"
 		},
 		"three domains": func(r map[string]any) {
 			r["streamingDomains"] = append(r["streamingDomains"].([]any), map[string]any{"name": "third", "bootstrapServerId": "THIRD"})
@@ -493,5 +501,201 @@ func TestReconcile_StaticToDynamicTypeMustUseReconcileStaticToDynamic(t *testing
 	}
 	if d := failedDetail(t, plan.Report, "conversion reconciled by ReconcileStaticToDynamic"); !strings.Contains(d, "ReconcileStaticToDynamic") {
 		t.Fatalf("detail = %q", d)
+	}
+}
+
+// toDynamicInput is s2dInput declaring coordination.
+func toDynamicInput(coordination Coordination) ReconcileInput {
+	in := s2dInput
+	in.Coordination = coordination
+	return in
+}
+
+// kcpStaticFence is the route-level fence kcp writes on a static route.
+func kcpStaticFence() map[string]any {
+	return map[string]any{"scope": "ALL", "errorCode": "BROKER_NOT_AVAILABLE"}
+}
+
+// TestReconcileToDynamic_SourceMode_UnchangedArtifacts: source coordination,
+// declared or defaulted (empty), builds today's converted and restore routes
+// byte for byte. The goldens were captured before coordination existed.
+func TestReconcileToDynamic_SourceMode_UnchangedArtifacts(t *testing.T) {
+	wantSwitch, err := os.ReadFile("testdata/s2d-source-converted-route.golden.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRestore, err := os.ReadFile("testdata/s2d-source-restore-route.golden.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []Coordination{"", CoordinationSource} {
+		t.Run(fmt.Sprintf("coordination %q", c), func(t *testing.T) {
+			plan := ReconcileStaticToDynamic(toDynamicInput(c), s2dGateway(t, nil), false, ClusterIDs{}, nil, "")
+			if plan.Report.Refused() || plan.Artifacts == nil {
+				t.Fatalf("expected a feasible plan, failed: %v", failedNames(plan.Report))
+			}
+			if string(plan.Artifacts.SwitchoverRules) != string(wantSwitch) {
+				t.Errorf("SwitchoverRules =\n%s\nwant\n%s", plan.Artifacts.SwitchoverRules, wantSwitch)
+			}
+			if string(plan.Artifacts.RestoreRoute) != string(wantRestore) {
+				t.Errorf("RestoreRoute =\n%s\nwant\n%s", plan.Artifacts.RestoreRoute, wantRestore)
+			}
+			if plan.Artifacts.FencedAtStart {
+				t.Error("FencedAtStart must be false on an unfenced route")
+			}
+		})
+	}
+}
+
+// TestReconcileToDynamic_AlreadyDynamicSameCoordination_NothingToDo: kcp's
+// starting dynamic route with the declared coordination is a completed
+// conversion, in either mode.
+func TestReconcileToDynamic_AlreadyDynamicSameCoordination_NothingToDo(t *testing.T) {
+	for _, c := range []Coordination{CoordinationSource, CoordinationDestination} {
+		t.Run(string(c), func(t *testing.T) {
+			plan := ReconcileStaticToDynamic(toDynamicInput(c), canonicalS2DGatewayWith(t, c, nil), false, ClusterIDs{}, nil, "")
+			if plan.Report.Refused() || !plan.NothingToDo || plan.Artifacts != nil || plan.Report.ConvertToDynamic {
+				t.Fatalf("the converted route must be nothing to do, got %+v", plan)
+			}
+			want := []PreconditionResult{pass("route is already kcp's starting dynamic route")}
+			if !reflect.DeepEqual(plan.Report.Preconditions, want) {
+				t.Fatalf("preconditions = %+v, want %+v", plan.Report.Preconditions, want)
+			}
+		})
+	}
+}
+
+// TestReconcileToDynamic_AlreadyDynamicOtherCoordination_Refuses: kcp's
+// starting dynamic route coordinating on the other domain than the manifest
+// declares is refused, naming both values (R7a): s2d never moves coordination.
+func TestReconcileToDynamic_AlreadyDynamicOtherCoordination_Refuses(t *testing.T) {
+	for _, tc := range []struct{ declared, live Coordination }{
+		{CoordinationSource, CoordinationDestination},
+		{CoordinationDestination, CoordinationSource},
+	} {
+		t.Run("declared "+string(tc.declared), func(t *testing.T) {
+			plan := ReconcileStaticToDynamic(toDynamicInput(tc.declared), canonicalS2DGatewayWith(t, tc.live, nil), false, ClusterIDs{}, nil, "")
+			if !plan.Report.Refused() || plan.NothingToDo || plan.Artifacts != nil || plan.Report.ConvertToDynamic {
+				t.Fatalf("expected a refusal with nothing to act on, got %+v", plan)
+			}
+			if got := failedNames(plan.Report); len(got) != 1 || got[0] != "route coordination matches the manifest" {
+				t.Fatalf("failed checks = %v, want only the coordination check", got)
+			}
+			d := failedDetail(t, plan.Report, "route coordination matches the manifest")
+			for _, s := range []string{
+				"consumerGroupCoordination: " + string(tc.declared),
+				"on the " + string(tc.live) + " domain",
+				"never moves coordination",
+			} {
+				if !strings.Contains(d, s) {
+					t.Errorf("detail %q does not contain %q", d, s)
+				}
+			}
+		})
+	}
+}
+
+// TestReconcileToDynamic_OwnStaticFence_ResumesInDestinationMode: kcp's own
+// static fence on the source-bound static route is an earlier destination-mode
+// run interrupted between fence and convert (R5a): the plan resumes with
+// FencedAtStart set, and neither the converted nor the restore route keeps
+// the fence.
+func TestReconcileToDynamic_OwnStaticFence_ResumesInDestinationMode(t *testing.T) {
+	gw := s2dGateway(t, func(_, r map[string]any) { r["fence"] = kcpStaticFence() })
+	plan := ReconcileStaticToDynamic(toDynamicInput(CoordinationDestination), gw, false, ClusterIDs{}, nil, "")
+	if plan.Report.Refused() || plan.Artifacts == nil || plan.NothingToDo || !plan.Report.ConvertToDynamic {
+		t.Fatalf("expected a feasible plan, failed: %v (%+v)", failedNames(plan.Report), plan.Report.Preconditions)
+	}
+	if !plan.Artifacts.FencedAtStart {
+		t.Error("FencedAtStart must be true when the route carries kcp's static fence")
+	}
+	switched := switchedRoute(t, plan.Artifacts.SwitchoverRules)
+	if _, ok := switched["fence"]; ok {
+		t.Error("the converted route must not carry the fence")
+	}
+	if group := switched["rules"].(map[string]any)["routing"].(map[string]any)["coordination"].(map[string]any)["group"]; group != "destination-domain" {
+		t.Errorf("coordination.group = %v, want destination-domain", group)
+	}
+	restore := switchedRoute(t, plan.Artifacts.RestoreRoute)
+	if _, ok := restore["fence"]; ok {
+		t.Error("the restore route must be the unfenced static route")
+	}
+	want := s2dRouteOf(t, loadS2DDoc(t))
+	if !reflect.DeepEqual(restore, want) {
+		t.Errorf("restore route =\n%v\nwant the unfenced start route\n%v", restore, want)
+	}
+}
+
+// TestReconcileToDynamic_OwnStaticFence_RefusedInSourceMode: source mode has
+// no fence phase, so kcp's static fence is not one of its runs and is refused
+// as today.
+func TestReconcileToDynamic_OwnStaticFence_RefusedInSourceMode(t *testing.T) {
+	gw := s2dGateway(t, func(_, r map[string]any) { r["fence"] = kcpStaticFence() })
+	plan := ReconcileStaticToDynamic(toDynamicInput(CoordinationSource), gw, false, ClusterIDs{}, nil, "")
+	if !plan.Report.Refused() || plan.Artifacts != nil {
+		t.Fatalf("expected a refusal, got %+v", plan)
+	}
+	if got := failedNames(plan.Report); len(got) != 1 || got[0] != "route carries no fence" {
+		t.Fatalf("failed checks = %v, want only the fence check", got)
+	}
+	if d := failedDetail(t, plan.Report, "route carries no fence"); !strings.Contains(d, "kcp's all-at-once fence") {
+		t.Errorf("detail = %q", d)
+	}
+}
+
+// TestReconcileToDynamic_ForeignFence_Refused: a fence kcp didn't write, or
+// any rules.fencing entry, is refused in either mode, kcp's own fence
+// alongside it included.
+func TestReconcileToDynamic_ForeignFence_Refused(t *testing.T) {
+	cases := map[string]struct {
+		mutate   func(r map[string]any)
+		contains string
+	}{
+		"foreign route fence": {
+			mutate: func(r map[string]any) {
+				r["fence"] = map[string]any{"scope": "ALL", "errorCode": "UNKNOWN_SERVER_ERROR", "errorMessage": "maintenance"}
+			},
+			contains: "a fence kcp didn't write",
+		},
+		"kcp fence with rules.fencing": {
+			mutate: func(r map[string]any) {
+				r["fence"] = kcpStaticFence()
+				r["rules"] = map[string]any{"fencing": []any{map[string]any{"topics": []any{"orders"}}}}
+			},
+			contains: "rules.fencing",
+		},
+	}
+	for name, tc := range cases {
+		for _, c := range []Coordination{CoordinationSource, CoordinationDestination} {
+			t.Run(name+"/"+string(c), func(t *testing.T) {
+				gw := s2dGateway(t, func(_, r map[string]any) { tc.mutate(r) })
+				plan := ReconcileStaticToDynamic(toDynamicInput(c), gw, false, ClusterIDs{}, nil, "")
+				if !plan.Report.Refused() || plan.Artifacts != nil {
+					t.Fatalf("expected a refusal, got %+v", plan)
+				}
+				if got := failedNames(plan.Report); len(got) != 1 || got[0] != "route carries no fence" {
+					t.Fatalf("failed checks = %v, want only the fence check", got)
+				}
+				if d := failedDetail(t, plan.Report, "route carries no fence"); !strings.Contains(d, tc.contains) {
+					t.Errorf("detail %q does not contain %q", d, tc.contains)
+				}
+			})
+		}
+	}
+}
+
+// TestReconcileToDynamic_DestinationDeviation: in destination mode a dynamic
+// route that is neither kcp's destination nor its source starting shape fails
+// the starting-shape check, naming the target as the expected coordination.
+func TestReconcileToDynamic_DestinationDeviation(t *testing.T) {
+	gw := canonicalS2DGatewayWith(t, CoordinationDestination, func(r map[string]any) {
+		r["rules"].(map[string]any)["routing"].(map[string]any)["coordination"].(map[string]any)["group"] = "third"
+	})
+	plan := ReconcileStaticToDynamic(toDynamicInput(CoordinationDestination), gw, false, ClusterIDs{}, nil, "")
+	if got := failedNames(plan.Report); len(got) != 1 || got[0] != "dynamic route is kcp's starting shape" {
+		t.Fatalf("failed checks = %v, want only the starting-shape check", got)
+	}
+	if d := failedDetail(t, plan.Report, "dynamic route is kcp's starting shape"); !strings.Contains(d, `coordination.group is "third", not the target domain "destination-domain"`) {
+		t.Errorf("detail = %q", d)
 	}
 }
