@@ -245,6 +245,9 @@ func reconcileConvertDirect(report Report, rc *RouteConfig, in ReconcileInput, b
 	report.FailFast = append(report.FailFast, scope.FailFast...)
 	report.Preconditions = append(report.Preconditions, scope.Preconditions...)
 	report.Warnings = append(report.Warnings, scope.Warnings...)
+	if wn := directOffLinkWarning(sourceTopics, linkTopicSet(mirrors, false)); wn != "" {
+		report.Warnings = append(report.Warnings, wn)
+	}
 	if report.Refused() {
 		refused.Report = report
 		return refused

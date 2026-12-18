@@ -2,6 +2,7 @@ package reconcile
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -882,5 +883,48 @@ func TestReconcileConvert_SourceCoordination_HasNoDirectFenceCheck(t *testing.T)
 		if pc.Name == DirectNoConvertFenceCheckName {
 			t.Errorf("source mode must not run %q", pc.Name)
 		}
+	}
+}
+
+// A direct conversion warns about source topics off the cluster link: after the switch their traffic goes to
+// the destination, which has no copy of them. It is a warning, never a refusal.
+func TestReconcileConvert_DestinationCoordination_WarnsAboutSourceTopicsOffTheLink(t *testing.T) {
+	const want = "topic(s) audit, refunds are on the source but not on the cluster link; after the switch the route sends their traffic to the destination, which has no copy of them: migrate them first if anything on this route still reads or writes them"
+	source := []string{"orders", "payments", "refunds", "audit"}
+
+	p := ReconcileConvert(convertInput(), destinationConvertGateway(), source, convergedTopics, linkMirrors(),
+		convergedPartitions(), false, ClusterIDs{}, GroupFacts{})
+
+	if p.Report.Refused() || p.Artifacts == nil {
+		t.Fatalf("source topics off the link must not refuse a direct conversion, got %+v", p.Report)
+	}
+	if !slices.Contains(p.Report.Warnings, want) {
+		t.Errorf("warnings = %q, want %q", p.Report.Warnings, want)
+	}
+}
+
+func TestReconcileConvert_DestinationCoordination_NoOffLinkWarningWhenEverySourceTopicIsOnTheLink(t *testing.T) {
+	p := reconcileConverged(destinationConvertGateway(), GroupFacts{})
+
+	if p.Report.Refused() || p.Artifacts == nil {
+		t.Fatalf("want a feasible direct plan, got %+v", p.Report)
+	}
+	for _, w := range p.Report.Warnings {
+		if strings.Contains(w, "not on the cluster link") {
+			t.Errorf("unexpected off-link warning %q", w)
+		}
+	}
+}
+
+// Topics whose names start with '_' are listed in a separate clause, as in the source-mode warning.
+func TestReconcileConvert_DestinationCoordination_OffLinkWarningSplitsInternalTopics(t *testing.T) {
+	const want = "topic(s) audit are on the source but not on the cluster link; after the switch the route sends their traffic to the destination, which has no copy of them: migrate them first if anything on this route still reads or writes them. Also not on the link, and probably internal (name starts with '_'): _schemas"
+	source := []string{"orders", "payments", "audit", "_schemas"}
+
+	p := ReconcileConvert(convertInput(), destinationConvertGateway(), source, convergedTopics, linkMirrors(),
+		convergedPartitions(), false, ClusterIDs{}, GroupFacts{})
+
+	if !slices.Contains(p.Report.Warnings, want) {
+		t.Errorf("warnings = %q, want %q", p.Report.Warnings, want)
 	}
 }

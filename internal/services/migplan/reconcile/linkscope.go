@@ -423,6 +423,28 @@ func untrackedOffLinkWarning(sourceTopics []string, link map[string]struct{}, co
 	}
 }
 
+// directOffLinkWarning lists source topics that are not on the link, for a
+// conversion that moves no consumer group (coordination already on the
+// destination). No group is read, so every such topic is listed; names starting
+// with '_' go in a separate clause, as in untrackedOffLinkWarning. A warning,
+// never a refusal.
+func directOffLinkWarning(sourceTopics []string, link map[string]struct{}) string {
+	ordinary, internal := untrackedOffLink(sourceTopics, link, nil)
+	const consequence = "after the switch the route sends their traffic to the destination, which has no copy of them: migrate them first if anything on this route still reads or writes them"
+	switch {
+	case len(ordinary) == 0 && len(internal) == 0:
+		return ""
+	case len(ordinary) == 0:
+		return fmt.Sprintf("topic(s) %s are on the source but not on the cluster link and are probably internal (name starts with '_'); %s",
+			joinCapped(internal, 20), consequence)
+	case len(internal) == 0:
+		return fmt.Sprintf("topic(s) %s are on the source but not on the cluster link; %s", joinCapped(ordinary, 20), consequence)
+	default:
+		return fmt.Sprintf("topic(s) %s are on the source but not on the cluster link; %s. Also not on the link, and probably internal (name starts with '_'): %s",
+			joinCapped(ordinary, 20), consequence, joinCapped(internal, 20))
+	}
+}
+
 // untrackedOffLink returns, sorted, the source topics not on the link that no
 // group commits on, split into ordinary names and names starting with '_'.
 func untrackedOffLink(sourceTopics []string, link map[string]struct{}, committed map[string][]string) (ordinary, internal []string) {
