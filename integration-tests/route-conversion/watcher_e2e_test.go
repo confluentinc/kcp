@@ -6,6 +6,8 @@ import (
 	"context"
 	"sync"
 	"time"
+
+	"github.com/confluentinc/kcp/integration-tests/lib"
 )
 
 // watcher polls the gateway CR every 500ms and records when it first sees
@@ -53,10 +55,10 @@ func (e *env) startWatcher(ctx context.Context) *watcher {
 
 // windows is what the watcher has seen so far, in Unix milliseconds (0 = not
 // yet).
-func (w *watcher) windows() Windows {
+func (w *watcher) windows() lib.Windows {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	var out Windows
+	var out lib.Windows
 	if !w.fenceOnset.IsZero() {
 		out.FenceOnsetMs = w.fenceOnset.UnixMilli()
 	}
@@ -67,7 +69,7 @@ func (w *watcher) windows() Windows {
 }
 
 // stop ends the polling and returns the final windows.
-func (w *watcher) stop() Windows {
+func (w *watcher) stop() lib.Windows {
 	w.cancel()
 	<-w.done
 	return w.windows()

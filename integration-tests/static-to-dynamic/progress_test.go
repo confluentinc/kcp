@@ -3,12 +3,12 @@ package statictodynamic
 import (
 	"testing"
 
-	routeconversion "github.com/confluentinc/kcp/integration-tests/route-conversion"
+	"github.com/confluentinc/kcp/integration-tests/lib"
 	"github.com/stretchr/testify/require"
 )
 
 func TestAckedAndConsumedAfter(t *testing.T) {
-	acked := map[string]routeconversion.ProducedRecord{
+	acked := map[string]lib.ProducedRecord{
 		"p.1": {TimestampMs: 900},  // before the conversion
 		"p.2": {TimestampMs: 1100}, // after, consumed
 		"p.3": {TimestampMs: 1200}, // after, never consumed

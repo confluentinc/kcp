@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/confluentinc/kcp/integration-tests/lib"
 	"github.com/confluentinc/kcp/internal/services/migration/d2s"
 	"github.com/stretchr/testify/require"
 )
@@ -109,7 +110,7 @@ const advanceFor = 20 * time.Second
 // coordination moved (requireMovedToDestination), lets the clients run on,
 // stops the producers, lets the consumers drain, stops them, and returns the
 // watcher's windows.
-func (e *env) finishClientRun(t *testing.T, w *watcher, run *clientRun) Windows {
+func (e *env) finishClientRun(t *testing.T, w *watcher, run *clientRun) lib.Windows {
 	t.Helper()
 	require.Eventually(t, func() bool { return w.windows().SwitchDoneMs > 0 }, switchSeenBy, 500*time.Millisecond,
 		"the watcher must see the route static")
@@ -164,13 +165,13 @@ func (e *env) requireMovedToDestination(t *testing.T, group string, frozen offse
 
 // checkClientRun parses every client log, runs the checker per group, saves
 // the verdicts as checker.txt and fails the test on any failing group.
-func (e *env) checkClientRun(t *testing.T, run *clientRun, win Windows) {
+func (e *env) checkClientRun(t *testing.T, run *clientRun, win lib.Windows) {
 	t.Helper()
 	var report strings.Builder
-	var results []GroupResult
-	bounds := DefaultBounds()
+	var results []lib.GroupResult
+	bounds := lib.DefaultBounds()
 	for _, s := range run.specs {
-		in := CheckInput{Group: s.group, Topic: s.topic, ValuePrefix: fmt.Sprint(run.prefixes[s.topic]),
+		in := lib.CheckInput{Group: s.group, Topic: s.topic, ValuePrefix: fmt.Sprint(run.prefixes[s.topic]),
 			Windows: win, Bounds: bounds}
 		for _, p := range run.producers {
 			if p.name != "producer-"+s.topic {
@@ -178,7 +179,7 @@ func (e *env) checkClientRun(t *testing.T, run *clientRun, win Windows) {
 			}
 			f, err := os.Open(p.logPath)
 			require.NoError(t, err)
-			pl, err := ParseProducerLog(f)
+			pl, err := lib.ParseProducerLog(f)
 			_ = f.Close()
 			require.NoError(t, err)
 			in.Producers = append(in.Producers, pl)
@@ -186,12 +187,12 @@ func (e *env) checkClientRun(t *testing.T, run *clientRun, win Windows) {
 		for i, c := range run.consumers[s.group] {
 			f, err := os.Open(c.logPath)
 			require.NoError(t, err)
-			cl, err := ParseConsumerLog(s.members[i], f)
+			cl, err := lib.ParseConsumerLog(s.members[i], f)
 			_ = f.Close()
 			require.NoError(t, err)
 			in.Consumers = append(in.Consumers, cl)
 		}
-		res := Check(in)
+		res := lib.Check(in)
 		results = append(results, res)
 		report.WriteString(res.String())
 	}

@@ -93,9 +93,10 @@ onset, its commit blocked), a switch re-read (first read no earlier than 5s
 before the switch completed, re-read within 60s after it) or unexplained, and
 the counts appear in `checker.txt`. Re-reads never fail a check: how many a
 group makes depends on where its commit cycle falls against the fence, and the
-guarantee under test is at-least-once. The checker (`checker.go`) is a Go port of the
-manual runs' `analyze.py`; it and the route inspection (`route.go`) are
-untagged and unit-tested by `make test-go`.
+guarantee under test is at-least-once. The checker (`../lib/checker.go`, shared
+with the static-to-dynamic and migration-tbm suites) is a Go port of the manual
+runs' `analyze.py`; it and the route inspection (`route.go`) are untagged and
+unit-tested by `make test-go`.
 
 ## Tangible evidence
 
