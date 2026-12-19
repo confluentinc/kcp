@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -553,6 +554,10 @@ func (k *KafkaAdminClient) getClusterIDFromBroker(broker *sarama.Broker) (string
 	return *metadata.ClusterID, nil
 }
 
+// ErrDescribeAclsRejected marks an error code the broker returned in the DescribeAcls response
+// (as opposed to a connection, auth or client-side error).
+var ErrDescribeAclsRejected = errors.New("broker rejected DescribeAcls")
+
 func (k *KafkaAdminClient) ListAcls() ([]sarama.ResourceAcls, error) {
 	aclFilter := sarama.AclFilter{
 		// nil means any resource name, principal, or host.
@@ -565,9 +570,40 @@ func (k *KafkaAdminClient) ListAcls() ([]sarama.ResourceAcls, error) {
 		PermissionType:            sarama.AclPermissionAny,
 	}
 
-	result, err := k.admin.ListAcls(aclFilter)
+	// sarama's ClusterAdmin.ListAcls ignores the response-level error code, so an
+	// authorization failure looks like "no ACLs". Replicate its request here and
+	// surface rsp.Err instead.
+	request := &sarama.DescribeAclsRequest{AclFilter: aclFilter}
+	if k.saramaConfig != nil && k.saramaConfig.Version.IsAtLeast(sarama.V2_0_0_0) {
+		request.Version = 1
+	}
+
+	controller, err := k.admin.Controller()
 	if err != nil {
 		return nil, fmt.Errorf("failed to list ACLs: %w", err)
+	}
+
+	rsp, err := controller.DescribeAcls(request)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list ACLs: %w", err)
+	}
+
+	// SECURITY_DISABLED: the cluster has no authorizer, so it has no ACLs (and enforces none).
+	// That is "scanned, none", as sarama's own ListAcls reported it.
+	if rsp.Err == sarama.ErrSecurityDisabled {
+		slog.Debug("cluster has no authorizer configured (SECURITY_DISABLED); recording no ACLs")
+		return []sarama.ResourceAcls{}, nil
+	}
+	if rsp.Err != sarama.ErrNoError {
+		if rsp.ErrMsg != nil && *rsp.ErrMsg != "" {
+			return nil, fmt.Errorf("failed to list ACLs: %w: %w: %s", ErrDescribeAclsRejected, rsp.Err, *rsp.ErrMsg)
+		}
+		return nil, fmt.Errorf("failed to list ACLs: %w: %w", ErrDescribeAclsRejected, rsp.Err)
+	}
+
+	result := make([]sarama.ResourceAcls, 0, len(rsp.ResourceAcls))
+	for _, a := range rsp.ResourceAcls {
+		result = append(result, *a)
 	}
 
 	return result, nil

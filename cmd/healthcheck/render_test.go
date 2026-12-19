@@ -41,7 +41,7 @@ func buildKafkaAdminInfo(topics []types.TopicDetails, acls []types.Acls, brokers
 }
 
 func TestRenderClusterHealthcheck_EmptyCluster(t *testing.T) {
-	info := buildKafkaAdminInfo(nil, nil, []string{"broker1:9092"}, "test-cluster-id", "")
+	info := buildKafkaAdminInfo(nil, []types.Acls{}, []string{"broker1:9092"}, "test-cluster-id", "")
 	cluster := makeCluster("empty-cluster", info, []string{"broker1:9092"})
 
 	out := RenderClusterHealthcheck(cluster, fixedTime).String()
@@ -147,5 +147,31 @@ func TestRenderClusterHealthcheck_IsDeterministic(t *testing.T) {
 		if again != first {
 			t.Fatalf("render output is not deterministic\nfirst:\n%s\nlater (iteration %d):\n%s", first, i, again)
 		}
+	}
+}
+
+func TestRenderClusterHealthcheck_AclsNotScanned(t *testing.T) {
+	info := buildKafkaAdminInfo(nil, nil, []string{"broker1:9092"}, "test-cluster-id", "")
+	cluster := makeCluster("unscanned-acls", info, []string{"broker1:9092"})
+
+	out := RenderClusterHealthcheck(cluster, fixedTime).String()
+
+	if !strings.Contains(out, "_ACLs not recorded") {
+		t.Errorf("expected not-recorded ACL note\n---\n%s", out)
+	}
+	if strings.Contains(out, "_No ACLs found._") {
+		t.Errorf("nil ACLs rendered as none found\n---\n%s", out)
+	}
+}
+
+func TestAclCount(t *testing.T) {
+	if got := aclCount(nil); got != "not recorded" {
+		t.Errorf("aclCount(nil) = %q", got)
+	}
+	if got := aclCount([]types.Acls{}); got != "0" {
+		t.Errorf("aclCount([]) = %q", got)
+	}
+	if got := aclCount([]types.Acls{{}, {}}); got != "2" {
+		t.Errorf("aclCount(2) = %q", got)
 	}
 }

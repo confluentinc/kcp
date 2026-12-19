@@ -27,6 +27,12 @@ func TestReadNativeACLs_Flatten(t *testing.T) {
 	require.Equal(t, types.Acls{ResourceType: "Topic", ResourceName: "orders", ResourcePatternType: "Literal", Principal: "User:app", Host: "*", Operation: "Read", PermissionType: "Allow"}, got[0])
 }
 
+// A broker error code (e.g. no DESCRIBE permission) fails the read rather than migrating no ACLs.
+func TestReadNativeACLs_BrokerErrorFails(t *testing.T) {
+	_, err := ReadNativeACLs(fakeAdm{err: sarama.ErrClusterAuthorizationFailed})
+	require.ErrorIs(t, err, sarama.ErrClusterAuthorizationFailed)
+}
+
 func TestAllowEveryone_AbsentDefaultsTrue(t *testing.T) {
 	require.True(t, AllowEveryoneIfNoACLFound([]byte("auto.create.topics.enable=false\n")))
 	require.False(t, AllowEveryoneIfNoACLFound([]byte("allow.everyone.if.no.acl.found=false\n")))

@@ -131,7 +131,7 @@ export const MSKClusterReport = () => {
           {/* ACLs Tab */}
           {activeTab === CLUSTER_REPORT_TABS.ACLS && (
             <div className="min-w-0 max-w-full">
-              <ClusterACLs acls={cluster.kafka_admin_client_information?.acls || []} />
+              <ClusterACLs acls={cluster.kafka_admin_client_information?.acls} />
             </div>
           )}
 

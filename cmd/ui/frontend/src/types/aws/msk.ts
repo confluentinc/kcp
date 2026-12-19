@@ -419,7 +419,7 @@ export interface KafkaAdminInfo {
   discovered_brokers?: string[]
   sasl_mechanism?: string
   topics?: TopicsInfo
-  acls?: KafkaACL[]
+  acls?: KafkaACL[] | null // null: not recorded (could not be read)
   connect_clusters?: ConnectCluster[]
   consumer_groups?: ConsumerGroupsInfo
   [key: string]: unknown
