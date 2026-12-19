@@ -3,6 +3,7 @@ nav:
 - Home:
   - README.md
   - Getting Started: getting-started.md
+  - Scan Private MSK Clusters Through a Lambda: scanning-private-msk-clusters.md
   - Running in Docker: running-kcp-in-docker.md
 - Source Compatibility: source-compatibility.md
 - command-reference
