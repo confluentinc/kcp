@@ -72,13 +72,29 @@ make build-lambda-scanner VERSION=v1.2.3   # dist/kcp-lambda-scanner-linux-arm64
 
 ## Response
 
-`steps[]` (`step`, `args` with passwords redacted, `exit_code` (-1 = skipped), `duration_ms`,
-`log_tail`, `warnings` = WARN/ERROR lines from `kcp.log`), `duration_ms`, `error`, `state_bytes`,
+`steps[]` (`step`, `args` with passwords redacted, `exit_code` (-1 = skipped; for `scan-clusters`, also 1 when kcp exited 0 but skipped the
+cluster), `duration_ms`,
+`log_tail`, `warnings` = the last 40 WARN/ERROR lines the step wrote to `kcp.log`; for a
+`scan-clusters` step that skipped the cluster, the `skipping cluster` line is kept, at the end, even
+when it is older), `duration_ms`, `error`, `state_bytes`,
 and the state as either `state` (raw JSON, up to 3 MiB) or `state_gzip_b64` (gzip + base64).
 `credentials_yaml` is returned when `discover` ran, with usernames, passwords and client keys
 blanked (keep your own copy of any secrets you supplied); TLS `client_key` (like `ca_cert` and
 `client_cert`) is a file path, and is blanked anyway. Known secret values are also masked in
-logs and args. Responses over about 5.5 MB are replaced by an error result without state or logs.
+logs and args.
+
+`log_gzip_b64` is the whole invocation's `kcp.log` (every step, rotated backups included, oldest
+first, timestamps in UTC), scrubbed of known secrets, gzipped and base64-encoded, so the caller can append it to its
+own `kcp.log`. The caller's lines are usually in local time, so it should mark the block (the kcp CLI
+wraps it in `lambda kcp.log begin`/`end` lines that say the timestamps are UTC). It is capped at 1 MiB encoded: when the log is bigger, the oldest whole lines are
+dropped (a single line longer than the cap is cut, so the first line can be partial) and
+`log_truncated` is `true`. It is also `true` when an unreadable backup was left out (a gap in the
+middle) or the whole log was withheld. An omitted log with `log_truncated` `false` means kcp
+wrote none.
+
+Responses over about 5.5 MB are cut down in this order until they fit, each noted in `error`:
+`log_gzip_b64` (and `log_truncated` set), then the per-step `log_tail` and `warnings`, then the
+state (with `credentials_yaml` and the step `args` and `target`). The wire contract with the kcp CLI is pinned by the fixtures in `testdata/contract/`.
 Invalid events (bad JSON, validation errors) are reported as a Lambda function error.
 
 ## IAM

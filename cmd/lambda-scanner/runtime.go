@@ -69,8 +69,9 @@ func runtimeLoop(apiHost string, h *handler) error {
 	}
 }
 
-// fitResponse marshals res; if it would exceed the Lambda response limit it first drops the log
-// tails and warnings, and only then the state, noting what was dropped in the error.
+// fitResponse marshals res; if it would exceed the Lambda response limit it drops, in order, the
+// full log, then the per-step log tails and warnings, and only then the state, noting what was
+// dropped in the error.
 func fitResponse(res result) []byte {
 	out, err := json.Marshal(res)
 	if err != nil {
@@ -81,7 +82,17 @@ func fitResponse(res result) []byte {
 	}
 	size := len(out)
 
+	if res.LogGzipB64 != "" {
+		noLog := res
+		noLog.LogGzipB64, noLog.LogTruncated = "", true
+		noLog.addError(fmt.Sprintf("response too large (%d bytes, limit %d); log_gzip_b64 dropped", size, maxResponseBytes))
+		if out, err = json.Marshal(noLog); err == nil && len(out) <= maxResponseBytes {
+			return out
+		}
+	}
+
 	noLogs := res
+	noLogs.LogGzipB64, noLogs.LogTruncated = "", noLogs.LogTruncated || res.LogGzipB64 != ""
 	noLogs.Steps = make([]stepResult, len(res.Steps))
 	for i, s := range res.Steps {
 		s.LogTail, s.Warnings = "", nil
@@ -96,7 +107,8 @@ func fitResponse(res result) []byte {
 
 // slimResponse reports only step outcomes, with msg appended to any existing error.
 func slimResponse(res result, msg string) []byte {
-	slim := result{Steps: make([]stepResult, len(res.Steps)), DurationMs: res.DurationMs, StateBytes: res.StateBytes, Error: res.Error}
+	slim := result{Steps: make([]stepResult, len(res.Steps)), DurationMs: res.DurationMs, StateBytes: res.StateBytes, Error: res.Error,
+		LogTruncated: res.LogTruncated || res.LogGzipB64 != ""}
 	for i, s := range res.Steps {
 		slim.Steps[i] = stepResult{Step: s.Step, ExitCode: s.ExitCode, DurationMs: s.DurationMs}
 	}
