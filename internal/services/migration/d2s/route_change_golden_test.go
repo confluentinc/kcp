@@ -83,3 +83,22 @@ func TestRouteChangeGoldens_ProbeErrorsKeepWrappers(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to derive fenced gateway CR: failed to parse gateway CR YAML")
 }
+
+// TestRestoreDynamicChange_Golden pins the direct-mode restore: a whole-route replace with reconcile's
+// start-of-run dynamic route (RestoreRouteYAML), for a route that coordinates on the destination.
+func TestRestoreDynamicChange_Golden(t *testing.T) {
+	config := routeChangeGoldenConfig(t)
+	config.RestoreRouteYAML = routeChangeGolden(t, "restore.yaml")
+
+	rp, err := restoreDynamicChange(config).Patch(config.Route)
+	require.NoError(t, err)
+	var want struct {
+		RouteName string `json:"route_name"`
+		Field     string `json:"field"`
+		Value     any    `json:"value"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(routeChangeGolden(t, "restore_patch.golden")), &want))
+	assert.Equal(t, want.RouteName, rp.RouteName)
+	assert.Equal(t, want.Field, rp.Field)
+	assert.Equal(t, want.Value, rp.Value)
+}

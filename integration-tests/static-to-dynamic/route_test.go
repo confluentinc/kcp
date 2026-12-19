@@ -205,3 +205,52 @@ func TestEquivalentRoutes_DoesNotMutateItsInputs(t *testing.T) {
 	_ = EquivalentRoutes(live, templateRoute(t))
 	require.Contains(t, live, "rules")
 }
+
+func TestCanonicalDynamicProblemsOn_DestinationCoordination(t *testing.T) {
+	built := CanonicalDynamicRouteOn(templateRoute(t), testDomains, testDomains.Dest)
+	require.Empty(t, CanonicalDynamicProblemsOn(built, testDomains, testDomains.Dest))
+	require.Equal(t, testDomains.Dest, CoordinationGroup(built))
+	require.Equal(t, testDomains.Source, RoutedTo(built, "s2d-topic-001"), "every topic still routes to the source")
+	require.NotEmpty(t, CanonicalDynamicProblemsOn(built, testDomains, testDomains.Source), "coordination on the destination is not the source-mode route")
+	require.NotEmpty(t, CanonicalDynamicProblems(built, testDomains))
+	require.True(t, jsonEqual(CanonicalDynamicRoute(templateRoute(t), testDomains),
+		CanonicalDynamicRouteOn(templateRoute(t), testDomains, testDomains.Source)), "the source form is unchanged")
+}
+
+func TestRouteFenced_OnlyABlockingRouteLevelFence(t *testing.T) {
+	r := StaticOnSourceRoute(templateRoute(t), testDomains)
+	require.False(t, RouteFenced(r))
+	r["fence"] = map[string]any{"scope": "NONE"}
+	require.False(t, RouteFenced(r))
+	r["fence"] = map[string]any{"scope": "ALL", "errorCode": "BROKER_NOT_AVAILABLE"}
+	require.True(t, RouteFenced(r))
+	require.False(t, RouteFenced(nil))
+}
+
+func TestStaticOn_MatchesDomainAndID(t *testing.T) {
+	r := StaticOnSourceRoute(templateRoute(t), testDomains)
+	require.True(t, StaticOn(r, testDomains.Source, testDomains.SourceID))
+	require.False(t, StaticOn(r, testDomains.Dest, testDomains.DestID))
+	require.False(t, StaticOn(CanonicalDynamicRoute(r, testDomains), testDomains.Source, testDomains.SourceID))
+	require.False(t, StaticOn(nil, testDomains.Source, testDomains.SourceID))
+}
+
+func TestWithTopicsRoutedTo_PrependsAConditionAndKeepsTheRest(t *testing.T) {
+	base := CanonicalDynamicRouteOn(templateRoute(t), testDomains, testDomains.Dest)
+	r := WithTopicsRoutedTo(base, testDomains.Dest, "s2d-topic-dest-only")
+	require.Equal(t, testDomains.Dest, RoutedTo(r, "s2d-topic-dest-only"))
+	require.Equal(t, testDomains.Source, RoutedTo(r, "s2d-topic-001"))
+	require.Equal(t, testDomains.Source, RoutedTo(base, "s2d-topic-dest-only"), "the input is not modified")
+	require.Len(t, routing(r)["conditions"], 2)
+}
+
+func TestTopicFenced_OnlyABlockedEntryNamingTheTopic(t *testing.T) {
+	r := CanonicalDynamicRouteOn(templateRoute(t), testDomains, testDomains.Dest)
+	require.False(t, TopicFenced(r, "s2d-topic-001"))
+	r["rules"].(map[string]any)["fencing"] = []any{
+		map[string]any{"topics": []any{"s2d-topic-002"}, "blocked": true},
+		map[string]any{"topics": []any{"s2d-topic-001"}, "blocked": false},
+	}
+	require.False(t, TopicFenced(r, "s2d-topic-001"))
+	require.True(t, TopicFenced(r, "s2d-topic-002"))
+}

@@ -27,6 +27,11 @@ type ReconcileInput struct {
 	// strategy; the live route's mode is only checked against it by the
 	// strategy's own preconditions.
 	Type MigrationType
+	// Coordination is the manifest's consumerGroupCoordination for a
+	// staticToDynamicConversion (default source; empty is read as source);
+	// empty for every other type. ReconcileStaticToDynamic reads it: the
+	// converted route coordinates on the declared domain.
+	Coordination Coordination
 }
 
 // ClusterIDs carries the live cluster identities gathered by the I/O layer, used
@@ -134,10 +139,22 @@ func CheckPreconditions(in ReconcileInput, gw *GatewayConfig, link LinkFacts, id
 	}
 
 	rt, _ := ParseRules(routingParent(rc.Rules))
+	// Coordination may sit on either bound domain. On the source the check
+	// keeps its original name (pinned by goldens and exact-text tests); on the
+	// destination it is named for what it now checks. Anything else refuses.
 	group := rt.CoordinationGroup()
-	if bound && len(rc.BoundDomains) == 2 && group == source && source != "" {
+	twoBound := bound && len(rc.BoundDomains) == 2 && source != ""
+	var coordination Coordination
+	switch {
+	case twoBound && group == source:
+		coordination = CoordinationSource
 		res = append(res, pass("coordination.group pinned on source"))
-	} else {
+	case twoBound && group == in.TargetDomain:
+		coordination = CoordinationDestination
+		res = append(res, pass("coordination.group pinned on a bound domain"))
+	case twoBound:
+		res = append(res, fail("coordination.group pinned on source", fmt.Sprintf("coordination.group is %q; must be one of the route's bound domains: the source domain %q or the target domain %q", group, source, in.TargetDomain)))
+	default:
 		res = append(res, fail("coordination.group pinned on source", fmt.Sprintf("coordination.group is %q; must be the source domain %q", group, source)))
 	}
 
@@ -186,6 +203,7 @@ func CheckPreconditions(in ReconcileInput, gw *GatewayConfig, link LinkFacts, id
 		view = projected
 		view.SourceDomain = source
 		view.TargetDomain = in.TargetDomain
+		view.Coordination = coordination
 	}
 	return res, view, ok
 }

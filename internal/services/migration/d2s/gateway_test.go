@@ -108,11 +108,13 @@ func testConfig() *migrun.MigrationConfig {
 	}
 }
 
-// convertResult is the reconcile result a live migplan.Reconcile returns for testGatewayYAML's route.
+// convertResult is the reconcile result a live migplan.Reconcile returns for testGatewayYAML's route, which
+// coordinates on the source, so groups move.
 func convertResult() *migplan.Result {
 	return &migplan.Result{
 		Route:             "migration-route",
 		Mode:              "convert-to-static",
+		GroupsMove:        true,
 		GatewayYAML:       testGatewayYAML,
 		FenceYAML:         testFenceYAML,
 		SwitchoverYAML:    testSwitchoverYAML,
