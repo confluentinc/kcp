@@ -86,7 +86,7 @@ If the route coordinates consumer groups on the destination, the conversion runs
 - Clients see no pause from kcp. Without hot reload, the Gateway pods roll on the switch and clients reconnect to the same address.
 - Consumers don't rejoin their groups because of a coordinator change.
 - If kcp can't confirm the switch, it restores the dynamic route. If the switch never reached the Gateway CR, nothing changed.
-- The link topic checks still apply, including the refusal of a cluster link that uses `cluster.link.prefix`. The group and credential checks don't.
+- The link topic checks still apply, including the refusal of a cluster link that uses `cluster.link.prefix`. The group checks and the group and offset-write credential checks don't; the topic describe credential check on each cluster does, because the link topic checks read partition counts.
 - Source topics that aren't on the link get a warning, without a refusal, because after the switch the route sends their traffic to the destination.
 
 For the details, see [Direct mode](../../../migration-assets/cutover/route-conversion.md#direct-mode).

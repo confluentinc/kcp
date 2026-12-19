@@ -822,7 +822,9 @@ func TestReconcileToDynamic_Destination_GroupOnMixedTopicsRefuses(t *testing.T) 
 		"mixed-app (payments)",
 		"will fail once the route coordinates consumer groups on the destination",
 		"mirror the topic on the cluster link",
-		"stop the group",
+		"retire the group",
+		"delete the group or its offsets on those topics",
+		"stopping its consumers alone does not clear this refusal",
 	} {
 		if !strings.Contains(d, s) {
 			t.Errorf("detail %q does not contain %q", d, s)

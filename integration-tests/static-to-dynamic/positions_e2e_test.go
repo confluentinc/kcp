@@ -252,6 +252,7 @@ func TestPositions_D2SDirect_NoRejoinNoReread(t *testing.T) {
 		e.waitGroupState(t, destCluster, g.group, "Stable", len(g.members), rejoinWait)
 		require.Equalf(t, ids[g.group], e.memberIDs(t, destCluster, g.group), "group %s: a member got a new id, so it rejoined", g.group)
 	}
+	endMs := time.Now().UnixMilli() // before the clients stop: shutdown rebalances are not the switch's
 	run.finish(t)
 	win := w.Stop()
 	require.Zero(t, win.FenceOnsetMs, "a direct switch must never fence the route")
@@ -259,10 +260,10 @@ func TestPositions_D2SDirect_NoRejoinNoReread(t *testing.T) {
 	for i, r := range results {
 		require.Zerof(t, r.ByClass[lib.DupSwitch], "group %s: %d switch re-read(s) across a direct switch", r.Group, r.ByClass[lib.DupSwitch])
 		require.Emptyf(t, r.Duplicates, "group %s: %d re-read(s) across a direct switch", r.Group, len(r.Duplicates))
-		for _, ce := range lib.CommitErrorsAfter(logs[i].consumers, startMs) {
+		for _, ce := range lib.CommitErrorsBetween(logs[i].consumers, startMs, endMs) {
 			require.Falsef(t, lib.IsUnknownMember(ce), "group %s: UNKNOWN_MEMBER_ID at %d: %s", r.Group, ce.TimestampMs, ce.Error)
 		}
-		require.Emptyf(t, lib.RebalanceEventsAfter(logs[i].consumers, startMs), "group %s: a member rebalanced across a direct switch", r.Group)
+		require.Emptyf(t, lib.RebalanceEventsBetween(logs[i].consumers, startMs, endMs), "group %s: a member rebalanced across a direct switch", r.Group)
 	}
 	requireNoGaps(t, logs)
 	t.Logf("\nRESULT: the direct switch caused no rejoin, no re-read and no loss, with monotonic committed offsets.")

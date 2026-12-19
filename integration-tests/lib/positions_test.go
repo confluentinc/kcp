@@ -73,18 +73,27 @@ func TestAckedBetween_CountsThisRunsAcksInTheWindow(t *testing.T) {
 	require.Equal(t, 4, AckedBetween([]ProducerLog{p, p}, "7", 0, 200000), "a value acked in two logs counts once")
 }
 
-func TestRebalanceEventsAfter_CountsOnlyLaterEvents(t *testing.T) {
-	a := mustConsumer(t, "a", lines(assigned, revoked, `{"timestamp":170000,"name":"partitions_assigned","partitions":[]}`))
+func TestRebalanceEventsBetween_CountsOnlyEventsInTheWindow(t *testing.T) {
+	// a: assigned at 2000 and revoked at 161500, one assigned at 170000 and a
+	// revoked at 190000 (its shutdown, after the window).
+	a := mustConsumer(t, "a", lines(assigned, revoked, `{"timestamp":170000,"name":"partitions_assigned","partitions":[]}`,
+		`{"timestamp":190000,"name":"partitions_revoked","partitions":[]}`))
 	b := mustConsumer(t, "b", lines(assigned))
-	require.Equal(t, map[string]int{"a": 2}, RebalanceEventsAfter([]ConsumerLog{a, b}, 160000))
-	require.Empty(t, RebalanceEventsAfter([]ConsumerLog{a, b}, 180000))
+	both := []ConsumerLog{a, b}
+	require.Equal(t, map[string]int{"a": 2}, RebalanceEventsBetween(both, 160000, 180000))
+	require.Empty(t, RebalanceEventsBetween(both, 175000, 180000), "nothing in this window")
+	require.Equal(t, map[string]int{"a": 2}, RebalanceEventsBetween(both, 160000, 190000),
+		"the upper bound is exclusive: the 190000 shutdown revocation is not counted")
+	require.Equal(t, map[string]int{"a": 3}, RebalanceEventsBetween(both, 160000, 190001),
+		"an unbounded window would count it")
+	require.Empty(t, RebalanceEventsBetween(both, 180000, 190000), "a shutdown revocation at the bound is outside the window")
 }
 
-func TestCommitErrorsAfter_InTimeOrder(t *testing.T) {
-	a := mustConsumer(t, "a", lines(committed(5000, false), committed(9000, false)))
+func TestCommitErrorsBetween_InTimeOrderWithinTheWindow(t *testing.T) {
+	a := mustConsumer(t, "a", lines(committed(5000, false), committed(9000, false), committed(20000, false)))
 	b := mustConsumer(t, "b", lines(committed(7000, false), committed(1000, false)))
-	got := CommitErrorsAfter([]ConsumerLog{a, b}, 4000)
-	require.Len(t, got, 3)
+	got := CommitErrorsBetween([]ConsumerLog{a, b}, 4000, 20000)
+	require.Len(t, got, 3, "the failure at 20000 is on the exclusive bound and the one at 1000 is before the window")
 	require.Equal(t, []int64{5000, 7000, 9000}, []int64{got[0].TimestampMs, got[1].TimestampMs, got[2].TimestampMs})
 }
 

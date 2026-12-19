@@ -75,9 +75,10 @@ func TestLifecycle_DestinationCoordination(t *testing.T) {
 		o, err := destGroups.CommittedOffsets(ctx, doGroup.group)
 		return err == nil && o[destOnly][0].Offset > 0
 	}, 2*time.Minute, 2*time.Second, "group %s must commit on the destination-only topic %s", doGroup.group, destOnly)
+	doEndMs := time.Now().UnixMilli() // before the clients stop: a commit failing on shutdown is not the topic's
 	doRun.stopAll(t)
 	doLogs := doRun.parse(t)
-	require.Empty(t, lib.CommitErrorsAfter(doLogs[0].consumers, 0), "every commit on the destination-only topic must succeed")
+	require.Empty(t, lib.CommitErrorsBetween(doLogs[0].consumers, 0, doEndMs), "every commit on the destination-only topic must succeed")
 	require.Empty(t, e.committedOffsets(t, sourceCluster, doGroup.group), "the group must have no offsets on the source")
 
 	// 3. d2s: direct, with the clients still running.
@@ -105,6 +106,7 @@ func TestLifecycle_DestinationCoordination(t *testing.T) {
 			"group %s: the members must keep their ids across a direct switch (a new id is a rejoin)", g.group)
 	}
 
+	d2sEndMs := time.Now().UnixMilli() // before the clients stop: shutdown rebalances are not the switch's
 	run.finish(t)
 	// The checker holds only the s2d windows (its fence onset and its
 	// convert): it classifies re-reads around the s2d conversion alone, and
@@ -112,14 +114,14 @@ func TestLifecycle_DestinationCoordination(t *testing.T) {
 	// TBM promote and the direct d2s switch have no window here. Across the
 	// whole run it still fails on any acknowledged record never read; the
 	// later stages are covered by the gap check below, the rebalance and
-	// commit-error checks after d2sStartMs and the member-id check above. No
+	// commit-error checks over the d2s window and the member-id check above. No
 	// re-read bound is asserted in this test.
 	_, logs := e.checkAll(t, run, "checker.txt", s2dWin, transitionBounds(s2dWin, conv.fenceConfirmedMs, conv.convertConfirmedMs), false)
 	requireNoGaps(t, logs)
 	for _, gl := range logs {
-		require.Emptyf(t, lib.RebalanceEventsAfter(gl.consumers, d2sStartMs),
+		require.Emptyf(t, lib.RebalanceEventsBetween(gl.consumers, d2sStartMs, d2sEndMs),
 			"group %s: no member may rebalance across a direct switch", gl.g.group)
-		require.Emptyf(t, lib.CommitErrorsAfter(gl.consumers, d2sStartMs),
+		require.Emptyf(t, lib.CommitErrorsBetween(gl.consumers, d2sStartMs, d2sEndMs),
 			"group %s: no commit may fail across a direct switch", gl.g.group)
 	}
 

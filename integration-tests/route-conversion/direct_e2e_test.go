@@ -106,6 +106,7 @@ func TestDirect_SwitchMovesNoGroup(t *testing.T) {
 	time.Sleep(runAfter)
 	e.waitGroupState(t, destCluster, group, "Stable", len(members), rejoinWait)
 	require.Equal(t, ids, e.destMemberIDs(t, group), "a member got a new id across the direct switch, so it rejoined")
+	endMs := time.Now().UnixMilli() // before any client stops: shutdown rebalances are not the switch's
 	producer.Stop(t)
 	time.Sleep(drainFor)
 	for _, c := range consumers {
@@ -134,8 +135,8 @@ func TestDirect_SwitchMovesNoGroup(t *testing.T) {
 	e.SaveReport(t, "checker.txt", res.String())
 	require.Truef(t, res.OK(), "group %s: %s", group, strings.Join(res.Failures, "; "))
 	require.Empty(t, res.Duplicates, "a direct switch must cause no re-read")
-	require.Empty(t, lib.RebalanceEventsAfter(in.Consumers, startMs), "no member may rebalance across a direct switch")
-	require.Empty(t, lib.CommitErrorsAfter(in.Consumers, startMs), "no commit may fail across a direct switch")
+	require.Empty(t, lib.RebalanceEventsBetween(in.Consumers, startMs, endMs), "no member may rebalance across a direct switch")
+	require.Empty(t, lib.CommitErrorsBetween(in.Consumers, startMs, endMs), "no commit may fail across a direct switch")
 	require.Empty(t, lib.Gaps(in.Consumers, topic), "no partition may be skipped")
 
 	out, err = e.Execute(t, "kcp-run-2-rerun.log", mani, nil, nil)

@@ -120,15 +120,17 @@ func AckedBetween(producers []ProducerLog, valuePrefix string, fromMs, toMs int6
 	return len(seen)
 }
 
-// RebalanceEventsAfter counts, per member, the partitions_assigned and
-// partitions_revoked events at or after afterMs. A member that keeps its
+// RebalanceEventsBetween counts, per member, the partitions_assigned and
+// partitions_revoked events in [fromMs, untilMs). A member that keeps its
 // assignment through a transition logs none; one that rejoins logs a
-// revocation and an assignment.
-func RebalanceEventsAfter(consumers []ConsumerLog, afterMs int64) map[string]int {
+// revocation and an assignment. Capture untilMs before the clients are
+// stopped: shutting a member down logs a revocation and rebalances the
+// members still running, and none of that is the transition's doing.
+func RebalanceEventsBetween(consumers []ConsumerLog, fromMs, untilMs int64) map[string]int {
 	out := map[string]int{}
 	for _, c := range consumers {
 		for _, ts := range append(append([]int64(nil), c.AssignedAtMs...), c.RevokedAtMs...) {
-			if ts >= afterMs {
+			if ts >= fromMs && ts < untilMs {
 				out[c.Member]++
 			}
 		}
@@ -136,13 +138,14 @@ func RebalanceEventsAfter(consumers []ConsumerLog, afterMs int64) map[string]int
 	return out
 }
 
-// CommitErrorsAfter returns every failed commit at or after afterMs, over
-// all members, in time order.
-func CommitErrorsAfter(consumers []ConsumerLog, afterMs int64) []CommitError {
+// CommitErrorsBetween returns every failed commit in [fromMs, untilMs), over
+// all members, in time order. Capture untilMs before the clients are stopped,
+// as for RebalanceEventsBetween.
+func CommitErrorsBetween(consumers []ConsumerLog, fromMs, untilMs int64) []CommitError {
 	var out []CommitError
 	for _, c := range consumers {
 		for _, e := range c.CommitErrors {
-			if e.TimestampMs >= afterMs {
+			if e.TimestampMs >= fromMs && e.TimestampMs < untilMs {
 				out = append(out, e)
 			}
 		}

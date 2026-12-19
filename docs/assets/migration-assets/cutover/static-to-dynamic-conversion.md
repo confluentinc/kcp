@@ -50,7 +50,7 @@ With `consumerGroupCoordination: destination`, the run also checks consumer grou
 
 | Check | The run is refused when | Fix |
 |---|---|---|
-| `every source consumer group commits only on cluster-link topics` | A source consumer group has a committed offset on a topic that isn't mirrored on the cluster link. The refusal names the groups and topics. | Mirror the topic on the cluster link (a mirror topic with the same name on the destination), or stop the group, and re-run. |
+| `every source consumer group commits only on cluster-link topics` | A source consumer group has a committed offset on a topic that isn't mirrored on the cluster link. The refusal names the groups and topics. | Mirror the topic on the cluster link (a mirror topic with the same name on the destination), or retire the group (stop its consumers, then delete the group or its offsets on that topic with `kafka-consumer-groups --delete-offsets`), and re-run. Stopping the consumers alone doesn't clear the refusal, because the check reads the offsets the group has retained. |
 | `no in-scope consumer group is active on the destination` | A group that exists on the source also has members on the destination. | Stop the destination members. A destination group with offsets and no members passes with a warning, because kcp overwrites its offsets. |
 | `no in-scope consumer group is a share group on the destination` | A group that exists on the source also exists as a share group on the destination. | Delete the destination share group. |
 | Credential checks | The source or destination credential can't list every consumer group or describe every topic, or the destination credential can't write consumer group offsets. | Grant what the refusal names. |

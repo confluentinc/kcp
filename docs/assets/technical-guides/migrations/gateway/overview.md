@@ -144,7 +144,7 @@ Two things drive the choice.
 
 With destination coordination, the destination must hold every topic that a consumer group commits on. That has these consequences:
 
-- A source topic that isn't mirrored on the cluster link can't take commits. The static-to-dynamic conversion refuses if any consumer group has a committed offset on such a topic, and names the groups and topics. Mirror the topic, or stop the group, and run again.
+- A source topic that isn't mirrored on the cluster link can't take commits. The static-to-dynamic conversion refuses if any consumer group has a committed offset on such a topic, and names the groups and topics. Mirror the topic, or retire the group (stop its consumers, then delete the group or its offsets on that topic), and run again. Stopping the consumers alone isn't enough, because the check reads the offsets the group has retained.
 - A new source topic needs a mirror on the cluster link before any client commits on it. A first commit on an unmirrored topic fails. kcp warns about unmirrored topics that no group has committed on yet, and a topic-based migration warns about groups that commit on topics outside the link.
 - A mirror that a cluster link renames with `cluster.link.prefix` doesn't count as mirrored for the group check.
 - The conversion needs a window in which the groups it copies have no live members. If a group has live members on the destination, kcp stops and removes the fence. Clients on the source don't need to stop for the offset copy, but the fence pauses the route.

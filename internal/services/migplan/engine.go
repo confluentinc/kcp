@@ -239,13 +239,17 @@ func (e *ReconciliationEngine) convertProviders() ConvertProviders {
 // turn them into an error instead of that refusal.
 func (e *ReconciliationEngine) runConvert(ctx context.Context, in reconcile.ReconcileInput) (*reconcile.Plan, error) {
 	gatherCtx, span := tracing.Start(ctx, tracerName, "migplan.gather_facts")
-	facts, err := GatherConvertFacts(gatherCtx, e.convertProviders())
+	providers := e.convertProviders()
+	providers.SkipGroupReads = func(gw *reconcile.GatewayConfig) bool {
+		return reconcile.CoordinatesOnDestination(gw, in.TargetDomain)
+	}
+	facts, err := GatherConvertFacts(gatherCtx, providers)
 	tracing.End(span, err)
 	if err != nil {
 		return nil, err
 	}
 	var tracked map[string][]string
-	if facts.describeAllowed() {
+	if !facts.GroupReadsSkipped && facts.describeAllowed() {
 		if tracked, err = e.sourceCommittedTopics(ctx); err != nil {
 			return nil, err
 		}

@@ -782,9 +782,15 @@ func TestReconcileConvert_DestinationCoordination_DirectPlan(t *testing.T) {
 	if a.FencedAtStart {
 		t.Error("FencedAtStart must be false in direct mode")
 	}
+	// The link-topic checks read partition counts, so the topic credentials
+	// are checked; nothing about a group is.
+	for _, name := range []string{SourceTopicVisibilityCheckName, TargetTopicVisibilityCheckName} {
+		if pc := convertPrecondition(t, p.Report, name); !pc.OK {
+			t.Errorf("%s = %+v, want a pass", name, pc)
+		}
+	}
 	for _, name := range []string{
-		SourceGroupVisibilityCheckName, TargetGroupVisibilityCheckName,
-		SourceTopicVisibilityCheckName, TargetTopicVisibilityCheckName, TargetOffsetCommitCheckName,
+		SourceGroupVisibilityCheckName, TargetGroupVisibilityCheckName, TargetOffsetCommitCheckName,
 		GroupScopeCheckName, GroupSplitBrainCheckName, GroupShareClashCheckName,
 	} {
 		for _, pc := range p.Report.Preconditions {
@@ -934,5 +940,62 @@ func TestReconcileConvert_RefusesBidirectionalLink(t *testing.T) {
 		LinkFacts{Mode: "BIDIRECTIONAL"}, ClusterIDs{}, trackedGroups())
 	if !p.Report.Refused() || !hasFailedCheck(p.Report.Preconditions, LinkOneWayCheckName) {
 		t.Fatalf("want refused on %q, got %+v", LinkOneWayCheckName, p.Report.Preconditions)
+	}
+}
+
+func TestCoordinatesOnDestination(t *testing.T) {
+	onTarget := destinationConvertGateway()
+	staticGw := convertGateway()
+	staticGw.Route.Mode = RouteModeStatic
+	oneDomain := destinationConvertGateway()
+	oneDomain.Route.BoundDomains = []string{"cc"}
+	neither := convertGateway()
+	neither.Route.Rules["routing"].(map[string]any)["coordination"].(map[string]any)["group"] = "gcp"
+
+	for name, tc := range map[string]struct {
+		gw   *GatewayConfig
+		want bool
+	}{
+		"coordination on the target":    {onTarget, true},
+		"coordination on the source":    {convertGateway(), false},
+		"coordination on neither":       {neither, false},
+		"target not bound with another": {oneDomain, false},
+		"static route":                  {staticGw, false},
+		"no route":                      {&GatewayConfig{}, false},
+		"no gateway":                    {nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := CoordinatesOnDestination(tc.gw, "cc"); got != tc.want {
+				t.Errorf("CoordinatesOnDestination = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A direct conversion reads partition counts, so it needs topic DESCRIBE on
+// both clusters: a denied topic probe refuses on the visibility check instead
+// of surfacing as "partition count could not be read; rerun". Group gaps stay
+// irrelevant.
+func TestReconcileConvert_DestinationCoordination_RefusesOnTopicVisibility(t *testing.T) {
+	for name, tc := range map[string]struct {
+		groups GroupFacts
+		check  string
+	}{
+		"source": {GroupFacts{SourceTopicsIncomplete: "the source credential cannot describe arbitrary topics"}, SourceTopicVisibilityCheckName},
+		"target": {GroupFacts{TargetTopicsIncomplete: "the destination credential cannot describe arbitrary topics"}, TargetTopicVisibilityCheckName},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := ReconcileConvert(convertInput(), destinationConvertGateway(), convergedTopics, convergedTopics, linkMirrors(),
+				PartitionCounts{}, LinkFacts{}, ClusterIDs{}, tc.groups)
+			if !p.Report.Refused() || p.Artifacts != nil {
+				t.Fatalf("want a refusal, got %+v", p.Report)
+			}
+			if pc := convertPrecondition(t, p.Report, tc.check); pc.OK {
+				t.Fatalf("%s = %+v, want a failure", tc.check, pc)
+			}
+			if len(p.Report.FailFast) != 0 {
+				t.Errorf("the link-scope checks must not run on partition counts that were never read: %+v", p.Report.FailFast)
+			}
+		})
 	}
 }

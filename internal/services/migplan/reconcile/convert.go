@@ -37,6 +37,27 @@ func ReconcileConvert(in ReconcileInput, gw *GatewayConfig, sourceTopics, target
 	return applyGatewaySync(reconcileConvert(in, gw, sourceTopics, targetTopics, mirrors, partitions, link, ids, groups), gw)
 }
 
+// CoordinatesOnDestination reports whether gw's dynamic route pins consumer
+// group coordination on the target domain of a two-domain route: a conversion
+// of such a route moves no group (ReconcileConvert plans it directly). The
+// facts the plan needs are read before it runs, so the gather asks this to
+// skip the reads a direct conversion never uses. False for anything else,
+// including a route CheckPreconditions will refuse.
+func CoordinatesOnDestination(gw *GatewayConfig, targetDomain string) bool {
+	if gw == nil || gw.Route == nil || gw.Route.Mode != RouteModeDynamic || len(gw.Route.BoundDomains) != 2 {
+		return false
+	}
+	bound := false
+	for _, d := range gw.Route.BoundDomains {
+		bound = bound || d == targetDomain
+	}
+	if !bound {
+		return false
+	}
+	rt, _ := ParseRules(routingParent(gw.Route.Rules))
+	return rt.CoordinationGroup() == targetDomain
+}
+
 func reconcileConvert(in ReconcileInput, gw *GatewayConfig, sourceTopics, targetTopics []string,
 	mirrors []LinkMirror, partitions PartitionCounts, link LinkFacts, ids ClusterIDs, groups GroupFacts) *Plan {
 
@@ -127,7 +148,7 @@ func reconcileConvert(in ReconcileInput, gw *GatewayConfig, sourceTopics, target
 	}
 
 	if !groupsMove {
-		return reconcileConvertDirect(report, rc, in, bootstrapID, sourceTopics, targetTopics, mirrors, partitions, view)
+		return reconcileConvertDirect(report, rc, in, bootstrapID, sourceTopics, targetTopics, mirrors, partitions, view, groups)
 	}
 
 	report.Preconditions = append(report.Preconditions, ConvertCredentialChecks(groups)...)
@@ -219,9 +240,21 @@ func reconcileConvert(in ReconcileInput, gw *GatewayConfig, sourceTopics, target
 // partition-matched). On success the artifacts are the route converted to
 // static and the start-of-run dynamic route, whole, for a rollback.
 func reconcileConvertDirect(report Report, rc *RouteConfig, in ReconcileInput, bootstrapID string,
-	sourceTopics, targetTopics []string, mirrors []LinkMirror, partitions PartitionCounts, view RouteView) *Plan {
+	sourceTopics, targetTopics []string, mirrors []LinkMirror, partitions PartitionCounts, view RouteView, groups GroupFacts) *Plan {
 
 	refused := &Plan{Mode: ModeConvertToStatic}
+
+	// No group moves, so no group credential is checked; the link-topic checks
+	// below read partition counts, which the gather reads only when both
+	// clusters' topic DESCRIBE probes allowed. A denial refuses here, on the
+	// credential, rather than later as "partition count could not be read".
+	report.Preconditions = append(report.Preconditions,
+		checkVisibility(SourceTopicVisibilityCheckName, groups.SourceTopicsIncomplete),
+		checkVisibility(TargetTopicVisibilityCheckName, groups.TargetTopicsIncomplete))
+	if report.Refused() {
+		refused.Report = report
+		return refused
+	}
 
 	// The direct plan has no fence step and its rollback restores the route
 	// whole, so kcp's convert fence left by an earlier run (one that moved

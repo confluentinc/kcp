@@ -333,7 +333,7 @@ func checkGroupScopeToDynamic(link map[string]struct{}, committed map[string][]s
 	offending, inScope := offLinkCommits(link, committed)
 	if len(offending) > 0 {
 		return fail(GroupScopeCheckName, fmt.Sprintf(
-			"consumer group(s) %s have committed offsets on topics that are not mirrored on the cluster link; commits on these topics will fail once the route coordinates consumer groups on the destination, which has no copy of them. For each: mirror the topic on the cluster link (a mirror topic with the same name on the destination), then re-run; or stop the group (stop its consumers; if the commits are stale, delete the group's offsets on those topics with kafka-consumer-groups --delete-offsets, or delete the group)",
+			"consumer group(s) %s have committed offsets on topics that are not mirrored on the cluster link; commits on these topics will fail once the route coordinates consumer groups on the destination, which has no copy of them. For each: mirror the topic on the cluster link (a mirror topic with the same name on the destination), then re-run; or retire the group: stop its consumers, then delete the group or its offsets on those topics (kafka-consumer-groups --delete-offsets), because this check reads the offsets the group has retained, so stopping its consumers alone does not clear this refusal",
 			joinCapped(offending, 20))), nil
 	}
 	return pass(GroupScopeCheckName), inScope

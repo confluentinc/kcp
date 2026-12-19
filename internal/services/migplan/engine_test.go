@@ -503,9 +503,11 @@ type fakeGroupLister struct {
 	commitDenied  bool // CanCommitAnyOffsets reports false
 	commitErr     error
 	commitN       int
+	groupProbeN   int
 }
 
 func (f *fakeGroupLister) CanDescribeAnyGroup(context.Context) (bool, error) {
+	f.groupProbeN++
 	if f.accessErr != nil {
 		return false, f.accessErr
 	}
@@ -1342,4 +1344,30 @@ func TestRunStatic_ReadsNoGroups(t *testing.T) {
 	_, err := eng.Run(context.Background(), in)
 	require.NoError(t, err)
 	assert.Zero(t, src.calls+src.trackedN+tgt.calls+tgt.trackedN)
+}
+
+// A direct conversion (coordination already on the destination) moves no
+// group, so the run lists no source group and leans on no group permission:
+// a credential that cannot describe groups still plans.
+func TestEngineRun_DirectConversionReadsNoGroupsAndNeedsNoGroupPermission(t *testing.T) {
+	gw := convertEngineGateway()
+	gw.Route.Rules["routing"].(map[string]any)["coordination"].(map[string]any)["group"] = "cc"
+	src := &fakeGroupLister{denied: true, groups: []types.ConsumerGroupListing{{GroupID: "orders-app"}}}
+	tgt := &fakeGroupLister{denied: true, commitDenied: true}
+	eng := convertEngine(src, tgt)
+	eng.gateway = &fakeGateway{gw: gw}
+
+	plan, err := eng.Run(context.Background(), convertIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.GroupsMove {
+		t.Fatal("GroupsMove = true on a destination-coordinated route")
+	}
+	if plan.Report.Refused() {
+		t.Fatalf("a direct conversion must not refuse on group permissions or a bogus partition-count read, got %+v", plan.Report.Preconditions)
+	}
+	if src.calls != 0 || tgt.calls != 0 || src.trackedN != 0 {
+		t.Errorf("ListGroups %d/%d, CommittedTopics %d: a direct conversion reads no group", src.calls, tgt.calls, src.trackedN)
+	}
 }
