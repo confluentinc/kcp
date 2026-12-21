@@ -11,8 +11,10 @@ auto_cancel:
 # The whole pipeline's ceiling. The static idempotent-fsm e2e job alone takes about
 # an hour (its tests sum to about 49 minutes, plus environment setup): each fence
 # and switch on a rolling gateway waits for the replaced pod to be gone, about 30s.
+# The static-to-dynamic e2e job needs up to 3 hours (see its own limit), and no job
+# may have a limit longer than this one.
 execution_time_limit:
-  hours: 2
+  hours: 3
 
 queue:
   - when: "branch != 'main'"
