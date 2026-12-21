@@ -740,6 +740,97 @@ func TestNewResult_CarriesRestoreRoute(t *testing.T) {
 	}
 }
 
+func TestNewResult_CarriesGroupsMove(t *testing.T) {
+	for _, move := range []bool{true, false} {
+		plan := &reconcile.Plan{Mode: reconcile.ModeConvertToStatic, GroupsMove: move, Artifacts: &reconcile.Artifacts{
+			SwitchoverRules: []byte("route: static\n"), RestoreRoute: []byte("route: dynamic\n"), RollbackAllowed: true}}
+		r := newResult(plan)
+		if r.GroupsMove != move {
+			t.Errorf("GroupsMove = %v, want %v", r.GroupsMove, move)
+		}
+		if r.RestoreRouteYAML != "route: dynamic\n" {
+			t.Errorf("RestoreRouteYAML = %q, want the plan's restore route", r.RestoreRouteYAML)
+		}
+	}
+}
+
+func TestBuildReconcileInput_StaticToDynamicCarriesCoordination(t *testing.T) {
+	g := gm("migration-route", "cc", nil)
+	asS2DConversion(g)
+	in, err := buildReconcileInput(g)
+	require.NoError(t, err)
+	assert.Equal(t, reconcile.CoordinationSource, in.Coordination, "an omitted field defaults to source")
+
+	g.Spec.StaticToDynamicConversion.ConsumerGroupCoordination = manifest.CoordinationDestination
+	in, err = buildReconcileInput(g)
+	require.NoError(t, err)
+	assert.Equal(t, reconcile.CoordinationDestination, in.Coordination)
+}
+
+// TestNeedsGroupListers: Reconcile wires consumer-group listers (through
+// buildConvertProviders) for a dynamic-to-static conversion and for a
+// destination-mode static-to-dynamic conversion only.
+func TestNeedsGroupListers(t *testing.T) {
+	cases := []struct {
+		in   reconcile.ReconcileInput
+		want bool
+	}{
+		{reconcile.ReconcileInput{Type: reconcile.TypeDynamicToStatic}, true},
+		{reconcile.ReconcileInput{Type: reconcile.TypeStaticToDynamic, Coordination: reconcile.CoordinationDestination}, true},
+		{reconcile.ReconcileInput{Type: reconcile.TypeStaticToDynamic, Coordination: reconcile.CoordinationSource}, false},
+		{reconcile.ReconcileInput{Type: reconcile.TypeStaticToDynamic}, false},
+		{reconcile.ReconcileInput{Type: reconcile.TypeDynamic, Coordination: reconcile.CoordinationDestination}, false},
+		{reconcile.ReconcileInput{Type: reconcile.TypeStatic}, false},
+	}
+	for _, tc := range cases {
+		assert.Equal(t, tc.want, needsGroupListers(tc.in), "%s/%q", tc.in.Type, tc.in.Coordination)
+	}
+}
+
+func TestOffsetSyncWorkers_StaticToDynamic(t *testing.T) {
+	g := gm("migration-route", "cc", nil)
+	asS2DConversion(g)
+	g.Spec.StaticToDynamicConversion.Policies.OffsetSyncConcurrency = 3
+	assert.Equal(t, 3, offsetSyncWorkers(g), "reconcile reads committed topics with the s2d policy's workers")
+}
+
+// A destination-mode static-to-dynamic Reconcile wires its staged-secret check over a gateway service: the
+// injected one when given, else one it builds from the manifest's kubeconfig; an injected secret checker means
+// none is built. The manifest has no target Kafka, so once wired the provider build fails the same way every
+// time; only the unwired branch reaches the unresolvable kubeconfig.
+func TestReconcile_S2DDestination_WiresTheSecretCheckOverTheRunsGatewayService(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	g := gm("migration-route", "cc", nil)
+	asS2DConversion(g)
+	g.Spec.StaticToDynamicConversion.ConsumerGroupCoordination = manifest.CoordinationDestination
+	g.Spec.Gateway.Kubeconfig = "~/kube"
+	g.Spec.Gateway.Namespace = "confluent"
+	g.Spec.Gateway.CrName = "my-gateway"
+	const providersErr = "spec.target.kafka: required"
+
+	t.Run("nothing injected builds a service", func(t *testing.T) {
+		_, err := Reconcile(context.Background(), g, WithOutput(io.Discard))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "spec.gateway.kubeconfig", "the unwired secret check builds a service from the kubeconfig")
+	})
+	t.Run("an injected service is used and none is built", func(t *testing.T) {
+		_, err := Reconcile(context.Background(), g, WithGatewayService(gateway.NewK8sService("")), WithOutput(io.Discard))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), providersErr)
+		assert.NotContains(t, err.Error(), "spec.gateway.kubeconfig")
+	})
+	t.Run("an injected secret checker builds no service", func(t *testing.T) {
+		_, err := Reconcile(context.Background(), g,
+			WithSecretExistenceChecker(&fakeSecretChecker{}),
+			WithGatewaySource(NewGatewayFile(s2dFixture, "migration-route")),
+			WithOutput(io.Discard))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), providersErr)
+		assert.NotContains(t, err.Error(), "spec.gateway.kubeconfig")
+	})
+}
+
 // Every declared type except reversible is reconciled by Reconcile's generic
 // path; the manifests here carry no cluster config, so the run stops on a
 // later I/O error, but never on "no section declared".

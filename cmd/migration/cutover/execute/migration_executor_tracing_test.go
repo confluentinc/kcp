@@ -5,6 +5,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/confluentinc/kcp/internal/services/migplan/reconcile"
 	"github.com/confluentinc/kcp/internal/tracing/tracingtest"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -100,5 +101,25 @@ func TestExecute_ConvertMode_TracesUnderTheCommandSpan(t *testing.T) {
 	requireStarted(t, spans, run)
 	strategy, _ := tracingtest.Attr(run, "kcp.strategy")
 	assert.Equal(t, "d2s", strategy.AsString())
+	tracingtest.AssertNoValues(t, spans, "orders-app", "orders")
+}
+
+func TestExecute_ToDynamicDestinationMode_TracesUnderTheCommandSpan(t *testing.T) {
+	rec := tracingtest.Install(t)
+	g := loadGateway(t, toDynamicDestinationFixture(t, "").manifestPath)
+	config := buildFreshMigrationConfig(g, "msk-prod-to-cc-batch-1")
+	w := newToDynamicWorld(reconcile.ClusterIDs{Target: toDynamicFixtureTargetClusterID}, "orders-app")
+	cmd, root := commandWithRootSpan()
+
+	require.NoError(t, runToDynamicBranch(cmd, g, &config, toDynamicDestinationResult(t),
+		toDynamicDestinationDeps(newPatchRecordingGateway(), &groupSyncBuilder{w: w})))
+	root.End()
+
+	spans := tracingtest.Spans(rec)
+	assert.Len(t, tracingtest.FindAll(spans, "migration.build_services"), 1, "one build_services span covers the gateway and the group-sync services")
+	run := requireUnderRoot(t, spans, root)
+	requireStarted(t, spans, run)
+	strategy, _ := tracingtest.Attr(run, "kcp.strategy")
+	assert.Equal(t, "s2d", strategy.AsString())
 	tracingtest.AssertNoValues(t, spans, "orders-app", "orders")
 }

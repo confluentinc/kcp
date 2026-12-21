@@ -1,12 +1,12 @@
 package statictodynamic
 
-import routeconversion "github.com/confluentinc/kcp/integration-tests/route-conversion"
+import "github.com/confluentinc/kcp/integration-tests/lib"
 
 // AckedAndConsumedAfter counts the records the producer had acknowledged after
 // afterMs (Unix ms, the clock the client tools log in) that a consumer read.
 // Zero means the clients showed no progress through the converted route: every
 // acknowledged record could have come from before the conversion.
-func AckedAndConsumedAfter(acked map[string]routeconversion.ProducedRecord, consumed map[string]int, afterMs int64) int {
+func AckedAndConsumedAfter(acked map[string]lib.ProducedRecord, consumed map[string]int, afterMs int64) int {
 	n := 0
 	for v, rec := range acked {
 		if rec.TimestampMs > afterMs && consumed[v] > 0 {

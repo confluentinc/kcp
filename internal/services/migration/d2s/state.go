@@ -8,6 +8,9 @@
 // verify (gateway.Transitioner), and the committed-offset engine (groupoffsets). Nothing is persisted:
 // every run starts at uninitialized and re-derives everything from the live world.
 //
+// A route that already coordinates on the destination moves no group: reconcile's plan says so
+// (migplan.Result.GroupsMove false) and the run is initialize then switch, with no fence and no offset copy.
+//
 // Not to be confused with internal/services/migration/offset_sync.go, which toggles the cluster link's
 // consumer.offset.sync.enable.
 package d2s
@@ -28,7 +31,9 @@ const (
 	EventFence       = "fence"
 	EventVerifyFence = "verify_fence"
 	EventSyncOffsets = "sync_offsets"
-	EventSwitch      = "switch"
+	// EventSwitch switches the route to static: from offsets_synced when groups move, or straight from
+	// initialized when they do not (the route already coordinates on the destination). onSwitch guards which.
+	EventSwitch = "switch"
 
 	// EventAbortFence rolls back to initialized from any fenced state before the switch (fenced,
 	// fence_verified, offsets_synced; spec decision 10): offsets written before the switch are inert, because

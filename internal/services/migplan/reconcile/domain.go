@@ -16,4 +16,20 @@ type RouteView struct {
 	DefaultDomain string
 	SourceDomain  string
 	TargetDomain  string
+	// Coordination is where the route's rules.routing.coordination.group
+	// lives, resolved during preconditions: the source or the destination
+	// (target) domain. Empty until CheckPreconditions passes.
+	Coordination Coordination
 }
+
+// Coordination is the bound domain a dynamic route coordinates consumer
+// groups on: rules.routing.coordination.group named against the route's two
+// bound domains.
+type Coordination string
+
+const (
+	// CoordinationSource: coordination.group is the source domain.
+	CoordinationSource Coordination = "source"
+	// CoordinationDestination: coordination.group is the target domain.
+	CoordinationDestination Coordination = "destination"
+)

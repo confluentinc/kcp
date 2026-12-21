@@ -38,9 +38,15 @@ type Result struct {
 	Refused        bool     // true ⇔ infeasible; the three above are empty
 	Reasons        []string // why, when Refused (failed checks + blocked topics)
 
-	// RestoreRouteYAML is, for a static-to-dynamic conversion, the start-of-run
-	// static route as a whole {route: …}: what a rollback puts back.
+	// RestoreRouteYAML is the start-of-run route as a whole {route: …}: what a
+	// rollback puts back. A static-to-dynamic conversion sets the static
+	// route; a dynamic-to-static conversion that moves no group sets the
+	// dynamic route.
 	RestoreRouteYAML string
+
+	// GroupsMove is reconcile.Plan.GroupsMove: the run moves consumer-group
+	// coordination (fence, verify, offset copy before the switch).
+	GroupsMove bool
 
 	// RestoreOffsetSync is reconcile.Report.RestoreOffsetSync: a static run
 	// must set the link's consumer offset sync back to the manifest's baseline
@@ -192,13 +198,25 @@ func Reconcile(ctx context.Context, g *manifest.GatewayMigration, opts ...Option
 	// verify_fence uses (BuildConvertProviders), so the two read the live world
 	// through identical wiring (decision 22). Only the gateway source stays
 	// injectable here, for testing.
-	if in.Type == reconcile.TypeDynamicToStatic {
-		p, closer, err := buildConvertProviders(g, o.gateway, true, o.svc)
+	// A destination-mode static-to-dynamic conversion moves consumer groups, so
+	// it reads the same facts through the same wiring; it also checks the
+	// static route's staged secrets.
+	if needsGroupListers(in) {
+		secrets, svc := o.secrets, o.svc
+		if in.Type == reconcile.TypeStaticToDynamic && secrets == nil {
+			if svc == nil {
+				if svc, err = buildGatewayService(g); err != nil {
+					return nil, err
+				}
+			}
+			secrets = buildSecretExistenceChecker(g, svc)
+		}
+		p, closer, err := buildConvertProviders(g, o.gateway, true, svc)
 		if err != nil {
 			return nil, err
 		}
 		defer func() { _ = closer.Close() }()
-		engine := NewReconciliationEngine(p.Gateway, p.Source, p.Target, p.Link, o.secrets).
+		engine := NewReconciliationEngine(p.Gateway, p.Source, p.Target, p.Link, secrets).
 			WithGroupListers(p.SourceGroups, p.TargetGroups)
 		return runAndRender(ctx, engine, in, g, o)
 	}
@@ -225,7 +243,56 @@ func Reconcile(ctx context.Context, g *manifest.GatewayMigration, opts ...Option
 	}
 	defer func() { _ = tgtCloser.Close() }()
 
-	return runAndRender(ctx, NewReconciliationEngine(gw, src, tgt, link, secrets), in, g, o)
+	engine := NewReconciliationEngine(gw, src, tgt, link, secrets)
+	if in.Type == reconcile.TypeDynamic {
+		// Consumer-group clients are built only if the live route turns out to
+		// be destination-coordinated; a source-coordinated run opens none.
+		engine.WithGroupListerFactory(func() (GroupLister, GroupLister, io.Closer, error) {
+			return buildGroupListers(g)
+		})
+	}
+	return runAndRender(ctx, engine, in, g, o)
+}
+
+// buildGroupListers builds the source and destination consumer-group listers
+// from the manifest, with a closer for both.
+func buildGroupListers(g *manifest.GatewayMigration) (GroupLister, GroupLister, io.Closer, error) {
+	var opened closers
+	srcConn, err := sourceConn(g)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	srcGroups, srcCloser, err := buildGroupLister(srcConn, offsetSyncWorkers(g))
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	opened = append(opened, srcCloser)
+	tgtConn, err := targetConn(g)
+	if err != nil {
+		_ = opened.Close()
+		return nil, nil, nil, err
+	}
+	tgtGroups, tgtCloser, err := buildGroupLister(tgtConn, offsetSyncWorkers(g))
+	if err != nil {
+		_ = opened.Close()
+		return nil, nil, nil, err
+	}
+	opened = append(opened, tgtCloser)
+	return srcGroups, tgtGroups, opened, nil
+}
+
+// needsGroupListers reports whether a run reads consumer-group facts, and so
+// builds its providers through buildConvertProviders: a dynamic-to-static
+// conversion, and a static-to-dynamic conversion with destination
+// coordination. Every other run reads exactly what it read before.
+func needsGroupListers(in reconcile.ReconcileInput) bool {
+	switch in.Type {
+	case reconcile.TypeDynamicToStatic:
+		return true
+	case reconcile.TypeStaticToDynamic:
+		return in.Coordination == reconcile.CoordinationDestination
+	}
+	return false
 }
 
 // runAndRender runs engine on in, renders the report and returns the Result.
@@ -292,7 +359,7 @@ func runReversibleAndRender(ctx context.Context, g *manifest.GatewayMigration, o
 
 func newResult(plan *reconcile.Plan) *Result {
 	r := &Result{Refused: plan.Report.Refused(), RestoreOffsetSync: plan.Report.RestoreOffsetSync,
-		NothingToDo: plan.NothingToDo, GatewayYAML: plan.GatewayYAML, PlanBaseline: plan.GatewayGeneration,
+		NothingToDo: plan.NothingToDo, GroupsMove: plan.GroupsMove, GatewayYAML: plan.GatewayYAML, PlanBaseline: plan.GatewayGeneration,
 		Report: plan.Report, Mode: plan.Mode, Reversal: plan.Reversal}
 	if plan.Artifacts != nil {
 		r.PromoteTopics = plan.Artifacts.PromoteTopics
@@ -422,6 +489,7 @@ func buildReconcileInput(g *manifest.GatewayMigration) (reconcile.ReconcileInput
 		return in, nil
 	case manifest.MigrationTypeStaticToDynamic:
 		in.Type = reconcile.TypeStaticToDynamic
+		in.Coordination = reconcile.Coordination(g.Spec.StaticToDynamicConversion.EffectiveCoordination())
 		return in, nil
 	case manifest.MigrationTypeStatic:
 		in.Type = reconcile.TypeStatic
@@ -707,11 +775,15 @@ func buildGroupLister(conn types.KafkaSourceConn, workers int) (GroupLister, io.
 	return NewKafkaGroupLister(cg, fetchers, workers), cg, nil
 }
 
-// offsetSyncWorkers is the migration's offset sync worker count: reconcile reads
-// the groups' committed topics with as many workers as the run reads and writes
+// offsetSyncWorkers is the migration's offset sync worker count (d2s, s2d in
+// destination mode, or a reversible static migration): reconcile reads the
+// groups' committed topics with as many workers as the run reads and writes
 // their offsets.
 func offsetSyncWorkers(g *manifest.GatewayMigration) int {
 	if c := g.Spec.DynamicToStaticConversion; c != nil {
+		return c.Policies.EffectiveOffsetSyncConcurrency()
+	}
+	if c := g.Spec.StaticToDynamicConversion; c != nil {
 		return c.Policies.EffectiveOffsetSyncConcurrency()
 	}
 	if r := g.Spec.ReversibleStaticMigration; r != nil {

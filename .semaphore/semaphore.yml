@@ -730,6 +730,11 @@ blocks:
         # conversion rolls the gateway pods in both; the modes prove kcp
         # confirms it with hot reload on and off.
         - name: 'static-to-dynamic e2e'
+          # The rollout job's tests sum to about 105 minutes (each conversion,
+          # promote and switch waits for the replaced pods to be gone), plus
+          # environment setup, so it needs more than the pipeline's 2 hours.
+          execution_time_limit:
+            hours: 3
           matrix:
             - env_var: GATEWAY_MODE
               values: ['hot-reload', 'rollout']

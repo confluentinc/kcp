@@ -4,17 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
-	"strings"
 
-	"go.opentelemetry.io/otel/attribute"
-
-	"github.com/confluentinc/kcp/internal/services/groupoffsets"
 	"github.com/confluentinc/kcp/internal/services/migplan"
 	"github.com/confluentinc/kcp/internal/services/migplan/reconcile"
+	"github.com/confluentinc/kcp/internal/services/migration/groupsync"
 	"github.com/confluentinc/kcp/internal/services/migration/migrun"
-	"github.com/confluentinc/kcp/internal/tracing"
-	"github.com/confluentinc/kcp/internal/types"
 )
 
 // ErrVerifyRefused is returned by VerifyFence when a conversion check refuses on the facts gathered after the
@@ -84,90 +78,38 @@ func (a *D2SActions) VerifyFence(ctx context.Context, config *migrun.MigrationCo
 	}
 	a.reporter.Success("Route and credentials re-checked after the fence")
 
-	// 2. Snapshot 1.
-	groups, err := groupoffsets.ListGroups(ctx, "source", a.deps.SourceGroups)
-	if err != nil {
-		return fmt.Errorf("listing source consumer groups for the first snapshot: %w", err)
+	// 2. to 8. Snapshot, link and group checks, the direct-commit window, split-brain, hand-off.
+	handoff, err := groupsync.Verify(ctx, groupsync.VerifyInput{
+		Facts:  facts,
+		Report: report,
+		Scope: func(facts *migplan.ConvertFacts, committed map[string][]string) reconcile.LinkScope {
+			gf := facts.GroupFacts(committed)
+			return reconcile.CheckLinkScope(reconcile.LinkScopeInput{
+				Mirrors:         facts.Link.LinkMirrors,
+				SourceTopics:    facts.SourceTopics,
+				TargetTopics:    facts.TargetTopics,
+				Partitions:      facts.Partitions,
+				View:            view,
+				CommittedTopics: gf.TrackedTopics,
+				TargetStates:    gf.TargetStates,
+				TargetTypes:     gf.TargetTypes,
+			})
+		},
+		Deps:       a.deps.groupsync(),
+		Policy:     p.groupsync(),
+		Reporter:   groupsyncReporter{a.reporter},
+		SpanPrefix: "d2s",
+		PolicyPath: "spec.dynamicToStaticConversion.policies",
+		Refused:    ErrVerifyRefused,
+	})
+	var refusal *groupsync.Refusal
+	if errors.As(err, &refusal) {
+		return a.refuse(config, refusal.Report)
 	}
-	first, err := groupoffsets.TakeSnapshot(ctx, a.deps.Fetchers, groups, p.Workers)
 	if err != nil {
-		return fmt.Errorf("taking the first committed-offset snapshot: %w", err)
-	}
-	a.reporter.Detail("First snapshot: %d of %d source consumer group(s) have committed offsets", len(first), len(groups))
-
-	// 3. The link and group checks. The untracked-topic warning (scope.UntrackedTopicsWarning) is reconcile's
-	// alone and is not repeated here.
-	var scope reconcile.LinkScope
-	if err := inSpan(ctx, "d2s.check_link_scope", func(ctx context.Context) error {
-		gf := facts.GroupFacts(first.CommittedTopics())
-		scope = reconcile.CheckLinkScope(reconcile.LinkScopeInput{
-			Mirrors:         facts.Link.LinkMirrors,
-			SourceTopics:    facts.SourceTopics,
-			TargetTopics:    facts.TargetTopics,
-			Partitions:      facts.Partitions,
-			View:            view,
-			CommittedTopics: gf.TrackedTopics,
-			TargetStates:    gf.TargetStates,
-			TargetTypes:     gf.TargetTypes,
-		})
-		report.Unchanged = scope.Unchanged
-		report.FailFast = scope.FailFast
-		report.Preconditions = append(report.Preconditions, scope.Preconditions...)
-		report.Warnings = append(report.Warnings, scope.Warnings...)
-		// The in-scope groups exist once the group rule passed, so a later refusal (split brain) keeps the count.
-		if scope.InScopeGroups != nil {
-			tracing.SetAttributes(ctx, attribute.Int("kcp.groups.in_scope", len(scope.InScopeGroups)))
-		}
-		if scope.Refused() {
-			return a.refuse(config, report)
-		}
-		return nil
-	}); err != nil {
 		return err
 	}
-	inScope := scope.InScopeGroups
-	a.reporter.Success("Link topics and consumer groups re-checked: %d link topic(s), %d in-scope consumer group(s)", len(facts.Link.LinkMirrors), len(inScope))
-
-	// 4-6. Only with a non-zero window: wait, snapshot 2 from a fresh listing, and the diff.
-	// ErrRogueCommits is returned as is; so is a wait, list or fetch failure (not evidence of a commit).
-	second := first
-	if p.DetectUnroutedCommitsDuration == 0 {
-		slog.Debug("unrouted commit detection disabled, skipping")
-		a.reporter.Detail("Detection disabled (spec.dynamicToStaticConversion.policies.detectUnroutedCommitsDuration=0) — skipping check")
-		tracing.MarkSkipped(ctx, "detection_disabled")
-	} else {
-		a.reporter.Detail("Watching committed offsets for %s, for a client committing to the source directly...", p.DetectUnroutedCommitsDuration)
-		second, err = groupoffsets.DetectRogueCommits(ctx, first, a.deps.SourceGroups, a.deps.Fetchers, p.Workers, p.DetectUnroutedCommitsDuration, a.deps.Wait)
-		if err != nil {
-			return err
-		}
-		a.reporter.Success("Committed offsets held still while fenced — no direct commits detected")
-	}
-
-	// 7. Split-brain again, after snapshot 1. Refusal only; the idle-group warning is not repeated.
-	listing, err := groupoffsets.ListGroups(ctx, "destination", a.deps.DestinationGroups)
-	if err != nil {
-		return fmt.Errorf("listing destination consumer groups after snapshot 1: %w", err)
-	}
-	if err := inSpan(ctx, "d2s.check_split_brain", func(context.Context) error {
-		splitBrain, _ := reconcile.CheckGroupSplitBrain(inScope, groupStates(listing))
-		if !splitBrain.OK {
-			report.Preconditions = replacePrecondition(report.Preconditions, splitBrain)
-			return a.refuse(config, report)
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
-
-	// 8. Hand-off. Never nil after a pass, even with no in-scope group: sync_offsets then writes nothing. A pass
-	// renders no report, so the link scope's warnings (idle destination groups whose offsets sync will
-	// overwrite) are printed here.
-	a.handoff = restrictTo(second, inScope)
-	for _, wn := range scope.Warnings {
-		a.reporter.warn("%s", wn)
-	}
-	a.reporter.Success("Fence verified — %d consumer group(s) to sync", len(a.handoff))
+	a.handoff = handoff
 	return nil
 }
 
@@ -187,52 +129,5 @@ func convertFenceCheck(gw *reconcile.GatewayConfig) reconcile.PreconditionResult
 // refuse renders report as --dry-run would and returns ErrVerifyRefused carrying every failed check.
 func (a *D2SActions) refuse(config *migrun.MigrationConfig, report reconcile.Report) error {
 	migplan.RenderReport(a.deps.Out, report, migplan.RenderView{Route: config.Route, TargetDomain: a.deps.Input.TargetDomain, Mode: reconcile.ModeConvertToStatic})
-	var reasons []string
-	for _, pc := range report.Preconditions {
-		if !pc.OK {
-			reasons = append(reasons, pc.Name+": "+pc.Detail)
-		}
-	}
-	for _, tv := range report.FailFast {
-		reasons = append(reasons, tv.Topic+": "+tv.Reason)
-	}
-	return fmt.Errorf("%w:\n%s", ErrVerifyRefused, strings.Join(reasons, "\n"))
-}
-
-// groupStates is each listed group's state.
-func groupStates(listing []types.ConsumerGroupListing) map[string]string {
-	out := make(map[string]string, len(listing))
-	for _, l := range listing {
-		out[l.GroupID] = l.State
-	}
-	return out
-}
-
-// restrictTo is snap with only groups' entries. The result is never nil.
-func restrictTo(snap groupoffsets.Snapshot, groups []string) groupoffsets.Snapshot {
-	out := groupoffsets.Snapshot{}
-	for _, g := range groups {
-		if offsets, ok := snap[g]; ok {
-			out[g] = offsets
-		}
-	}
-	return out
-}
-
-// replacePrecondition puts pc in place of the precondition with the same name, or appends it.
-func replacePrecondition(pcs []reconcile.PreconditionResult, pc reconcile.PreconditionResult) []reconcile.PreconditionResult {
-	out := make([]reconcile.PreconditionResult, 0, len(pcs)+1)
-	replaced := false
-	for _, p := range pcs {
-		if p.Name == pc.Name {
-			out = append(out, pc)
-			replaced = true
-			continue
-		}
-		out = append(out, p)
-	}
-	if !replaced {
-		out = append(out, pc)
-	}
-	return out
+	return fmt.Errorf("%w:\n%s", ErrVerifyRefused, groupsync.Reasons(report))
 }
