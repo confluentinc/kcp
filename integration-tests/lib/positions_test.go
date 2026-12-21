@@ -89,6 +89,27 @@ func TestRebalanceEventsBetween_CountsOnlyEventsInTheWindow(t *testing.T) {
 	require.Empty(t, RebalanceEventsBetween(both, 180000, 190000), "a shutdown revocation at the bound is outside the window")
 }
 
+func TestLastRebalanceBetween_LatestEventInTheWindow(t *testing.T) {
+	a := mustConsumer(t, "a", lines(assigned, revoked, `{"timestamp":170000,"name":"partitions_assigned","partitions":[]}`,
+		`{"timestamp":190000,"name":"partitions_revoked","partitions":[]}`))
+	b := mustConsumer(t, "b", lines(assigned))
+	both := []ConsumerLog{a, b}
+	require.EqualValues(t, 170000, LastRebalanceBetween(both, 160000, 180000))
+	require.EqualValues(t, 0, LastRebalanceBetween(both, 175000, 180000), "no event in the window")
+	require.EqualValues(t, 170000, LastRebalanceBetween(both, 160000, 190000), "the upper bound is exclusive")
+	require.EqualValues(t, 190000, LastRebalanceBetween(both, 160000, 190001))
+}
+
+func TestLastAckedMs_LatestAckOfThisRunsRecords(t *testing.T) {
+	pl := ProducerLog{Acked: map[string]ProducedRecord{
+		"7.1": {Value: "7.1", TimestampMs: 100},
+		"7.2": {Value: "7.2", TimestampMs: 300},
+		"8.1": {Value: "8.1", TimestampMs: 900}, // another run's prefix
+	}}
+	require.EqualValues(t, 300, LastAckedMs([]ProducerLog{pl}, "7"))
+	require.EqualValues(t, 0, LastAckedMs([]ProducerLog{pl}, "9"))
+}
+
 func TestCommitErrorsBetween_InTimeOrderWithinTheWindow(t *testing.T) {
 	a := mustConsumer(t, "a", lines(committed(5000, false), committed(9000, false), committed(20000, false)))
 	b := mustConsumer(t, "b", lines(committed(7000, false), committed(1000, false)))

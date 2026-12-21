@@ -138,6 +138,37 @@ func RebalanceEventsBetween(consumers []ConsumerLog, fromMs, untilMs int64) map[
 	return out
 }
 
+// LastRebalanceBetween is the time of the latest partitions_assigned or
+// partitions_revoked event of any member in [fromMs, untilMs), or 0 if there
+// is none. untilMs is exclusive, as for RebalanceEventsBetween.
+func LastRebalanceBetween(consumers []ConsumerLog, fromMs, untilMs int64) int64 {
+	var last int64
+	for _, c := range consumers {
+		for _, ts := range append(append([]int64(nil), c.AssignedAtMs...), c.RevokedAtMs...) {
+			if ts >= fromMs && ts < untilMs && ts > last {
+				last = ts
+			}
+		}
+	}
+	return last
+}
+
+// LastAckedMs is the ack time of the latest acknowledged record of this run
+// (values "<valuePrefix>.<n>"), or 0 if none. Consumers stop after the
+// producers, so it bounds the run's own events from the shutdown ones.
+func LastAckedMs(producers []ProducerLog, valuePrefix string) int64 {
+	prefix := valuePrefix + "."
+	var last int64
+	for _, p := range producers {
+		for v, rec := range p.Acked {
+			if strings.HasPrefix(v, prefix) && rec.TimestampMs > last {
+				last = rec.TimestampMs
+			}
+		}
+	}
+	return last
+}
+
 // CommitErrorsBetween returns every failed commit in [fromMs, untilMs), over
 // all members, in time order. Capture untilMs before the clients are stopped,
 // as for RebalanceEventsBetween.

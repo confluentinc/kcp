@@ -701,7 +701,8 @@ func transitionBounds(win lib.Windows, fenceConfirmedMs, switchConfirmedMs int64
 // bounded: none unexplained; the manual-commit group's at most one
 // max.poll.records per member; the auto-commit group's at most its fence
 // backlog (the records acknowledged from one auto-commit interval plus the
-// fence-onset lead before the fence to the fence's confirmation).
+// fence-onset lead before the fence to the fence's confirmation, or to the
+// last member rebalance after the fence began if that is later).
 func requireBoundedReReads(t *testing.T, results []lib.GroupResult, logs []groupLogs, win lib.Windows, b lib.Bounds) {
 	t.Helper()
 	for i, res := range results {
@@ -710,7 +711,19 @@ func requireBoundedReReads(t *testing.T, results []lib.GroupResult, logs []group
 			res.Group, res.ByClass[lib.DupUnexplained])
 		if gl.g.autoCommit {
 			from := win.FenceOnsetMs - autoCommitInterval.Milliseconds() - b.FenceBefore.Milliseconds()
-			backlog := lib.AckedBetween(gl.producers, gl.prefix, from, win.FenceOnsetMs+b.FenceAfter.Milliseconds())
+			end := win.FenceOnsetMs + b.FenceAfter.Milliseconds()
+			// A member whose gateway connection is cut while the gateway applies
+			// the change (a hot reload cuts them) does not commit until it times
+			// out and rejoins, and the rejoin re-reads from its last commit. So
+			// when a member rebalanced after the fence began, the backlog runs
+			// to that rebalance. Events after the last ack are the clients'
+			// shutdown, not the transition's.
+			switchEnd := win.SwitchDoneMs + b.SwitchAfter.Milliseconds()
+			until := min(switchEnd, lib.LastAckedMs(gl.producers, gl.prefix)+1)
+			if rb := lib.LastRebalanceBetween(gl.consumers, win.FenceOnsetMs, until); rb > end {
+				end = rb
+			}
+			backlog := lib.AckedBetween(gl.producers, gl.prefix, from, end)
 			require.LessOrEqualf(t, len(res.Duplicates), backlog,
 				"group %s (auto-commit): %d re-read(s), more than the fence backlog of %d record(s)", res.Group, len(res.Duplicates), backlog)
 			continue

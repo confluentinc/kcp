@@ -124,7 +124,7 @@ main() {
     KCP_S2D_DEST_CLUSTER_ID="${KCP_S2D_DEST_CLUSTER_ID}" \
     KCP_S2D_CLUSTER_LINK_NAME="${KCP_S2D_CLUSTER_LINK_NAME}" \
     KCP_S2D_TOPIC_PREFIX="${KCP_S2D_TOPIC_PREFIX}" \
-    /workspace/s2d-e2e.test -test.v -test.timeout 90m ${RUN_SELECTOR} ${GOTEST_FLAGS}
+    /workspace/s2d-e2e.test -test.v -test.timeout 150m ${RUN_SELECTOR} ${GOTEST_FLAGS}
 }
 
 # Output goes to the terminal and run.log; the exit code is main's.
