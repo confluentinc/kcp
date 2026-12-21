@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	routeconversion "github.com/confluentinc/kcp/integration-tests/route-conversion"
+	"github.com/confluentinc/kcp/integration-tests/lib"
 	"github.com/stretchr/testify/require"
 )
 
@@ -109,7 +109,7 @@ func (e *env) checkDelivery(t *testing.T, producer *clientProc, consumers []*cli
 	t.Helper()
 	f, err := os.Open(producer.logPath)
 	require.NoError(t, err)
-	pl, err := routeconversion.ParseProducerLog(f)
+	pl, err := lib.ParseProducerLog(f)
 	_ = f.Close()
 	require.NoError(t, err)
 
@@ -118,7 +118,7 @@ func (e *env) checkDelivery(t *testing.T, producer *clientProc, consumers []*cli
 	for i, c := range consumers {
 		f, err := os.Open(c.logPath)
 		require.NoError(t, err)
-		cl, err := routeconversion.ParseConsumerLog(members[i], f)
+		cl, err := lib.ParseConsumerLog(members[i], f)
 		_ = f.Close()
 		require.NoError(t, err)
 		revocations += cl.Revocations

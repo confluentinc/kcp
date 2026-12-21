@@ -1,6 +1,10 @@
 package reconcile
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
 
 func dynGateway() *GatewayConfig {
 	return &GatewayConfig{Route: &RouteConfig{
@@ -76,11 +80,12 @@ func TestPreconditionsFailures(t *testing.T) {
 	if _, _, ok := CheckPreconditions(base, dynGateway(), LinkFacts{OffsetSyncEnabled: true}, ClusterIDs{}); ok {
 		t.Error("offset sync enabled must fail")
 	}
-	// coordination not on source
+	// coordination on neither bound domain (on the target it passes: see
+	// TestCheckPreconditions_CoordinationDestinationPasses)
 	gw := dynGateway()
-	gw.Route.Rules["routing"].(map[string]any)["coordination"].(map[string]any)["group"] = "cc"
+	gw.Route.Rules["routing"].(map[string]any)["coordination"].(map[string]any)["group"] = "gcp"
 	if _, _, ok := CheckPreconditions(base, gw, LinkFacts{}, ClusterIDs{}); ok {
-		t.Error("coordination not on source must fail")
+		t.Error("coordination on neither bound domain must fail")
 	}
 	// static route
 	gw2 := dynGateway()
@@ -139,6 +144,81 @@ func TestPreconditionsClusterIdentity(t *testing.T) {
 	// can't prove a mismatch, so it must skip (pass), not fail.
 	if _, _, ok := CheckPreconditions(base, gw, LinkFacts{}, ClusterIDs{}); !ok {
 		t.Error("empty cluster ids must skip (pass), not fail")
+	}
+}
+
+// coordinationCheck returns the coordination precondition, whichever name it
+// carries.
+func coordinationCheck(t *testing.T, res []PreconditionResult) PreconditionResult {
+	t.Helper()
+	for _, r := range res {
+		if strings.HasPrefix(r.Name, "coordination.group pinned on") {
+			return r
+		}
+	}
+	t.Fatalf("no coordination precondition in %+v", res)
+	return PreconditionResult{}
+}
+
+func TestCheckPreconditions_CoordinationDestinationPasses(t *testing.T) {
+	in := ReconcileInput{Type: TypeDynamic, Route: "migration-route", TargetDomain: "cc"}
+	gw := dynGateway()
+	gw.Route.Rules["routing"].(map[string]any)["coordination"].(map[string]any)["group"] = "cc"
+
+	res, view, ok := CheckPreconditions(in, gw, LinkFacts{}, ClusterIDs{})
+	if !ok {
+		t.Fatalf("coordination on the target domain must pass, got %+v", res)
+	}
+	if view.Coordination != CoordinationDestination {
+		t.Errorf("view.Coordination = %q, want %q", view.Coordination, CoordinationDestination)
+	}
+	pc := coordinationCheck(t, res)
+	if pc.Name != "coordination.group pinned on a bound domain" || !pc.OK {
+		t.Errorf("coordination check = %+v, want a pass named %q", pc, "coordination.group pinned on a bound domain")
+	}
+}
+
+func TestCheckPreconditions_CoordinationSourceUnchanged(t *testing.T) {
+	in := ReconcileInput{Type: TypeDynamic, Route: "migration-route", TargetDomain: "cc"}
+	res, view, ok := CheckPreconditions(in, dynGateway(), LinkFacts{}, ClusterIDs{})
+	if !ok {
+		t.Fatalf("coordination on the source domain must pass, got %+v", res)
+	}
+	if view.Coordination != CoordinationSource {
+		t.Errorf("view.Coordination = %q, want %q", view.Coordination, CoordinationSource)
+	}
+	pc := coordinationCheck(t, res)
+	if pc.Name != "coordination.group pinned on source" || !pc.OK || pc.Detail != "" || pc.Skipped || len(pc.Evidence) != 0 {
+		t.Errorf("coordination check = %+v, want today's pass %q with no detail", pc, "coordination.group pinned on source")
+	}
+}
+
+func TestCheckPreconditions_CoordinationNeitherDomainRefuses(t *testing.T) {
+	in := ReconcileInput{Type: TypeDynamic, Route: "migration-route", TargetDomain: "cc"}
+	for _, group := range []string{"gcp", ""} {
+		t.Run(fmt.Sprintf("group=%q", group), func(t *testing.T) {
+			gw := dynGateway()
+			coord := gw.Route.Rules["routing"].(map[string]any)["coordination"].(map[string]any)
+			if group == "" {
+				delete(coord, "group")
+			} else {
+				coord["group"] = group
+			}
+			res, view, ok := CheckPreconditions(in, gw, LinkFacts{}, ClusterIDs{})
+			if ok {
+				t.Fatalf("coordination.group %q must refuse, got %+v", group, res)
+			}
+			if view.Coordination != "" {
+				t.Errorf("view.Coordination = %q, want empty on a refusal", view.Coordination)
+			}
+			pc := coordinationCheck(t, res)
+			if pc.OK || pc.Name != "coordination.group pinned on source" {
+				t.Errorf("coordination check = %+v, want a failure named %q", pc, "coordination.group pinned on source")
+			}
+			if !strings.Contains(pc.Detail, fmt.Sprintf("coordination.group is %q", group)) {
+				t.Errorf("detail %q must name the value %q", pc.Detail, group)
+			}
+		})
 	}
 }
 

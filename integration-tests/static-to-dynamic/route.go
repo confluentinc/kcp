@@ -61,6 +61,13 @@ func StaticOnSourceRoute(base map[string]any, d Domains) map[string]any {
 // every topic routed to the source, group coordination on the source, no fence.
 // Everything else is copied verbatim.
 func CanonicalDynamicRoute(static map[string]any, d Domains) map[string]any {
+	return CanonicalDynamicRouteOn(static, d, d.Source)
+}
+
+// CanonicalDynamicRouteOn is CanonicalDynamicRoute with group coordination on
+// coord (d.Source, or d.Dest for a conversion declared
+// consumerGroupCoordination: destination).
+func CanonicalDynamicRouteOn(static map[string]any, d Domains, coord string) map[string]any {
 	out := DeepCopy(static)
 	delete(out, "streamingDomain")
 	delete(out, "fence")
@@ -71,7 +78,7 @@ func CanonicalDynamicRoute(static map[string]any, d Domains) map[string]any {
 	}
 	out["rules"] = map[string]any{
 		"routing": map[string]any{
-			"coordination": map[string]any{"group": d.Source},
+			"coordination": map[string]any{"group": coord},
 			"conditions": []any{
 				map[string]any{"topicPatterns": []any{".*"}, "streamingDomain": d.Source},
 			},
@@ -118,6 +125,14 @@ func StaticOnSourceProblems(r map[string]any, d Domains, wantSecurity any) []str
 // route-level fence. Empty when it is. Security is not compared (reconcile
 // doesn't either); the caller checks it against the route before the run.
 func CanonicalDynamicProblems(r map[string]any, d Domains) []string {
+	return CanonicalDynamicProblemsOn(r, d, d.Source)
+}
+
+// CanonicalDynamicProblemsOn is CanonicalDynamicProblems with group
+// coordination expected on coord: d.Source, or d.Dest for a conversion
+// declared consumerGroupCoordination: destination. Every topic is still
+// routed to the source either way.
+func CanonicalDynamicProblemsOn(r map[string]any, d Domains, coord string) []string {
 	if r == nil {
 		return []string{"route not found in the gateway CR"}
 	}
@@ -136,9 +151,8 @@ func CanonicalDynamicProblems(r map[string]any, d Domains) []string {
 	}
 	rules, _ := r["rules"].(map[string]any)
 	routing, _ := rules["routing"].(map[string]any)
-	coord, _ := routing["coordination"].(map[string]any)
-	if coord["group"] != d.Source {
-		p = append(p, fmt.Sprintf("coordination.group is %v, want %s", coord["group"], d.Source))
+	if group := CoordinationGroup(r); group != coord {
+		p = append(p, fmt.Sprintf("coordination.group is %v, want %s", group, coord))
 	}
 	conds, _ := routing["conditions"].([]any)
 	if len(conds) != 1 || !isCatchAllTo(conds[0], d.Source) {
@@ -256,4 +270,100 @@ func withoutInertDefaults(r map[string]any) map[string]any {
 		delete(out, "fence")
 	}
 	return out
+}
+
+// CoordinationGroup is the route's rules.routing.coordination.group, "" when
+// absent.
+func CoordinationGroup(r map[string]any) string {
+	rules, _ := r["rules"].(map[string]any)
+	routing, _ := rules["routing"].(map[string]any)
+	coord, _ := routing["coordination"].(map[string]any)
+	g, _ := coord["group"].(string)
+	return g
+}
+
+// RouteFenced reports whether r carries a route-level fence that blocks
+// something: what a static route looks like between a destination-mode
+// conversion's fence and its convert.
+func RouteFenced(r map[string]any) bool { return r != nil && !unfenced(r) }
+
+// StaticOn reports whether r is a static route bound to domain through id.
+func StaticOn(r map[string]any, domain, id string) bool {
+	if r == nil || r["mode"] != "static" {
+		return false
+	}
+	sd, _ := r["streamingDomain"].(map[string]any)
+	return sd["name"] == domain && sd["bootstrapServerId"] == id
+}
+
+// RoutedTo returns the streaming domain the dynamic route r sends topic to:
+// the first routing condition listing it (topics) or matching it (a ".*"
+// catch-all only; the suite's routes use no other pattern), else
+// routing.default, else "".
+func RoutedTo(r map[string]any, topic string) string {
+	rules, _ := r["rules"].(map[string]any)
+	routing, _ := rules["routing"].(map[string]any)
+	conds, _ := routing["conditions"].([]any)
+	for _, c := range conds {
+		m, _ := c.(map[string]any)
+		domain, _ := m["streamingDomain"].(string)
+		topics, _ := m["topics"].([]any)
+		for _, tp := range topics {
+			if tp == topic {
+				return domain
+			}
+		}
+		pats, _ := m["topicPatterns"].([]any)
+		for _, p := range pats {
+			if p == ".*" {
+				return domain
+			}
+		}
+	}
+	def, _ := routing["default"].(string)
+	return def
+}
+
+// WithTopicsRoutedTo returns a copy of the dynamic route r with a routing
+// condition sending topics to domain placed ahead of every other condition.
+func WithTopicsRoutedTo(r map[string]any, domain string, topics ...string) map[string]any {
+	out := DeepCopy(r)
+	rules, _ := out["rules"].(map[string]any)
+	if rules == nil {
+		rules = map[string]any{}
+		out["rules"] = rules
+	}
+	routing, _ := rules["routing"].(map[string]any)
+	if routing == nil {
+		routing = map[string]any{}
+		rules["routing"] = routing
+	}
+	listed := make([]any, len(topics))
+	for i, tp := range topics {
+		listed[i] = tp
+	}
+	conds, _ := routing["conditions"].([]any)
+	routing["conditions"] = append([]any{map[string]any{"streamingDomain": domain, "topics": listed}}, conds...)
+	return out
+}
+
+// TopicFenced reports whether the dynamic route r carries a rules.fencing
+// entry blocking topic by name: the fence a topic-based migration batch puts
+// on its topics between its fence and switch steps.
+func TopicFenced(r map[string]any, topic string) bool {
+	rules, _ := r["rules"].(map[string]any)
+	fencing, _ := rules["fencing"].([]any)
+	for _, f := range fencing {
+		m, _ := f.(map[string]any)
+		if blocked, _ := m["blocked"].(bool); !blocked {
+			continue
+		}
+		topics, _ := m["topics"].([]any)
+		for _, tp := range topics {
+			if tp == topic {
+				return true
+			}
+		}
+	}
+	return false
 }

@@ -21,7 +21,12 @@ const convertTargetCheckName = "conversion target is static"
 // source group committing only on link topics; no in-scope group active on the
 // destination. On success the artifacts are the route's rules with kcp's
 // convert fence, the route converted to static, and the rules without the
-// fence for a rollback.
+// fence for a rollback, and Plan.GroupsMove is true.
+//
+// A route that coordinates on the destination moves no group: after the route
+// checks it runs only the link topic checks, and its artifacts are the route
+// converted to static and the start-of-run dynamic route, whole, for a
+// rollback (reconcileConvertDirect); Plan.GroupsMove is false.
 //
 // A route that is already static and bound to the target is a completed
 // conversion: nothing to do — unless it carries a live route-level fence, which
@@ -30,6 +35,27 @@ func ReconcileConvert(in ReconcileInput, gw *GatewayConfig, sourceTopics, target
 	mirrors []LinkMirror, partitions PartitionCounts, link LinkFacts, ids ClusterIDs, groups GroupFacts) *Plan {
 
 	return applyGatewaySync(reconcileConvert(in, gw, sourceTopics, targetTopics, mirrors, partitions, link, ids, groups), gw)
+}
+
+// CoordinatesOnDestination reports whether gw's dynamic route pins consumer
+// group coordination on the target domain of a two-domain route: a conversion
+// of such a route moves no group (ReconcileConvert plans it directly). The
+// facts the plan needs are read before it runs, so the gather asks this to
+// skip the reads a direct conversion never uses. False for anything else,
+// including a route CheckPreconditions will refuse.
+func CoordinatesOnDestination(gw *GatewayConfig, targetDomain string) bool {
+	if gw == nil || gw.Route == nil || gw.Route.Mode != RouteModeDynamic || len(gw.Route.BoundDomains) != 2 {
+		return false
+	}
+	bound := false
+	for _, d := range gw.Route.BoundDomains {
+		bound = bound || d == targetDomain
+	}
+	if !bound {
+		return false
+	}
+	rt, _ := ParseRules(routingParent(gw.Route.Rules))
+	return rt.CoordinationGroup() == targetDomain
 }
 
 func reconcileConvert(in ReconcileInput, gw *GatewayConfig, sourceTopics, targetTopics []string,
@@ -82,6 +108,11 @@ func reconcileConvert(in ReconcileInput, gw *GatewayConfig, sourceTopics, target
 	if !ok {
 		return refused()
 	}
+	report.Coordination = view.Coordination
+	// Groups move only when the route coordinates on the source: with
+	// coordination already on the destination, the conversion is a direct
+	// switch (no fence, no offset copy, no group checks).
+	groupsMove := view.Coordination == CoordinationSource
 	rc := gw.Route
 
 	bootstrapID, bound := targetBinding(rc.Raw, in.TargetDomain)
@@ -114,6 +145,10 @@ func reconcileConvert(in ReconcileInput, gw *GatewayConfig, sourceTopics, target
 	report.Preconditions = append(report.Preconditions, routeLevelFenceCheck(rc))
 	if report.Refused() {
 		return refused()
+	}
+
+	if !groupsMove {
+		return reconcileConvertDirect(report, rc, in, bootstrapID, sourceTopics, targetTopics, mirrors, partitions, view, groups)
 	}
 
 	report.Preconditions = append(report.Preconditions, ConvertCredentialChecks(groups)...)
@@ -188,7 +223,7 @@ func reconcileConvert(in ReconcileInput, gw *GatewayConfig, sourceTopics, target
 	}
 
 	report.ConvertToStatic = true
-	return &Plan{Report: report, Mode: ModeConvertToStatic, Artifacts: &Artifacts{
+	return &Plan{Report: report, Mode: ModeConvertToStatic, GroupsMove: true, Artifacts: &Artifacts{
 		FenceRules:         fenceBytes,
 		SwitchoverRules:    switchBytes,
 		RollbackFenceRules: rollbackBytes,
@@ -196,6 +231,87 @@ func reconcileConvert(in ReconcileInput, gw *GatewayConfig, sourceTopics, target
 		FencedAtStart:      base.HasConvertFence(),
 	}}
 }
+
+// reconcileConvertDirect finishes a conversion of a route that coordinates on
+// the destination, once the route checks have passed: no consumer group
+// moves, so there are no credential, group, split-brain or share-clash checks,
+// no fence and no offset copy. The link topic checks still run (every link
+// topic promoted, unprefixed, on the destination, routed there and
+// partition-matched). On success the artifacts are the route converted to
+// static and the start-of-run dynamic route, whole, for a rollback.
+func reconcileConvertDirect(report Report, rc *RouteConfig, in ReconcileInput, bootstrapID string,
+	sourceTopics, targetTopics []string, mirrors []LinkMirror, partitions PartitionCounts, view RouteView, groups GroupFacts) *Plan {
+
+	refused := &Plan{Mode: ModeConvertToStatic}
+
+	// No group moves, so no group credential is checked; the link-topic checks
+	// below read partition counts, which the gather reads only when both
+	// clusters' topic DESCRIBE probes allowed. A denial refuses here, on the
+	// credential, rather than later as "partition count could not be read".
+	report.Preconditions = append(report.Preconditions,
+		checkVisibility(SourceTopicVisibilityCheckName, groups.SourceTopicsIncomplete),
+		checkVisibility(TargetTopicVisibilityCheckName, groups.TargetTopicsIncomplete))
+	if report.Refused() {
+		refused.Report = report
+		return refused
+	}
+
+	// The direct plan has no fence step and its rollback restores the route
+	// whole, so kcp's convert fence left by an earlier run (one that moved
+	// groups) would be put back; refuse until the operator removes it.
+	if rules, _ := ParseRules(rc.Rules); rules.HasConvertFence() {
+		report.Preconditions = append(report.Preconditions, fail(DirectNoConvertFenceCheckName, fmt.Sprintf(
+			"route %q coordinates consumer groups on the destination already, but still carries kcp's conversion fence (rules.fencing topicPatterns ['.*']) from an earlier run, so it is blocking every topic on the route; remove kcp's entry from the route's rules.fencing, or restore the route to the unfenced dynamic route, then re-run",
+			rc.Name)))
+		refused.Report = report
+		return refused
+	}
+	report.Preconditions = append(report.Preconditions, pass(DirectNoConvertFenceCheckName))
+
+	scope := CheckLinkScope(LinkScopeInput{
+		Mirrors:         mirrors,
+		SourceTopics:    sourceTopics,
+		TargetTopics:    targetTopics,
+		Partitions:      partitions,
+		View:            view,
+		SkipGroupChecks: true,
+	})
+	report.Unchanged = append(report.Unchanged, scope.Unchanged...)
+	report.FailFast = append(report.FailFast, scope.FailFast...)
+	report.Preconditions = append(report.Preconditions, scope.Preconditions...)
+	report.Warnings = append(report.Warnings, scope.Warnings...)
+	if wn := directOffLinkWarning(sourceTopics, mirrorTopicSet(mirrors, false)); wn != "" {
+		report.Warnings = append(report.Warnings, wn)
+	}
+	if report.Refused() {
+		refused.Report = report
+		return refused
+	}
+
+	switchBytes, err := BuildConvertedStaticRoute(rc.Raw, in.TargetDomain, bootstrapID)
+	if err != nil {
+		report.Preconditions = append(report.Preconditions, fail("converted route builds", err.Error()))
+		refused.Report = report
+		return refused
+	}
+	restoreBytes, err := BuildRestoreDynamicRoute(rc.Raw)
+	if err != nil {
+		report.Preconditions = append(report.Preconditions, fail("restore route builds", err.Error()))
+		refused.Report = report
+		return refused
+	}
+
+	report.ConvertToStatic = true
+	return &Plan{Report: report, Mode: ModeConvertToStatic, GroupsMove: false, Artifacts: &Artifacts{
+		SwitchoverRules: switchBytes,
+		RestoreRoute:    restoreBytes,
+		RollbackAllowed: true,
+	}}
+}
+
+// DirectNoConvertFenceCheckName names the direct-mode precondition that
+// refuses a destination-coordinated route still carrying kcp's convert fence.
+const DirectNoConvertFenceCheckName = "route carries no kcp conversion fence"
 
 // routeLevelFenceCheckName names the precondition that refuses a route-level
 // fence on a route being converted (or already converted) to static.

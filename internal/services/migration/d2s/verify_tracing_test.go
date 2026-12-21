@@ -3,6 +3,7 @@ package d2s
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/confluentinc/kcp/internal/services/migplan/reconcile"
@@ -103,6 +104,8 @@ func TestTracing_D2S_SplitBrainRefusalEndsItsSpanWithError(t *testing.T) {
 
 	s := tracingtest.Find(t, tracingtest.Spans(rec), "d2s.check_split_brain")
 	assert.Equal(t, codes.Error, s.Status().Code)
+	assert.True(t, strings.HasPrefix(s.Status().Description, "the conversion's checks refused after the fence:\n"),
+		"the span's status keeps the pre-groupsync wording: %q", s.Status().Description)
 }
 
 func TestTracing_D2S_ARefusedCheckEndsItsSpanWithError(t *testing.T) {
@@ -130,6 +133,8 @@ func TestTracing_D2S_ARefusedCheckEndsItsSpanWithError(t *testing.T) {
 
 			s := tracingtest.Find(t, tracingtest.Spans(rec), tc.span)
 			assert.Equal(t, codes.Error, s.Status().Code)
+			assert.True(t, strings.HasPrefix(s.Status().Description, "the conversion's checks refused after the fence:\n"),
+				"the span's status keeps the pre-groupsync wording: %q", s.Status().Description)
 			n, has := tracingtest.Attr(s, "kcp.groups.in_scope")
 			if tc.inScope < 0 {
 				assert.False(t, has, "no in-scope count when the group rule did not pass")

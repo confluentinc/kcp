@@ -15,7 +15,7 @@ This guide walks through the prerequisites, the migration manifest, and a batch 
 **Gateway**
 
 - The Gateway runs on Kubernetes and is managed by Confluent for Kubernetes (CFK). kcp reads and patches the Gateway custom resource (CR), so a Gateway started any other way can't be migrated.
-- The route to migrate is dynamic: it binds exactly two streaming domains, the source and the destination, and sets `rules.routing.coordination.group` to the source.
+- The route to migrate is dynamic: it binds exactly two streaming domains, the source and the destination, and sets `rules.routing.coordination.group` to one of them. See [Choosing where coordination lives](overview.md#choosing-where-coordination-lives).
 - The route uses the `host` broker identification strategy, which requires TLS between clients and the Gateway. kcp doesn't check this. The Gateway rejects a dynamic route that doesn't.
 - The destination is one of the two bound domains, and the route already carries `security.cluster.<domain>` authentication for both. `PLAIN` and `OAUTHBEARER` are supported on a dynamic route, but SCRAM is not.
 - kcp adds and removes its own fence and routing rules in `rules`. Any fence or routing rule you authored stays in place. See [If a run stops](#if-a-run-stops).
@@ -26,7 +26,7 @@ This guide walks through the prerequisites, the migration manifest, and a batch 
 - A cluster link from the source to the destination already exists, and every topic you select is a mirror topic on it. `kcp migration cutover` never creates either. To set them up, use [`kcp migration resources create`](../../../migration-assets/README.md).
 - A dynamic route uses one cluster link. Every batch on the route migrates over that link, and the later [conversion](dynamic-to-static-conversion.md) uses it to decide which topics and consumer groups to move. `spec.clusterLink` takes a single link, and kcp doesn't check whether another manifest names a different link for the same route. Don't spread one route's batches across several links: topics on the others fall outside the conversion's scope, and a consumer group that commits on one of them refuses the conversion. Add every batch's topics to the same link instead.
 - If you plan to [convert the route to static](dynamic-to-static-conversion.md) afterward, keep the cluster link and the source topics until the conversion is done, and create the link without a `cluster.link.prefix`. The conversion reads the link to find what to move, copies consumer group offsets from the source topics, and refuses a link whose mirrors are named differently on the destination.
-- Consumer offset sync must be off for the link. kcp refuses to run otherwise. Consumer groups stay coordinated by the source while the route is dynamic, so the link has no offsets to sync for them. `kcp migration resources create` turns offset sync on by default. To create the link with sync off, set [`consumerOffsetSync.enable: false`](../../../migration-assets/manifest-reference.md#consumeroffsetsync) in its manifest. For an existing link, set `consumer.offset.sync.enable=false` in the link's configuration.
+- Consumer offset sync must be off for the link. kcp refuses to run otherwise. Consumer groups stay coordinated by the cluster the route pins them to while the route is dynamic, so the link has no offsets to sync for them. `kcp migration resources create` turns offset sync on by default. To create the link with sync off, set [`consumerOffsetSync.enable: false`](../../../migration-assets/manifest-reference.md#consumeroffsetsync) in its manifest. For an existing link, set `consumer.offset.sync.enable=false` in the link's configuration.
 - Mirror lag must be at or below [`lagThreshold`](../../../migration-assets/cutover/policies.md#policies-lagthreshold) (default `0`, fully caught up) before kcp fences the batch. After the fence, kcp waits for each mirror to reach exactly zero lag before it promotes.
 
 **Clients**
@@ -142,7 +142,7 @@ spec:
                 secretRef: plain-jaas
 ```
 
-kcp checks the route on every run, before anything is fenced, and `--dry-run` reports it. It needs exactly two bound domains, `coordination.group` set to the source, and the manifest's `targetStreamingDomain` to be one of the two. Routing conditions must compile as anchored full-match regular expressions.
+kcp checks the route on every run, before anything is fenced, and `--dry-run` reports it. It needs exactly two bound domains, `coordination.group` set to one of them, and the manifest's `targetStreamingDomain` to be one of the two. Routing conditions must compile as anchored full-match regular expressions.
 
 If your route is static, [convert it to dynamic with kcp](static-to-dynamic-conversion.md). To build the route yourself, see the CFK documentation for [routes](https://docs.confluent.io/operator/current/gateway/co-gateway-deploy.html#configure-routes), [routing rules](https://docs.confluent.io/operator/current/gateway/co-gateway-deploy.html#configure-routing-rules-early-access), [authentication swapping](https://docs.confluent.io/operator/current/gateway/co-gateway-security.html#configure-authentication-swapping), and [secret stores](https://docs.confluent.io/operator/current/gateway/co-gateway-security.html#secret-store-configuration). See also [Migrate Topics with Topic-Based Routing](https://docs.confluent.io/operator/current/gateway/co-gateway-topic-based-routing.html).
 
@@ -225,7 +225,7 @@ A dry run validates the manifest and credentials, then reads the live Gateway CR
 
 A run is refused, with nothing changed, when any of the following is true:
 
-- The route isn't dynamic, doesn't bind exactly two domains, doesn't bind the target, or doesn't pin `coordination.group` to the source.
+- The route isn't dynamic, doesn't bind exactly two domains, doesn't bind the target, or doesn't pin `coordination.group` to one of the two domains.
 - Consumer offset sync is still enabled on the cluster link.
 - The cluster link doesn't mirror from `spec.source`, or `spec.target.clusterId` doesn't match the destination.
 - A selected topic isn't on the source, isn't on the cluster link, exists on the destination without being a mirror, or has a mirror in a failed or paused state.
@@ -284,7 +284,7 @@ Validate each batch before starting the next: confirm its clients are producing 
 
 ## After the last batch
 
-When every topic on the cluster link has been promoted, the route is still dynamic and consumer groups are still coordinated by the source. Run a [conversion](dynamic-to-static-conversion.md) to make the route static and move group coordination to the destination. KIP-848 consumers only come onto the migrated route after it is static.
+When every topic on the cluster link has been promoted, the route is still dynamic. Run a [conversion](dynamic-to-static-conversion.md) to make the route static. If the route coordinates consumer groups on the source, the conversion moves group coordination to the destination. KIP-848 consumers only come onto the migrated route after it is static.
 
 The source cluster stays on the route until the conversion. Decommission it after the conversion, when you are sure nothing connects to it directly.
 

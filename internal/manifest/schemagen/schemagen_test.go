@@ -204,6 +204,19 @@ func TestGenerateGateway_SectionsAreObjectsWithTheirOwnFields(t *testing.T) {
 	}
 }
 
+func TestSchemaGenIncludesCoordination(t *testing.T) {
+	_, static, dynamic, conv, s2d, _ := sections(t)
+	field, ok := props(t, s2d)["consumerGroupCoordination"].(map[string]any)
+	require.True(t, ok, "staticToDynamicConversion must carry consumerGroupCoordination")
+	require.Equal(t, []any{"source", "destination"}, field["enum"])
+	require.Equal(t, "string", field["type"])
+	require.NotEmpty(t, field["description"])
+	require.NotContains(t, requiredOf(s2d), "consumerGroupCoordination", "optional: defaults to source")
+	for _, sec := range []map[string]any{static, dynamic, conv} {
+		require.NotContains(t, props(t, sec), "consumerGroupCoordination")
+	}
+}
+
 func TestGenerateGateway_OffsetSyncBaselineEnum(t *testing.T) {
 	_, static, _, _, _, _ := sections(t)
 	cos := props(t, props(t, static)["consumerOffsetSync"].(map[string]any))
@@ -218,7 +231,7 @@ func TestGenerateGateway_PoliciesPerSection(t *testing.T) {
 		"static":  {"lagThreshold", "promoteBatchSize", "rolloutTimeout", "detectUnroutedProducersDuration", "consumerOffsetSyncDrainDuration", "hotReloadTimeout", "gatewayConfigPort"},
 		"dynamic": {"lagThreshold", "promoteBatchSize", "rolloutTimeout", "detectUnroutedProducersDuration", "hotReloadTimeout", "gatewayConfigPort"},
 		"conv":    {"rolloutTimeout", "detectUnroutedCommitsDuration", "offsetSyncConcurrency", "hotReloadTimeout", "gatewayConfigPort"},
-		"s2d":     {"rolloutTimeout", "hotReloadTimeout", "gatewayConfigPort"},
+		"s2d":     {"rolloutTimeout", "detectUnroutedCommitsDuration", "offsetSyncConcurrency", "hotReloadTimeout", "gatewayConfigPort"},
 		"rev":     {"lagThreshold", "rolloutTimeout", "offsetSyncConcurrency", "consumerOffsetSyncDrainDuration", "hotReloadTimeout", "gatewayConfigPort"},
 	}
 	for name, sec := range map[string]map[string]any{"static": static, "dynamic": dynamic, "conv": conv, "s2d": s2d, "rev": rev} {

@@ -56,9 +56,19 @@ consumer group deleted on both clusters.
 | `refusal_e2e_test.go` | `TestRefusal_{TargetBound,MissingStagedAuth,MissingStagedSecret,FenceOnRoute,OffsetSyncOn,DynamicNotCanonical,PortStrategy}`: each refuses by its named precondition with the gateway CR spec unchanged |
 | `rollback_e2e_test.go` | `TestRollback_UnconfirmedConvertRestoresStaticRoute`: with short gateway timeouts (rollout mode 1s/1s; hot-reload mode rolloutTimeout 10s so the hot-reload smoke test still passes) the dynamic route lands unconfirmed, kcp restores the static route, and a plain re-run converts |
 | `continuous_e2e_test.go` | `TestContinuousClients_Conversion`: a 2-member classic group and a producer through the gateway across the conversion; no acknowledged record missed, nothing on the destination, offsets on the source only |
+| `coordination_e2e_test.go` | `consumerGroupCoordination: destination`. `TestDestinationCoordination_CopiesOffsets`: held after `offsets_synced`, the group's destination offsets equal the source's at fence time; the route coordinates on the target domain; the group resumes on the destination; a re-run is nothing to do. `_RefusesOffLinkGroup` (dry-run refusal naming group and topic), `_ResumeAfterFence` (killed after `fenced`, re-run completes), `_RolloutFenceConfirmedOnEveryPod` (rollout mode only), `_LiveMembersAbortsToUnfencedStatic` |
+| `lifecycle_e2e_test.go` | `TestLifecycle_DestinationCoordination`: s2d (destination), one TBM batch (plus a destination-only topic a group commits on), then d2s in direct mode (no fence, no offset copy, no rejoin). `TestDirect_UnconfirmedSwitchRestoresDynamic` (rollout mode only) |
+| `positions_e2e_test.go` | Read positions with continuous clients (one manual-commit, one auto-commit group): `TestPositions_S2DDestination_{NoLossBoundedReread,ResumesAtCommittedOffset}`, `TestPositions_RestartAfterEachStage`, `TestPositions_TBMPromote_DestinationCoordination`, `TestPositions_D2SDirect_NoRejoinNoReread`, `TestDataPlane_ReachesDestinationAfterSwitch` |
 
 `route.go` (untagged, unit-tested by `make test-go`) holds the route shapes and
 checks the live assertions rely on.
+
+The destination-coordination tests share `destination_harness_e2e_test.go`
+(the kcp seams, the three manifests of the lifecycle, clients through the
+gateway and on the destination directly) and the continuous-client checker in
+`../lib` (untagged, unit-tested by `make test-go`). The runner mounts the
+destination's truststore (`destination-kafka-tls`) for the one client that
+talks to the destination directly.
 
 ## Running it
 

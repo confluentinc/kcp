@@ -8,6 +8,7 @@ const (
 	RollbackPathEarlierRunFence    = "earlier_run_fence"   // an interrupted run's fence, undone outside the FSM
 	RollbackPathUnconfirmedFence   = "unconfirmed_fence"   // a fence that reached the CR but was never confirmed
 	RollbackPathUnconfirmedConvert = "unconfirmed_convert" // a static-to-dynamic route that reached the CR but was never confirmed
+	RollbackPathUnconfirmedSwitch  = "unconfirmed_switch"  // a dynamic-to-static switch that moved no group, reached the CR but was never confirmed
 )
 
 // RunAttributes are migration.run's plan-derived attributes. They are only

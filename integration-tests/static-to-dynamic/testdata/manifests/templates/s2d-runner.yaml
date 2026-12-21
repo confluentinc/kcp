@@ -131,6 +131,9 @@ spec:
     - name: gw-trust
       mountPath: /etc/s2d-gw-trust
       readOnly: true
+    - name: dest-tls
+      mountPath: /etc/s2d-dest-tls
+      readOnly: true
     resources:
       requests:
         cpu: "500m"
@@ -145,3 +148,8 @@ spec:
   - name: gw-trust
     secret:
       secretName: s2d-gw-truststore
+  # The destination's CA truststore, for a client that talks to the
+  # destination directly (the destination-coordination live-members test).
+  - name: dest-tls
+    secret:
+      secretName: destination-kafka-tls

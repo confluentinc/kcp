@@ -66,7 +66,7 @@ func TestBuildConvertedDynamicRoute(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			before := deepCopyRoute(t, raw)
-			b, err := BuildConvertedDynamicRoute(raw, "source-domain", "SOURCE", "destination-domain", "DESTINATION")
+			b, err := BuildConvertedDynamicRoute(raw, "source-domain", "SOURCE", "destination-domain", "DESTINATION", CoordinationSource)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -139,5 +139,41 @@ func TestBuildRestoreStaticRoute(t *testing.T) {
 	}
 	if !reflect.DeepEqual(doc["route"], before) {
 		t.Fatalf("restore route = %v, want %v", doc["route"], before)
+	}
+}
+
+// TestConvertedDynamicRules_CoordinationOnTarget: in destination mode the
+// starting rules pin coordination on the target domain; the single catch-all
+// still routes every topic to the source.
+func TestConvertedDynamicRules_CoordinationOnTarget(t *testing.T) {
+	got := convertedDynamicRules("destination-domain", "source-domain")
+	want := map[string]any{
+		"routing": map[string]any{
+			"coordination": map[string]any{"group": "destination-domain"},
+			"conditions": []any{
+				map[string]any{"topicPatterns": []any{".*"}, "streamingDomain": "source-domain"},
+			},
+		},
+		"fencing": []any{},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("rules = %v, want %v", got, want)
+	}
+}
+
+// TestBuildConvertedDynamicRoute_CoordinationDestination: the converted route
+// for destination coordination, byte for byte. It differs from the source-mode
+// route only in coordination.group.
+func TestBuildConvertedDynamicRoute_CoordinationDestination(t *testing.T) {
+	b, err := BuildConvertedDynamicRoute(s2dRouteOf(t, loadS2DDoc(t)), "source-domain", "SOURCE", "destination-domain", "DESTINATION", CoordinationDestination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.ReadFile("testdata/s2d-destination-converted-route.golden.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != string(want) {
+		t.Fatalf("converted route =\n%s\nwant\n%s", b, want)
 	}
 }

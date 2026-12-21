@@ -42,3 +42,12 @@ func BuildConvertedStaticRoute(raw map[string]any, targetDomain, bootstrapServer
 	}
 	return yaml.Marshal(map[string]any{"route": route})
 }
+
+// BuildRestoreDynamicRoute returns raw, the start-of-run dynamic route,
+// wrapped as {route: …} and otherwise unchanged: the route a rollback of a
+// conversion that moves no group puts back. It is a whole route because the
+// converted static route lacks the keys (streamingDomains, rules) a field
+// patch would need to add back. raw is not modified.
+func BuildRestoreDynamicRoute(raw map[string]any) ([]byte, error) {
+	return yaml.Marshal(map[string]any{"route": raw})
+}

@@ -136,3 +136,34 @@ func TestConvertRestoreFailed(t *testing.T) {
 	assert.ErrorIs(t, err, stepFailure)
 	assert.ErrorIs(t, err, restoreErr)
 }
+
+func TestDirectSwitchUnconfirmedTexts(t *testing.T) {
+	assert.Equal(t, "static route applied but unconfirmed; dynamic route not restored", UnconfirmedDirectSwitchStopped)
+
+	timeout := fmt.Errorf("failed during switching route to static: %w", errors.New("timed out"))
+	rejected := fmt.Errorf("failed during switching route to static: %w",
+		&GatewayRejectedError{Reason: "InvalidSpec", Message: "route not found"})
+
+	assert.Equal(t,
+		"failed during switching route to static: timed out; the static route reached the Gateway CR but was not confirmed on every Gateway pod \u2014 restoring the dynamic route (consumer groups already coordinate on the destination and no offsets moved, so restoring is safe)",
+		DirectSwitchUnconfirmedWarning(timeout))
+	assert.Equal(t,
+		"failed during switching route to static: gateway \"\" was rejected by the Confluent operator: route not found (reason: InvalidSpec, condition: , generation: 0, observedGeneration: 0); Confluent operator rejected the static route (reason: InvalidSpec) \u2014 it never took effect \u2014 restoring the dynamic route (consumer groups already coordinate on the destination and no offsets moved, so restoring is safe)",
+		DirectSwitchUnconfirmedWarning(rejected))
+}
+
+func TestDirectSwitchRestoreFailed(t *testing.T) {
+	stepFailure := errors.New("failed during switching route to static: timed out")
+	restoreErr := errors.New("patch refused")
+	err := DirectSwitchRestoreFailed(stepFailure, restoreErr)
+	assert.Equal(t, "failed during switching route to static: timed out; additionally, restoring the dynamic route failed: patch refused; the Gateway CR may hold the static or the dynamic route, so inspect the gateway before re-running", err.Error())
+	assert.ErrorIs(t, err, stepFailure)
+	assert.ErrorIs(t, err, restoreErr)
+}
+
+func TestDirectSwitchCancelledWarning(t *testing.T) {
+	stepFailure := errors.New("failed during switching route to static: context canceled")
+	assert.Equal(t,
+		"failed during switching route to static: context canceled; the static route reached the Gateway CR but was not confirmed, and the run was cancelled before the dynamic route could be restored \u2014 the static route may be live, so inspect the gateway before re-running",
+		DirectSwitchCancelledWarning(stepFailure))
+}
