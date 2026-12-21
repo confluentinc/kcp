@@ -61,7 +61,9 @@ consumer group deleted on both clusters.
 | `positions_e2e_test.go` | Read positions with continuous clients (one manual-commit, one auto-commit group): `TestPositions_S2DDestination_{NoLossBoundedReread,ResumesAtCommittedOffset}`, `TestPositions_RestartAfterEachStage`, `TestPositions_TBMPromote_DestinationCoordination`, `TestPositions_D2SDirect_NoRejoinNoReread`, `TestDataPlane_ReachesDestinationAfterSwitch` |
 
 `route.go` (untagged, unit-tested by `make test-go`) holds the route shapes and
-checks the live assertions rely on.
+checks the live assertions rely on. `shard.sh` picks a CI shard's tests (see
+Sharding below), unit-tested by `shard_test.go` (built without the `e2e` tag,
+so it is not in the runner's test binary).
 
 The destination-coordination tests share `destination_harness_e2e_test.go`
 (the kcp seams, the three manifests of the lifecycle, clients through the
@@ -82,6 +84,31 @@ GATEWAY_MODE=rollout make test-static-to-dynamic-setup
 GATEWAY_MODE=rollout make test-static-to-dynamic-run RUN=TestRefusal
 GATEWAY_MODE=rollout make test-static-to-dynamic-teardown
 ```
+
+## Sharding
+
+The tests cannot run in parallel inside one environment: every test converts
+and rolls the same gateway route, and the position tests check consumer-offset
+timing. In rollout mode the whole suite takes about 105 minutes of tests, so CI
+splits each gateway mode into shards, each a separate job with its own cluster
+(the `static-to-dynamic e2e` job in `.semaphore/semaphore.yml`, matrix
+`GATEWAY_MODE` x `SHARD`, with the shard count in `S2D_SHARD_COUNT`).
+
+`run.sh` runs one shard when `SHARD_INDEX` (1-based) and `SHARD_COUNT` are both
+set: it lists the compiled tests (`-test.list '^Test'`), sorts them, keeps every
+`SHARD_COUNT`-th name from position `SHARD_INDEX`, prints the names it chose and
+runs them with `-test.run '^(...)$'`. Because the list comes from the binary, a
+new test always lands in exactly one shard. Both unset, or `SHARD_COUNT=1`, runs
+the whole suite. Setting only one of the two, an index outside
+1..`SHARD_COUNT`, or a shard that would get no tests fails the run. An explicit
+`RUN=` selector wins over sharding.
+
+```bash
+GATEWAY_MODE=rollout SHARD_INDEX=2 SHARD_COUNT=3 make test-static-to-dynamic-run
+```
+
+The test timeout is 60m, sized for one shard. For the whole suite in rollout
+mode, raise it: `GOTEST_FLAGS='-test.timeout 150m'`.
 
 Each run is saved to `.reports/<mode>/<date>-<time>/` (gitignored): `run.log`
 is the whole run, and each test gets a folder with the manifests it ran, kcp's

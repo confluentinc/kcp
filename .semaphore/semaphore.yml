@@ -11,10 +11,8 @@ auto_cancel:
 # The whole pipeline's ceiling. The static idempotent-fsm e2e job alone takes about
 # an hour (its tests sum to about 49 minutes, plus environment setup): each fence
 # and switch on a rolling gateway waits for the replaced pod to be gone, about 30s.
-# The static-to-dynamic e2e job needs up to 3 hours (see its own limit), and no job
-# may have a limit longer than this one.
 execution_time_limit:
-  hours: 3
+  hours: 2
 
 queue:
   - when: "branch != 'main'"
@@ -727,26 +725,36 @@ blocks:
           - gcloud auth login --cred-file="${HOME}/semaphore/creds.json" --project="${PROJECT_ID}"
           - cache restore minikube-cache
       jobs:
-        # One job per gateway mode, run in parallel on separate agents;
-        # GATEWAY_MODE selects the mode for setup, run and teardown alike. The
-        # conversion rolls the gateway pods in both; the modes prove kcp
-        # confirms it with hot reload on and off.
+        # One job per gateway mode and shard, run in parallel on separate
+        # agents, each with its own cluster; GATEWAY_MODE selects the mode for
+        # setup, run and teardown alike. The conversion rolls the gateway pods
+        # in both; the modes prove kcp confirms it with hot reload on and off.
+        # In rollout mode the whole suite's tests sum to about 105 minutes (each
+        # conversion, promote and switch waits for the replaced pods to be
+        # gone), and they cannot run in parallel inside one cluster (they share
+        # the gateway route), so each mode is split into S2D_SHARD_COUNT shards:
+        # run.sh lists the compiled tests and runs every S2D_SHARD_COUNT-th one
+        # from position SHARD (see integration-tests/static-to-dynamic/shard.sh).
+        # A shard is about 30-36 minutes of tests in rollout mode, plus setup.
+        # S2D_SHARD_COUNT must equal the number of SHARD values.
         - name: 'static-to-dynamic e2e'
-          # The rollout job's tests sum to about 105 minutes (each conversion,
-          # promote and switch waits for the replaced pods to be gone), plus
-          # environment setup, so it needs more than the pipeline's 2 hours.
           execution_time_limit:
-            hours: 3
+            hours: 2
+          env_vars:
+            - name: S2D_SHARD_COUNT
+              value: "3"
           matrix:
             - env_var: GATEWAY_MODE
               values: ['hot-reload', 'rollout']
+            - env_var: SHARD
+              values: ['1', '2', '3']
           commands:
             - cache restore frontend-dependencies
             - cache restore go-mod-cache
             - cache restore go-build-cache
             - cd cmd/ui/frontend && yarn install && yarn build && cd -
             - make test-static-to-dynamic-setup
-            - make test-static-to-dynamic-run
+            - SHARD_INDEX="${SHARD}" SHARD_COUNT="${S2D_SHARD_COUNT}" make test-static-to-dynamic-run
       epilogue:
         always:
           commands:
@@ -754,7 +762,7 @@ blocks:
             # the delivery verdict), plus the operator, gateway and canary evidence
             # the tests do not capture, for a failed run.
             - bash integration-tests/lib/dump-diagnostics.sh "kcp-e2e-s2d-${GATEWAY_MODE}" confluent "integration-tests/static-to-dynamic/.reports/${GATEWAY_MODE}/diagnostics"
-            - '[ -d integration-tests/static-to-dynamic/.reports ] && artifact push job integration-tests/static-to-dynamic/.reports --destination "static-to-dynamic-reports-${GATEWAY_MODE}" || true'
+            - '[ -d integration-tests/static-to-dynamic/.reports ] && artifact push job integration-tests/static-to-dynamic/.reports --destination "static-to-dynamic-reports-${GATEWAY_MODE}-${SHARD}" || true'
             - make test-static-to-dynamic-teardown
         on_pass:
           commands:

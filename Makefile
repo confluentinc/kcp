@@ -221,7 +221,7 @@ test-static-to-dynamic: test-static-to-dynamic-setup ## Run the s2d static-to-dy
 test-static-to-dynamic-setup: ## Set up the static-to-dynamic cluster (GATEWAY_MODE=hot-reload default, or rollout; Minikube profile kcp-e2e-s2d-<mode>)
 	@bash integration-tests/static-to-dynamic/setup.sh
 
-test-static-to-dynamic-run: ## Run the static-to-dynamic E2E against an already-provisioned cluster (no teardown). GATEWAY_MODE picks it. Arg: a -test.run selector
+test-static-to-dynamic-run: ## Run the static-to-dynamic E2E against an already-provisioned cluster (no teardown). GATEWAY_MODE picks it. Arg: a -test.run selector. SHARD_INDEX/SHARD_COUNT run one shard of the suite
 	@bash integration-tests/static-to-dynamic/run.sh "$(RUN)"
 
 test-static-to-dynamic-teardown: ## Tear down one mode's static-to-dynamic E2E cluster (GATEWAY_MODE=hot-reload default, or rollout)
