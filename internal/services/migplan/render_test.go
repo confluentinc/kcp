@@ -503,3 +503,56 @@ func TestRenderReport_ToDynamic(t *testing.T) {
 		})
 	}
 }
+
+func TestRender_DestinationCoordinationLine(t *testing.T) {
+	color.NoColor = true
+	base := reconcile.Report{
+		Preconditions: []reconcile.PreconditionResult{{Name: "route is dynamic", OK: true}},
+		Unchanged:     []reconcile.TopicVerdict{{Topic: "orders"}},
+	}
+	render := func(r reconcile.Report) string {
+		var buf bytes.Buffer
+		RenderReport(&buf, r, RenderView{Route: "migration-route", TargetDomain: "cc", Mode: reconcile.ModeConvertToStatic})
+		return buf.String()
+	}
+
+	dest := base
+	dest.Coordination = reconcile.CoordinationDestination
+	if out := render(dest); !strings.Contains(out, "\nCoordination: destination\n") {
+		t.Errorf("destination mode must print a plain %q line; got:\n%s", "Coordination: destination", out)
+	}
+
+	src := base
+	src.Coordination = reconcile.CoordinationSource
+	if got, want := render(src), render(base); got != want {
+		t.Errorf("source mode must print nothing new; got:\n%s\nwant:\n%s", got, want)
+	}
+	if out := render(src); strings.Contains(out, "Coordination") {
+		t.Errorf("source mode must not print a coordination line; got:\n%s", out)
+	}
+}
+
+// TestRenderReport_ToDynamic_Destination: a destination-mode static-to-dynamic
+// plan states its coordination and that group offsets are copied (R21), and
+// shows its warnings; source mode keeps today's footer (TestRenderReport_ToDynamic).
+func TestRenderReport_ToDynamic_Destination(t *testing.T) {
+	color.NoColor = true
+	r := reconcile.Report{
+		Preconditions:    []reconcile.PreconditionResult{{Name: "route is static on the source domain", OK: true}},
+		ConvertToDynamic: true,
+		Coordination:     reconcile.CoordinationDestination,
+		Warnings:         []string{"topic(s) payments are not mirrored on the cluster link"},
+	}
+	var buf bytes.Buffer
+	RenderReport(&buf, r, RenderView{Route: "migration-route", TargetDomain: "cc", ArtifactNote: "plan ready", Mode: reconcile.ModeConvertToDynamic})
+	out := buf.String()
+	for _, want := range []string{
+		"\nCoordination: destination\n",
+		"Plan: fence, group offsets to the destination, route to dynamic on its source  (plan ready)",
+		"[WARN] topic(s) payments are not mirrored on the cluster link",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q; got:\n%s", want, out)
+		}
+	}
+}

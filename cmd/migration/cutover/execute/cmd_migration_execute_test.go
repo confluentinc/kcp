@@ -712,10 +712,12 @@ func TestExecute_DryRun_FailsAtReconcile(t *testing.T) {
 // first thing either state machine's branch does, so zero builds means no
 // state machine ran.
 type serviceBuilds struct {
-	offsets, gateway, clusterLink, convert int
+	offsets, gateway, clusterLink, convert, groupSync int
 }
 
-func (b *serviceBuilds) total() int { return b.offsets + b.gateway + b.clusterLink + b.convert }
+func (b *serviceBuilds) total() int {
+	return b.offsets + b.gateway + b.clusterLink + b.convert + b.groupSync
+}
 
 // countingDeps wraps base so every service build is counted in b.
 func countingDeps(base executorDependencies, b *serviceBuilds) executorDependencies {
@@ -737,6 +739,12 @@ func countingDeps(base executorDependencies, b *serviceBuilds) executorDependenc
 		counted.convert = func(g *manifest.GatewayMigration, gw *gateway.K8sService) (convertServices, error) {
 			b.convert++
 			return base.convert(g, gw)
+		}
+	}
+	if base.groupSync != nil {
+		counted.groupSync = func(g *manifest.GatewayMigration, gw *gateway.K8sService) (groupSyncServices, error) {
+			b.groupSync++
+			return base.groupSync(g, gw)
 		}
 	}
 	return counted
@@ -898,7 +906,8 @@ func TestApplyPolicyOverrides_RejectsInapplicableFlag(t *testing.T) {
 		{"detect-unrouted-commits-duration", "30s", manifest.MigrationTypeStatic},
 		{"offset-sync-concurrency", "4", manifest.MigrationTypeDynamic},
 		{"lag-threshold", "1", manifest.MigrationTypeStaticToDynamic},
-		{"detect-unrouted-commits-duration", "30s", manifest.MigrationTypeStaticToDynamic},
+		{"promote-batch-size", "5", manifest.MigrationTypeStaticToDynamic},
+		{"detect-unrouted-producers-duration", "30s", manifest.MigrationTypeStaticToDynamic},
 	}
 	for _, c := range cases {
 		t.Run(c.flag+"/"+string(c.mt), func(t *testing.T) {
@@ -959,6 +968,18 @@ func TestApplyPolicyOverrides_StaticToDynamic(t *testing.T) {
 	assert.Equal(t, 3*time.Minute, p.RolloutTimeout)
 	assert.Equal(t, 45*time.Second, p.HotReloadTimeout)
 	assert.Equal(t, 9181, p.GatewayConfigPort)
+}
+
+func TestPolicyFlagsApplyToStaticToDynamic(t *testing.T) {
+	cmd := newExecuteCmd(t)
+	require.NoError(t, cmd.Flags().Set("detect-unrouted-commits-duration", "20s"))
+	require.NoError(t, cmd.Flags().Set("offset-sync-concurrency", "5"))
+	g := gatewayOf(t, manifest.MigrationTypeStaticToDynamic)
+	require.NoError(t, checkPolicyFlagsApply(cmd, manifest.MigrationTypeStaticToDynamic))
+	require.NoError(t, applyPolicyOverrides(cmd, g))
+	p := g.Spec.StaticToDynamicConversion.Policies
+	assert.Equal(t, 20*time.Second, p.DetectUnroutedCommitsDuration)
+	assert.Equal(t, 5, p.OffsetSyncConcurrency)
 }
 
 // An explicit 0 is meaningful (promote all / no deadline / skip) and must win

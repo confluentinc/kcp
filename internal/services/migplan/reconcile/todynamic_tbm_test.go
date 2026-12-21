@@ -23,7 +23,7 @@ func TestReconcileStaticToDynamic_ConvertedRouteLoadsAsTBMRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	in := reconcile.ReconcileInput{Type: reconcile.TypeStaticToDynamic, Route: "migration-route", TargetDomain: "destination-domain"}
-	plan := reconcile.ReconcileStaticToDynamic(in, gw, false, reconcile.ClusterIDs{}, nil, "")
+	plan := reconcile.ReconcileStaticToDynamic(in, gw, false, reconcile.ClusterIDs{}, nil, "", reconcile.ToDynamicLinkFacts{})
 	if plan.Report.Refused() || plan.Artifacts == nil {
 		t.Fatalf("expected a feasible plan, got %+v", plan.Report)
 	}
@@ -61,7 +61,7 @@ func TestReconcileStaticToDynamic_ConvertedRouteLoadsAsTBMRoute(t *testing.T) {
 
 	// And reconciling it as s2d again is nothing to do.
 	in.Type = reconcile.TypeStaticToDynamic
-	if again := reconcile.ReconcileStaticToDynamic(in, gw2, false, reconcile.ClusterIDs{}, nil, ""); !again.NothingToDo {
+	if again := reconcile.ReconcileStaticToDynamic(in, gw2, false, reconcile.ClusterIDs{}, nil, "", reconcile.ToDynamicLinkFacts{}); !again.NothingToDo {
 		t.Fatalf("the converted route must be nothing to do on a re-run, got %+v", again.Report)
 	}
 }

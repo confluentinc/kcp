@@ -1,0 +1,20 @@
+route:
+  name: migration-route
+  endpoint: kafka-gw.example.com:9092
+  streamingDomains:
+    - name: source
+      bootstrapServerId: sasl-scram
+    - name: target
+      bootstrapServerId: sasl-plain
+  security:
+    cluster:
+      target:
+        auth: passthrough
+  rules:
+    routing:
+      coordination:
+        group: target
+      default: source
+      conditions:
+        - topics: ["orders"]
+          streamingDomain: target

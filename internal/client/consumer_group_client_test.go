@@ -371,6 +371,58 @@ func TestCanDescribeAnyGroup_ThroughARealClient(t *testing.T) {
 	}
 }
 
+// A freshly built cluster answers NOT_COORDINATOR or COORDINATOR_NOT_AVAILABLE while its group coordinator
+// settles. The probe must retry that, as every other group operation does, not fail the plan.
+func TestCanDescribeAnyGroup_RetriesWhileTheCoordinatorSettles(t *testing.T) {
+	for _, kerr := range []sarama.KError{sarama.ErrNotCoordinatorForConsumer, sarama.ErrConsumerCoordinatorNotAvailable, sarama.ErrOffsetsLoadInProgress} {
+		t.Run(kerr.Error(), func(t *testing.T) {
+			retrytest.Fast(t)
+			const probe = "__kcp_probe_group_test"
+			settling := sarama.NewMockDescribeGroupsResponse(t).
+				AddGroupDescription(probe, &sarama.GroupDescription{GroupId: probe, ErrorCode: int16(kerr)})
+			c, mb := newClientAndMockBroker(t, 10, func(mb *sarama.MockBroker) map[string]sarama.MockResponse {
+				return map[string]sarama.MockResponse{
+					"FindCoordinatorRequest": sarama.NewMockFindCoordinatorResponse(t).SetCoordinator(sarama.CoordinatorGroup, probe, mb),
+					"DescribeGroupsRequest":  sarama.NewMockSequence(settling, settling, sarama.NewMockDescribeGroupsResponse(t)),
+				}
+			})
+
+			got, err := c.canDescribeGroup(context.Background(), probe)
+
+			require.NoError(t, err)
+			assert.True(t, got)
+			assert.Len(t, describeGroupsRequests(mb), 3, "a retry after each settling answer")
+		})
+	}
+}
+
+func TestCanDescribeAnyGroup_DoesNotRetryOtherGroupErrors(t *testing.T) {
+	retrytest.Fast(t)
+	const probe = "__kcp_probe_group_test"
+	c, mb := newClientAndMockBroker(t, 10, func(mb *sarama.MockBroker) map[string]sarama.MockResponse {
+		return map[string]sarama.MockResponse{
+			"FindCoordinatorRequest": sarama.NewMockFindCoordinatorResponse(t).SetCoordinator(sarama.CoordinatorGroup, probe, mb),
+			"DescribeGroupsRequest": sarama.NewMockDescribeGroupsResponse(t).
+				AddGroupDescription(probe, &sarama.GroupDescription{GroupId: probe, ErrorCode: int16(sarama.ErrInvalidGroupId)}),
+		}
+	})
+
+	_, err := c.canDescribeGroup(context.Background(), probe)
+
+	require.ErrorIs(t, err, sarama.ErrInvalidGroupId)
+	assert.Len(t, describeGroupsRequests(mb), 1, "a permanent error must not be retried")
+}
+
+func describeGroupsRequests(mb *sarama.MockBroker) []*sarama.DescribeGroupsRequest {
+	var out []*sarama.DescribeGroupsRequest
+	for _, rr := range mb.History() {
+		if r, ok := rr.Request.(*sarama.DescribeGroupsRequest); ok {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 // fakeTopicMetadata answers GetMetadata with a canned response and records the requests.
 type fakeTopicMetadata struct {
 	resp *sarama.MetadataResponse

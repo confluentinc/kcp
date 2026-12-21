@@ -135,3 +135,66 @@ func TestConvertFacts_GroupFacts(t *testing.T) {
 		t.Errorf("GroupFacts = %+v, want the tracked topics and the destination states", gf)
 	}
 }
+
+// A conversion whose groups are coordinated on the destination moves none:
+// the gather reads no group, probes no group permission and no offset-write
+// permission, and reads the partition counts on the topic probes alone.
+func TestGatherConvertFacts_SkipGroupReadsWhenTheCallerSaysNoGroupMoves(t *testing.T) {
+	src := &fakeGroupLister{denied: true, accessErr: nil, groups: []types.ConsumerGroupListing{{GroupID: "g"}}}
+	tgt := &fakeGroupLister{denied: true, commitDenied: true, err: errors.New("LIST_GROUPS_DENIED")}
+	p := convertEngine(src, tgt).convertProviders()
+	p.SkipGroupReads = func(*reconcile.GatewayConfig) bool { return true }
+
+	f, err := GatherConvertFacts(context.Background(), p)
+	if err != nil {
+		t.Fatalf("GatherConvertFacts error = %v, want none: the destination listing is never read", err)
+	}
+	if !f.GroupReadsSkipped {
+		t.Error("GroupReadsSkipped = false, want true")
+	}
+	if tgt.calls != 0 || src.calls != 0 {
+		t.Errorf("ListGroups called %d/%d times, want 0/0", src.calls, tgt.calls)
+	}
+	if src.groupProbeN != 0 || tgt.groupProbeN != 0 || tgt.commitN != 0 {
+		t.Errorf("group probes %d/%d and offset-write probe %d, want none", src.groupProbeN, tgt.groupProbeN, tgt.commitN)
+	}
+	want := reconcile.PartitionCounts{Source: map[string]int{"orders": 1}, Target: map[string]int{"orders": 1}}
+	if !reflect.DeepEqual(f.Partitions, want) {
+		t.Errorf("Partitions = %+v, want %+v: denied group probes must not stop the topic counts", f.Partitions, want)
+	}
+	gf := f.GroupFacts(nil)
+	if gf.SourceListingIncomplete != "" || gf.TargetListingIncomplete != "" || gf.TargetCommitDenied != "" {
+		t.Errorf("GroupFacts = %+v, want no group gaps when the group reads were skipped", gf)
+	}
+}
+
+func TestGatherConvertFacts_SkippedGroupReadsStillNeedTheTopicProbes(t *testing.T) {
+	src := &fakeGroupLister{topicsDenied: true, partitionsErr: errors.New("TOPIC_AUTHORIZATION_FAILED")}
+	p := convertEngine(src, &fakeGroupLister{}).convertProviders()
+	p.SkipGroupReads = func(*reconcile.GatewayConfig) bool { return true }
+
+	f, err := GatherConvertFacts(context.Background(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if src.partitionsN != 0 || f.Partitions.Source != nil {
+		t.Errorf("partition counts read (%d) after a denied topic probe, want none", src.partitionsN)
+	}
+	if gf := f.GroupFacts(nil); gf.SourceTopicsIncomplete == "" {
+		t.Error("the denied topic probe must still be reported")
+	}
+}
+
+func TestGatherConvertFacts_ReadsGroupsWhenTheCallerSaysAGroupMoves(t *testing.T) {
+	src, tgt := &fakeGroupLister{}, &fakeGroupLister{}
+	p := convertEngine(src, tgt).convertProviders()
+	p.SkipGroupReads = func(*reconcile.GatewayConfig) bool { return false }
+
+	f, err := GatherConvertFacts(context.Background(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.GroupReadsSkipped || tgt.calls != 1 || tgt.commitN != 1 || src.groupProbeN != 1 || tgt.groupProbeN != 1 {
+		t.Errorf("skipped=%v listings=%d commit probes=%d group probes=%d/%d, want every read done", f.GroupReadsSkipped, tgt.calls, tgt.commitN, src.groupProbeN, tgt.groupProbeN)
+	}
+}

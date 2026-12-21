@@ -46,11 +46,12 @@ func convertFixtureWith(t *testing.T, extra string) fixture {
 }
 
 // convertPlanResult is what a live migplan.Reconcile returns for a convertible route over
-// dynamicRouteGatewayYAML.
+// dynamicRouteGatewayYAML, which coordinates on the source, so groups move.
 func convertPlanResult() *migplan.Result {
 	return &migplan.Result{
 		Route:             "migration-route",
 		Mode:              "convert-to-static",
+		GroupsMove:        true,
 		GatewayYAML:       dynamicRouteGatewayYAML,
 		FenceYAML:         dynamicRollbackFenceYAML + "  fencing:\n    - topicPatterns: [\".*\"]\n      blocked: true\n",
 		SwitchoverYAML:    "route:\n  name: migration-route\n  endpoint: kafka-gw.example.com:9092\n  streamingDomain:\n    name: confluent-cloud\n    bootstrapServerId: sasl-plain\n",
