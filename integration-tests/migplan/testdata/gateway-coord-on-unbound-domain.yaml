@@ -1,0 +1,23 @@
+# Permutation fixture: coordination.group pinned to a domain the route does
+# not bind (extra), neither the source (msk) nor the target (cc). A dynamic
+# route must coordinate consumer groups on one of its two bound domains, so the
+# "coordination.group pinned on source" precondition (the name it keeps for
+# this refusal) must fail and refuse.
+apiVersion: gateway.confluent.io/v1
+kind: Gateway
+metadata:
+  name: migplan-coord-on-unbound-domain
+spec:
+  routes:
+    - name: migration-route
+      mode: dynamic
+      streamingDomains:
+        - name: msk
+          bootstrapServers: localhost:19092
+        - name: cc
+          bootstrapServers: localhost:29092
+      rules:
+        routing:
+          coordination:
+            group: extra
+          default: msk

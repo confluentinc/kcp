@@ -56,9 +56,21 @@ consumer group deleted on both clusters.
 | `refusal_e2e_test.go` | `TestRefusal_{TargetBound,MissingStagedAuth,MissingStagedSecret,FenceOnRoute,OffsetSyncOn,DynamicNotCanonical,PortStrategy}`: each refuses by its named precondition with the gateway CR spec unchanged |
 | `rollback_e2e_test.go` | `TestRollback_UnconfirmedConvertRestoresStaticRoute`: with short gateway timeouts (rollout mode 1s/1s; hot-reload mode rolloutTimeout 10s so the hot-reload smoke test still passes) the dynamic route lands unconfirmed, kcp restores the static route, and a plain re-run converts |
 | `continuous_e2e_test.go` | `TestContinuousClients_Conversion`: a 2-member classic group and a producer through the gateway across the conversion; no acknowledged record missed, nothing on the destination, offsets on the source only |
+| `coordination_e2e_test.go` | `consumerGroupCoordination: destination`. `TestDestinationCoordination_CopiesOffsets`: held after `offsets_synced`, the group's destination offsets equal the source's at fence time; the route coordinates on the target domain; the group resumes on the destination; a re-run is nothing to do. `_RefusesOffLinkGroup` (dry-run refusal naming group and topic), `_ResumeAfterFence` (killed after `fenced`, re-run completes), `_RolloutFenceConfirmedOnEveryPod` (rollout mode only), `_LiveMembersAbortsToUnfencedStatic` |
+| `lifecycle_e2e_test.go` | `TestLifecycle_DestinationCoordination`: s2d (destination), one TBM batch (plus a destination-only topic a group commits on), then d2s in direct mode (no fence, no offset copy, no rejoin). `TestDirect_UnconfirmedSwitchRestoresDynamic` (rollout mode only) |
+| `positions_e2e_test.go` | Read positions with continuous clients (one manual-commit, one auto-commit group): `TestPositions_S2DDestination_{NoLossBoundedReread,ResumesAtCommittedOffset}`, `TestPositions_RestartAfterEachStage`, `TestPositions_TBMPromote_DestinationCoordination`, `TestPositions_D2SDirect_NoRejoinNoReread`, `TestDataPlane_ReachesDestinationAfterSwitch` |
 
 `route.go` (untagged, unit-tested by `make test-go`) holds the route shapes and
-checks the live assertions rely on.
+checks the live assertions rely on. `shard.sh` picks a CI shard's tests (see
+Sharding below), unit-tested by `shard_test.go` (built without the `e2e` tag,
+so it is not in the runner's test binary).
+
+The destination-coordination tests share `destination_harness_e2e_test.go`
+(the kcp seams, the three manifests of the lifecycle, clients through the
+gateway and on the destination directly) and the continuous-client checker in
+`../lib` (untagged, unit-tested by `make test-go`). The runner mounts the
+destination's truststore (`destination-kafka-tls`) for the one client that
+talks to the destination directly.
 
 ## Running it
 
@@ -72,6 +84,31 @@ GATEWAY_MODE=rollout make test-static-to-dynamic-setup
 GATEWAY_MODE=rollout make test-static-to-dynamic-run RUN=TestRefusal
 GATEWAY_MODE=rollout make test-static-to-dynamic-teardown
 ```
+
+## Sharding
+
+The tests cannot run in parallel inside one environment: every test converts
+and rolls the same gateway route, and the position tests check consumer-offset
+timing. In rollout mode the whole suite takes about 105 minutes of tests, so CI
+splits each gateway mode into shards, each a separate job with its own cluster
+(the `static-to-dynamic e2e` job in `.semaphore/semaphore.yml`, matrix
+`GATEWAY_MODE` x `SHARD`, with the shard count in `S2D_SHARD_COUNT`).
+
+`run.sh` runs one shard when `SHARD_INDEX` (1-based) and `SHARD_COUNT` are both
+set: it lists the compiled tests (`-test.list '^Test'`), sorts them, keeps every
+`SHARD_COUNT`-th name from position `SHARD_INDEX`, prints the names it chose and
+runs them with `-test.run '^(...)$'`. Because the list comes from the binary, a
+new test always lands in exactly one shard. Both unset, or `SHARD_COUNT=1`, runs
+the whole suite. Setting only one of the two, an index outside
+1..`SHARD_COUNT`, or a shard that would get no tests fails the run. An explicit
+`RUN=` selector wins over sharding.
+
+```bash
+GATEWAY_MODE=rollout SHARD_INDEX=2 SHARD_COUNT=3 make test-static-to-dynamic-run
+```
+
+The test timeout is 60m, sized for one shard. For the whole suite in rollout
+mode, raise it: `GOTEST_FLAGS='-test.timeout 150m'`.
 
 Each run is saved to `.reports/<mode>/<date>-<time>/` (gitignored): `run.log`
 is the whole run, and each test gets a folder with the manifests it ran, kcp's

@@ -133,3 +133,14 @@ func TestConvertedProblems_FlagsLeftoversAndChangedSecurity(t *testing.T) {
 	require.NotEmpty(t, ConvertedProblems(base(), testDomains, map[string]any{"client": "changed"}))
 	require.NotEmpty(t, ConvertedProblems(nil, testDomains, sec))
 }
+
+func TestPostTBMRouteOn_DestinationCoordination(t *testing.T) {
+	live := liveRoute(t)
+	built := PostTBMRouteOn(live, testDomains, testLinkTopics, testDomains.Dest)
+	require.Equal(t, testDomains.Dest, CoordinationGroup(built))
+	require.NotEmpty(t, DynamicProblems(built, testDomains, testLinkTopics, false), "the source-coordinated shape check must flag it")
+	built["rules"].(map[string]any)["routing"].(map[string]any)["coordination"] = map[string]any{"group": testDomains.Source}
+	require.Empty(t, DynamicProblems(built, testDomains, testLinkTopics, false), "only coordination differs from the post-TBM route")
+	require.True(t, jsonEqual(PostTBMRoute(live, testDomains, testLinkTopics), PostTBMRouteOn(live, testDomains, testLinkTopics, testDomains.Source)))
+	require.Equal(t, testDomains.Source, CoordinationGroup(live), "the input is not modified")
+}

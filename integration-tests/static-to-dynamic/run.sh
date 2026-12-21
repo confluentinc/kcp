@@ -10,6 +10,11 @@
 # reads the live gateway CR with in-cluster config, kcp confirms the change on
 # each gateway pod, and the clients reach the gateway by its in-cluster SNI names.
 #
+# Sharding: with SHARD_INDEX (1-based) and SHARD_COUNT set, only that shard's
+# share of the tests runs (see shard.sh); CI runs each gateway mode as
+# SHARD_COUNT jobs, each on its own cluster. Both unset, or SHARD_COUNT=1, runs
+# the whole suite. An explicit test selector wins over sharding.
+#
 # Security: the destination SASL password is delivered to the pod ONLY via the
 # tbm-rest-credentials Secret -> pod-spec env (see s2d-runner.yaml). It is NEVER
 # put on this kubectl exec argv. Only non-secret KCP_S2D_* vars are passed here.
@@ -24,6 +29,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 # shellcheck source=state.sh
 . "${SCRIPT_DIR}/state.sh"
+# shellcheck source=shard.sh
+. "${SCRIPT_DIR}/shard.sh"
 
 [ -f "${ENV_FILE}" ] || { echo "FATAL: ${ENV_FILE} not found — run setup.sh first" >&2; exit 1; }
 # shellcheck disable=SC1090
@@ -34,11 +41,26 @@ NAMESPACE="${KCP_S2D_NAMESPACE}"
 RUNNER="${KCP_S2D_RUNNER_POD}"
 
 # Optional test selector: `run.sh 'TestFoo'` -> -test.run TestFoo, or export
-# GOTEST_FLAGS for anything else. -test.v is always on; -test.timeout is raised
-# because every route change rolls the gateway pods.
+# GOTEST_FLAGS for anything else. -test.v is always on. -test.timeout is 60m:
+# every route change rolls the gateway pods, and the slowest shard's tests sum
+# to about 36 minutes in rollout mode (3 shards), so 60m leaves room for a slow
+# agent without letting a hung test hold the job. Run the whole suite unsharded
+# with a longer one, e.g. GOTEST_FLAGS='-test.timeout 150m'.
 RUN_SELECTOR=""
 [ -n "${1:-}" ] && RUN_SELECTOR="-test.run ${1}"
 GOTEST_FLAGS="${GOTEST_FLAGS:-}"
+
+SHARD_INDEX="${SHARD_INDEX:-}"
+SHARD_COUNT="${SHARD_COUNT:-}"
+shard_validate "${SHARD_INDEX}" "${SHARD_COUNT}" || exit 1
+SHARDING=false
+if [ -n "${SHARD_COUNT}" ] && [ "${SHARD_COUNT}" -gt 1 ]; then
+  if [ -n "${RUN_SELECTOR}" ]; then
+    echo "Test selector '${1}' given: ignoring SHARD_INDEX=${SHARD_INDEX} SHARD_COUNT=${SHARD_COUNT}"
+  else
+    SHARDING=true
+  fi
+fi
 
 RUN_ID="$(date +%Y-%m-%d-%H%M%S)"
 RUN_DIR="${SCRIPT_DIR}/.reports/${GATEWAY_MODE}/${RUN_ID}"
@@ -98,6 +120,18 @@ main() {
   done
   k exec "${RUNNER}" -- sh -c 'chmod 600 /workspace/rendered/*'
 
+  if [ "${SHARDING}" = true ]; then
+    # The shard's tests, from the binary's own list (no secrets involved).
+    local listed picked
+    listed="$(k exec "${RUNNER}" -- /workspace/s2d-e2e.test -test.list '^Test')"
+    picked="$(printf '%s\n' "${listed}" | shard_pick "${SHARD_INDEX}" "${SHARD_COUNT}")"
+    echo ""
+    echo "Shard ${SHARD_INDEX} of ${SHARD_COUNT} runs $(printf '%s\n' "${picked}" | wc -l | tr -d ' ') tests:"
+    # shellcheck disable=SC2086 # one name per line; test names have no spaces
+    printf '  %s\n' ${picked}
+    RUN_SELECTOR="-test.run $(printf '%s\n' "${picked}" | shard_regex)"
+  fi
+
   echo ""
   k exec "${RUNNER}" -- mkdir -p "${POD_RUN_DIR}"
 
@@ -124,7 +158,7 @@ main() {
     KCP_S2D_DEST_CLUSTER_ID="${KCP_S2D_DEST_CLUSTER_ID}" \
     KCP_S2D_CLUSTER_LINK_NAME="${KCP_S2D_CLUSTER_LINK_NAME}" \
     KCP_S2D_TOPIC_PREFIX="${KCP_S2D_TOPIC_PREFIX}" \
-    /workspace/s2d-e2e.test -test.v -test.timeout 90m ${RUN_SELECTOR} ${GOTEST_FLAGS}
+    /workspace/s2d-e2e.test -test.v -test.timeout 60m ${RUN_SELECTOR} ${GOTEST_FLAGS}
 }
 
 # Output goes to the terminal and run.log; the exit code is main's.

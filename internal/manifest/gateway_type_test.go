@@ -57,7 +57,8 @@ func TestSection_WrongSectionFieldsAreParseErrors(t *testing.T) {
 		"drain under dynamicMigration":              gatewayDocBase + dynamicMigrationBlock + "    policies:\n      consumerOffsetSyncDrainDuration: 15s\n",
 		"promoteBatchSize under the conversion":     gatewayDocBase + conversionBlock + "    policies:\n      promoteBatchSize: 5\n",
 		"topicGroup under the s2d conversion":       gatewayDocBase + s2dConversionBlock + topicGroupEntryBlock,
-		"commits window under the s2d conversion":   gatewayDocBase + s2dConversionBlock + "    policies:\n      detectUnroutedCommitsDuration: 30s\n",
+		"promoteBatchSize under the s2d conversion": gatewayDocBase + s2dConversionBlock + "    policies:\n      promoteBatchSize: 5\n",
+		"coordination under the d2s conversion":     gatewayDocBase + conversionBlock + "    consumerGroupCoordination: destination\n",
 	}
 	for name, doc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -187,6 +188,41 @@ func TestPolicies_DecodeFromYAMLPerSection(t *testing.T) {
 		assert.Equal(t, 5, p.LagThreshold)
 		assert.Equal(t, 3*time.Minute, p.RolloutTimeout)
 	})
+}
+
+func TestStaticToDynamic_CoordinationDefaultsToSource(t *testing.T) {
+	g := parseGateway(t, gatewayDocBase+s2dConversionBlock)
+	require.Empty(t, g.Validate())
+	c := g.Spec.StaticToDynamicConversion
+	assert.Equal(t, "", c.ConsumerGroupCoordination, "an omitted field stays empty in the struct")
+	assert.Equal(t, CoordinationSource, c.EffectiveCoordination())
+
+	g = parseGateway(t, gatewayDocBase+s2dConversionBlock+"    consumerGroupCoordination: destination\n")
+	require.Empty(t, g.Validate())
+	assert.Equal(t, CoordinationDestination, g.Spec.StaticToDynamicConversion.EffectiveCoordination())
+	g = parseGateway(t, gatewayDocBase+s2dConversionBlock+"    consumerGroupCoordination: source\n")
+	require.Empty(t, g.Validate())
+	assert.Equal(t, CoordinationSource, g.Spec.StaticToDynamicConversion.EffectiveCoordination())
+}
+
+func TestStaticToDynamic_CoordinationRejectsUnknownValue(t *testing.T) {
+	g := parseGateway(t, gatewayDocBase+s2dConversionBlock+"    consumerGroupCoordination: both\n")
+	requireErrContains(t, g.Validate(), "spec.staticToDynamicConversion.consumerGroupCoordination")
+	requireErrContains(t, g.Validate(), "both")
+}
+
+func TestStaticToDynamic_PoliciesAcceptDetectAndConcurrency(t *testing.T) {
+	g := parseGateway(t, gatewayDocBase+s2dConversionBlock+"    policies:\n      detectUnroutedCommitsDuration: 45s\n      offsetSyncConcurrency: 3\n")
+	require.Empty(t, g.Validate())
+	p := g.Spec.StaticToDynamicConversion.Policies
+	assert.Equal(t, 45*time.Second, p.DetectUnroutedCommitsDuration)
+	assert.Equal(t, 3, p.EffectiveOffsetSyncConcurrency())
+	assert.Equal(t, DefaultOffsetSyncConcurrency, StaticToDynamicPolicies{}.EffectiveOffsetSyncConcurrency())
+
+	requireErrContains(t, StaticToDynamicPolicies{DetectUnroutedCommitsDuration: 9 * time.Second}.Validate("p"), "p.detectUnroutedCommitsDuration")
+	requireErrContains(t, StaticToDynamicPolicies{DetectUnroutedCommitsDuration: -time.Second}.Validate("p"), "p.detectUnroutedCommitsDuration")
+	requireErrContains(t, StaticToDynamicPolicies{OffsetSyncConcurrency: -1}.Validate("p"), "p.offsetSyncConcurrency")
+	assert.Empty(t, StaticToDynamicPolicies{DetectUnroutedCommitsDuration: 10 * time.Second, OffsetSyncConcurrency: 16}.Validate("p"))
 }
 
 func TestPolicies_OmittedIsZeroValued(t *testing.T) {

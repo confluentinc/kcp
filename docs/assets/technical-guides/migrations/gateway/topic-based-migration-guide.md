@@ -90,7 +90,7 @@ From the producer's point of view, a send took longer than usual and then succee
 - **Coordinate on the destination.** Offsets are copied to Confluent Cloud once, before the first topic moves, and consumer groups run on Confluent Cloud for the rest of the migration. Every topic the groups read must already have a mirror on the destination, because the destination rejects offset commits for topics it doesn't have.
 - **Coordinate on the source.** Consumer groups stay on the source while topics move, and their offsets are copied to Confluent Cloud once, at the end. This works because offsets are identical on both clusters.
 
-Either way, a group whose topics are split across two clusters still has one coordinator and one set of committed offsets. The [Gateway guide](https://docs.confluent.io/operator/current/gateway/co-gateway-topic-based-routing.html) describes both sequences. KCP currently automates the second one: its dynamic migration requires coordination on the source, and a final conversion step moves the groups.
+Either way, a group whose topics are split across two clusters still has one coordinator and one set of committed offsets. The [Gateway guide](https://docs.confluent.io/operator/current/gateway/co-gateway-topic-based-routing.html) describes both sequences. KCP automates both. You choose with `consumerGroupCoordination` when KCP converts the static route to dynamic. With `source`, the default, a final conversion step moves the groups. With `destination`, the static-to-dynamic conversion moves them before the first batch. See [Choosing where coordination lives](overview.md#choosing-where-coordination-lives).
 
 ## Terms used in this guide
 
@@ -108,11 +108,11 @@ Either way, a group whose topics are split across two clusters still has one coo
 | Fence | A Gateway rule that pauses traffic for named topics with retriable errors |
 | KCP | Confluent's open-source CLI that runs each cutover |
 | Manifest | The YAML file that tells KCP what to move |
-| Conversion | The final KCP step that turns the dynamic route into a static route on the destination and moves consumer groups |
+| Conversion | The final KCP step that turns the dynamic route into a static route on the destination and, with source coordination, moves consumer groups |
 
 ## The migration, start to finish
 
-The stages below follow the sequence that KCP automates, with consumer groups coordinated on the source until the conversion.
+The stages below follow the sequence that KCP automates with source coordination, the default, where consumer groups stay on the source until the conversion. With destination coordination, the groups move when KCP converts the static route to dynamic in stage 1, and the conversion in stage 5 moves no group and has no fence.
 
 ![The migration, start to finish](../../../images/image-20261030-230600.png)
 
@@ -140,7 +140,7 @@ Stage 1 sets up replication and the Gateway. Applications see no change yet. A f
 
 **Create a second link for transactional topics, if there are any.** Transactional applications move in a different way, described in stage 4, and that method is designed to run with consumer offset sync on. KCP's cutover command expects links to exist already.
 
-**Deploy the Gateway with a dynamic route.** If your route is static, KCP can convert it: see [Convert a static route to dynamic](https://confluentinc.github.io/kcp/0.0.0-preview/technical-guides/migrations/gateway/static-to-dynamic-conversion/). The route is bound to both clusters. Its default cluster is the source, so every topic goes to the source until it is moved. For KCP, consumer group coordination is set to the source as well (`coordination.group`). A dynamic route only supports the `host` broker identification strategy, which identifies brokers by hostname and requires TLS between clients and the Gateway. Clients that reach an existing route through the `port` strategy need the new broker addresses before the migration starts. The [dynamic migration guide](https://confluentinc.github.io/kcp/0.0.0-preview/technical-guides/migrations/gateway/dynamic-migration/) shows the full configuration.
+**Deploy the Gateway with a dynamic route.** If your route is static, KCP can convert it: see [Convert a static route to dynamic](https://confluentinc.github.io/kcp/0.0.0-preview/technical-guides/migrations/gateway/static-to-dynamic-conversion/). The route is bound to both clusters. Its default cluster is the source, so every topic goes to the source until it is moved. Consumer group coordination (`coordination.group`) is pinned to the source by default, or to the destination if you set `consumerGroupCoordination: destination` for the conversion. See [Choosing where coordination lives](overview.md#choosing-where-coordination-lives). A dynamic route only supports the `host` broker identification strategy, which identifies brokers by hostname and requires TLS between clients and the Gateway. Clients that reach an existing route through the `port` strategy need the new broker addresses before the migration starts. The [dynamic migration guide](https://confluentinc.github.io/kcp/0.0.0-preview/technical-guides/migrations/gateway/dynamic-migration/) shows the full configuration.
 
 **Choose how clients and the Gateway authenticate.** Clients authenticate to the Gateway in one way per route. Clients can use SASL/PLAIN, SASL/SCRAM, SASL/OAUTHBEARER, mTLS, or no authentication. The Gateway then authenticates to each cluster separately:
 
@@ -210,7 +210,7 @@ Full manifests and every setting are in [Example cutover manifests](https://conf
 
 **Set the lag threshold close to normal lag.** `lagThreshold` decides when KCP starts the fence. After the fence, KCP always waits for zero lag before promoting. A threshold near the link's steady-state lag keeps the fenced time to the few seconds the link needs to drain.
 
-**Check producer timeouts.** Producers retry a fenced request until `delivery.timeout.ms` runs out, 120 seconds by default. A producer whose timeout is shorter than the fence returns an error to the application. The same applies to the conversion in stage 5, which fences every topic on the route.
+**Check producer timeouts.** Producers retry a fenced request until `delivery.timeout.ms` runs out, 120 seconds by default. A producer whose timeout is shorter than the fence returns an error to the application. The same applies to the conversion that moves the consumer groups, which fences every topic on the route: stage 5 with source coordination, or the static-to-dynamic conversion with destination coordination.
 
 **Plan for new topics.** Topics created during the migration land on the source, because the source is the default. Clients must create them explicitly, since a dynamic route does not auto-create topics. Each new topic then needs a mirror on the link and a place in a later batch before the conversion.
 
@@ -232,9 +232,9 @@ Transactional applications therefore move as a whole group, in one step, on a st
 
 ### Stage 5: Convert the route and move consumer groups
 
-After the last batch, every topic is served from Confluent Cloud, but consumer groups are still coordinated by the source. The conversion finishes the job. It turns the dynamic route into a static route that points only at Confluent Cloud, and it moves the consumer groups there.
+After the last batch, every topic is served from Confluent Cloud. With source coordination, consumer groups are still coordinated by the source. The conversion finishes the job. It turns the dynamic route into a static route that points only at Confluent Cloud, and with source coordination it moves the consumer groups there.
 
-The conversion runs from its own manifest (`dynamicToStaticConversion`) and needs no topic list, because the cluster link defines its scope:
+The conversion runs from its own manifest (`dynamicToStaticConversion`) and needs no topic list, because the cluster link defines its scope. With source coordination:
 
 1. KCP fences every topic on the route.
 2. It can compare committed offsets on the source over a short window. If any group committed directly to the source in between, a consumer is bypassing the Gateway, and KCP removes the fence and stops.
@@ -243,7 +243,9 @@ The conversion runs from its own manifest (`dynamicToStaticConversion`) and need
 
 Every client on the route pauses, once. Consumers then rejoin their groups on Confluent Cloud and resume from the copied offsets. A consumer may re-read the records it processed after its last commit, and skips none. Consumers using the KIP-848 group protocol can connect from this point on.
 
-The conversion refuses to run while any mirror topic on the link is still unpromoted, or while any consumer group has committed offsets on a topic that is not on the link. Running `kafka-consumer-groups --describe --all-groups` against the source cluster directly beforehand finds such groups. The same tool does not work through a dynamic route.
+The conversion refuses to run while any mirror topic on the link is still unpromoted, or, with source coordination, while any consumer group has committed offsets on a topic that is not on the link. Running `kafka-consumer-groups --describe --all-groups` against the source cluster directly beforehand finds such groups. The same tool does not work through a dynamic route.
+
+With destination coordination, the consumer groups already run on Confluent Cloud. The conversion checks the link's topics and switches the route to Confluent Cloud only, with no fence and no offset copy, and consumers don't rejoin their groups because of a coordinator change. KCP warns about source topics that are not on the link, because after the switch their traffic goes to Confluent Cloud.
 
 A quiet period is the best time for the conversion. See [Convert a dynamic route to static](https://confluentinc.github.io/kcp/0.0.0-preview/technical-guides/migrations/gateway/dynamic-to-static-conversion/) and [Migrate consumer groups](https://confluentinc.github.io/kcp/0.0.0-preview/technical-guides/consumer-groups/migration/).
 
@@ -298,7 +300,7 @@ Every KCP run has one point of no return: the start of promotion for a batch, an
 | After the fence, before promotion (lag, a stray producer, a Gateway or link error) | KCP removes the fence and traffic returns to the source | Fix the cause and run again. The rolled-back attempt still costs one pause |
 | After promotion starts | The fence stays in place | Run the same manifest again to finish |
 | KCP itself stops after fencing | The fence stays until the next run | Run the same manifest again, with the same topic list |
-| Conversion, before the switch | KCP removes the fence and the route stays dynamic | Fix the cause and run again |
+| Conversion, before the switch | KCP removes the fence, if it set one, and the route stays dynamic | Fix the cause and run again |
 
 A promoted topic cannot move back to the source automatically. Reversing a move means a new cluster link in the other direction and a new migration. Failback is not part of this release.
 
@@ -312,7 +314,7 @@ Confluent's Gateway also supports an all-at-once migration on a static route, wh
 | --- | --- | --- |
 | What moves in one cutover | One batch of topics | Every topic on the route |
 | Coordination between application teams | None. Each team onboards to the Gateway on its own schedule | All clients of the route onboard before one shared window |
-| Client pauses | One per batch for its clients, plus one for the conversion | One for everyone |
+| Client pauses | One per batch for its clients, plus one for the conversion that moves consumer groups | One for everyone |
 | Consumer groups | Move once, at the start or at the end | Move with the cutover |
 | Transactions and KIP-848 consumers | Not supported | Supported |
 | Availability | Early Access | Generally available |
@@ -328,7 +330,7 @@ Topic-based migration suits large estates with many topics and teams, where nobo
 - On a dynamic route, clients that use SCRAM or mTLS require authentication swap for both clusters. The Gateway authenticates to clusters with SASL/PLAIN, SASL/OAUTHBEARER or no authentication.
 - Fencing pauses produce and consume traffic. It does not pause metadata requests, offset fetches, or clients connected to the source directly.
 - Each Gateway configuration change makes every client on the route reconnect.
-- KCP works with a Gateway on Kubernetes managed by CFK, and its dynamic migration requires consumer group coordination on the source. KCP's own connections to the clusters support IAM (MSK only), SCRAM, PLAIN, mTLS and unauthenticated access, but not OAUTHBEARER or Kerberos.
+- KCP works with a Gateway on Kubernetes managed by CFK, and its dynamic migration coordinates consumer groups on the source or the destination, as you choose. KCP's own connections to the clusters support IAM (MSK only), SCRAM, PLAIN, mTLS and unauthenticated access, but not OAUTHBEARER or Kerberos.
 - Sources: Apache Kafka, Confluent Platform, Amazon MSK Provisioned and other Kafka-compatible clusters. Amazon MSK Serverless is not supported. Destinations: Confluent Cloud or Confluent Platform.
 - The cluster link for a dynamic route cannot use a topic prefix, and source topics must stay in place until the conversion.
 - Schema Registry is not part of this migration. Schema Linking migrates schemas separately.

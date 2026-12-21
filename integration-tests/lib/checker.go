@@ -1,4 +1,9 @@
-package routeconversion
+// Package lib is the Go side of the shared live e2e helpers (the shell side is
+// cp-e2e-env.sh): the continuous-client checker the static-to-dynamic,
+// route-conversion and migration-tbm suites run over their clients' logs. It is
+// untagged, so `make test-go` unit-tests it without a cluster: a wrong answer
+// here would let a live assertion pass vacuously.
+package lib
 
 // The continuous-client checker: a Go port of
 // d2s-client-rejoin-evidence/scripts/analyze.py. It reads the JSON lines
@@ -115,6 +120,21 @@ type ConsumerLog struct {
 	Revocations   int
 	FailedCommits int
 	Skipped       int
+	// AssignedAtMs and RevokedAtMs are the times of every partitions_assigned
+	// and partitions_revoked event: a member that rejoins its group logs a
+	// revocation then an assignment.
+	AssignedAtMs []int64
+	RevokedAtMs  []int64
+	// CommitErrors is every failed offsets_committed event, with the error the
+	// tool logged (an unknown member reads "The coordinator is not aware of
+	// this member.").
+	CommitErrors []CommitError
+}
+
+// CommitError is one failed offsets_committed event.
+type CommitError struct {
+	TimestampMs int64
+	Error       string
 }
 
 // event is the subset of the tools' JSON lines the checker reads.
@@ -128,6 +148,7 @@ type event struct {
 	Success   *bool   `json:"success"`
 	Exception string  `json:"exception"`
 	Message   string  `json:"message"`
+	Error     string  `json:"error"`
 }
 
 // scanEvents calls fn for every JSON event line in r. Lines that are not JSON
@@ -182,11 +203,14 @@ func ParseConsumerLog(member string, r io.Reader) (ConsumerLog, error) {
 			}
 		case "partitions_assigned":
 			cl.Assignments++
+			cl.AssignedAtMs = append(cl.AssignedAtMs, e.Timestamp)
 		case "partitions_revoked":
 			cl.Revocations++
+			cl.RevokedAtMs = append(cl.RevokedAtMs, e.Timestamp)
 		case "offsets_committed":
 			if e.Success != nil && !*e.Success {
 				cl.FailedCommits++
+				cl.CommitErrors = append(cl.CommitErrors, CommitError{TimestampMs: e.Timestamp, Error: e.Error})
 			}
 		}
 	})
@@ -205,6 +229,11 @@ type CheckInput struct {
 	Consumers   []ConsumerLog
 	Windows     Windows
 	Bounds      Bounds
+	// FenceAbsent says the transition under check has no fence (a
+	// dynamic-to-static switch whose route already coordinates on the
+	// destination): no fence onset is required, and no re-read is classed
+	// fence-onset. The zero value requires the fence, as before.
+	FenceAbsent bool
 }
 
 // Duplicate is one record read more than once, with every read in time order.
@@ -339,7 +368,7 @@ func Check(in CheckInput) GroupResult {
 	})
 
 	fail := func(format string, a ...any) { res.Failures = append(res.Failures, fmt.Sprintf(format, a...)) }
-	if in.Windows.FenceOnsetMs == 0 {
+	if in.Windows.FenceOnsetMs == 0 && !in.FenceAbsent {
 		fail("the transition watcher never saw kcp's conversion fence, so no re-read can be classified")
 	}
 	if in.Windows.SwitchDoneMs == 0 {

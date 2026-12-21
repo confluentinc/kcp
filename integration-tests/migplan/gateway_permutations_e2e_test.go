@@ -15,8 +15,9 @@ import (
 // TestGatewayPermutationsLive drives the whole engine (real gateway-file parse +
 // live source/target/link) against a range of gateway-config shapes, asserting
 // each precondition gate fires end-to-end — not merely in the pure unit tests.
-// One row passes (the rich fixture); the rest each violate exactly one
-// precondition and must refuse with no artifacts.
+// The rows that pass are the rich fixture, coordination on the target domain
+// and the static resume; the rest each violate exactly one precondition and
+// must refuse with no artifacts.
 func TestGatewayPermutationsLive(t *testing.T) {
 	batch := []string{"team-a.orders", "team-a.payments", "billing-v2"}
 
@@ -31,7 +32,10 @@ func TestGatewayPermutationsLive(t *testing.T) {
 	}{
 		{"rich dynamic route passes", "testdata/gateway.yaml", "cc", nil, false, "", ""},
 		{"three bound domains refused", "testdata/gateway-three-domains.yaml", "cc", nil, true, "binds exactly two", ""},
-		{"coordination on target refused", "testdata/gateway-coord-on-target.yaml", "cc", nil, true, "coordination.group pinned on source", ""},
+		// Coordination may sit on either bound domain (the target after a
+		// destination-mode static-to-dynamic conversion); any other domain refuses.
+		{"coordination on target passes", "testdata/gateway-coord-on-target.yaml", "cc", nil, false, "", ""},
+		{"coordination on an unbound domain refused", "testdata/gateway-coord-on-unbound-domain.yaml", "cc", nil, true, "coordination.group pinned on source", ""},
 		{"unbound target domain refused", "testdata/gateway.yaml", "gcp", nil, true, "target domain is bound", ""},
 
 		// Static-route (AAO) strategy permutations — each fixture violates

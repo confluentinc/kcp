@@ -18,6 +18,12 @@ type ConvertProviders struct {
 	Link         LinkStatusProvider
 	SourceGroups GroupLister
 	TargetGroups GroupLister
+	// SkipGroupReads, when set, is asked with the loaded gateway whether the
+	// conversion moves no consumer group (coordination already on the
+	// destination). If so the gather skips the group probes, the offset-write
+	// probe and the destination group listing, and reads the partition counts
+	// on the topic probes alone. Nil reads everything.
+	SkipGroupReads func(*reconcile.GatewayConfig) bool
 }
 
 // ConvertFacts is everything a route conversion's checks read from the live
@@ -39,6 +45,11 @@ type ConvertFacts struct {
 	TargetCanDescribeTopics bool
 	TargetCanCommitOffsets  bool
 
+	// GroupReadsSkipped is set when the gather skipped the group probes, the
+	// offset-write probe and the destination group listing because no group
+	// moves; those facts are then unset, not denied.
+	GroupReadsSkipped bool
+
 	// TargetGroupListing is the destination's strict group listing, for the
 	// split-brain check.
 	TargetGroupListing []types.ConsumerGroupListing
@@ -50,22 +61,27 @@ type ConvertFacts struct {
 	Partitions reconcile.PartitionCounts
 }
 
-// describeAllowed reports whether every DESCRIBE probe allowed.
+// describeAllowed reports whether every DESCRIBE probe the run took allowed:
+// the topic probes always, the group probes unless the gather skipped them.
 func (f *ConvertFacts) describeAllowed() bool {
-	return f.SourceCanDescribeGroups && f.TargetCanDescribeGroups && f.SourceCanDescribeTopics && f.TargetCanDescribeTopics
+	groups := f.GroupReadsSkipped || (f.SourceCanDescribeGroups && f.TargetCanDescribeGroups)
+	return groups && f.SourceCanDescribeTopics && f.TargetCanDescribeTopics
 }
 
 // GroupFacts folds the facts and the source groups' committed topics (tracked;
 // nil when only the credential checks will read the result) into the plain
 // data the conversion's core checks read.
 func (f *ConvertFacts) GroupFacts(tracked map[string][]string) reconcile.GroupFacts {
-	return groupFacts(f.TargetGroupListing, tracked, listingGaps{
-		sourceGroups: listingGap("source", f.SourceCanDescribeGroups),
-		targetGroups: listingGap("destination", f.TargetCanDescribeGroups),
+	gaps := listingGaps{
 		sourceTopics: topicGap("source", f.SourceCanDescribeTopics),
 		targetTopics: topicGap("destination", f.TargetCanDescribeTopics),
-		targetCommit: commitGap(f.TargetCanCommitOffsets),
-	})
+	}
+	if !f.GroupReadsSkipped {
+		gaps.sourceGroups = listingGap("source", f.SourceCanDescribeGroups)
+		gaps.targetGroups = listingGap("destination", f.TargetCanDescribeGroups)
+		gaps.targetCommit = commitGap(f.TargetCanCommitOffsets)
+	}
+	return groupFacts(f.TargetGroupListing, tracked, gaps)
 }
 
 // GatherConvertFacts reads a route conversion's facts: the gateway CR, both
@@ -111,13 +127,18 @@ func GatherConvertFacts(ctx context.Context, p ConvertProviders) (*ConvertFacts,
 		IDs:          reconcile.ClusterIDs{Source: srcID, Target: tgtID, LinkSource: link.SourceClusterID},
 	}
 
+	f.GroupReadsSkipped = p.SkipGroupReads != nil && p.SkipGroupReads(gw)
+
 	// Probed before any listing is trusted: a credential that may not describe
 	// arbitrary groups or topics gets silently filtered answers, not an error.
-	if f.SourceCanDescribeGroups, err = p.SourceGroups.CanDescribeAnyGroup(ctx); err != nil {
-		return nil, fmt.Errorf("checking the source credential's group access: %w", err)
-	}
-	if f.TargetCanDescribeGroups, err = p.TargetGroups.CanDescribeAnyGroup(ctx); err != nil {
-		return nil, fmt.Errorf("checking the destination credential's group access: %w", err)
+	// A conversion that moves no group reads none of the group facts.
+	if !f.GroupReadsSkipped {
+		if f.SourceCanDescribeGroups, err = p.SourceGroups.CanDescribeAnyGroup(ctx); err != nil {
+			return nil, fmt.Errorf("checking the source credential's group access: %w", err)
+		}
+		if f.TargetCanDescribeGroups, err = p.TargetGroups.CanDescribeAnyGroup(ctx); err != nil {
+			return nil, fmt.Errorf("checking the destination credential's group access: %w", err)
+		}
 	}
 	if f.SourceCanDescribeTopics, err = p.SourceGroups.CanDescribeAnyTopic(ctx); err != nil {
 		return nil, fmt.Errorf("checking the source credential's topic access: %w", err)
@@ -125,11 +146,13 @@ func GatherConvertFacts(ctx context.Context, p ConvertProviders) (*ConvertFacts,
 	if f.TargetCanDescribeTopics, err = p.TargetGroups.CanDescribeAnyTopic(ctx); err != nil {
 		return nil, fmt.Errorf("checking the destination credential's topic access: %w", err)
 	}
-	if f.TargetCanCommitOffsets, err = p.TargetGroups.CanCommitAnyOffsets(ctx); err != nil {
-		return nil, fmt.Errorf("checking the destination credential's offset-write access: %w", err)
-	}
-	if f.TargetGroupListing, err = p.TargetGroups.ListGroups(ctx); err != nil {
-		return nil, fmt.Errorf("listing destination consumer groups: %w", err)
+	if !f.GroupReadsSkipped {
+		if f.TargetCanCommitOffsets, err = p.TargetGroups.CanCommitAnyOffsets(ctx); err != nil {
+			return nil, fmt.Errorf("checking the destination credential's offset-write access: %w", err)
+		}
+		if f.TargetGroupListing, err = p.TargetGroups.ListGroups(ctx); err != nil {
+			return nil, fmt.Errorf("listing destination consumer groups: %w", err)
+		}
 	}
 
 	if f.describeAllowed() {

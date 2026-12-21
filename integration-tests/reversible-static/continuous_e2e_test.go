@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/confluentinc/kcp/integration-tests/e2ekit"
+	"github.com/confluentinc/kcp/integration-tests/lib"
 	routeconversion "github.com/confluentinc/kcp/integration-tests/route-conversion"
 	"github.com/confluentinc/kcp/internal/manifest"
 	"github.com/stretchr/testify/require"
@@ -41,7 +42,7 @@ var continuousMembers = []string{"a", "b"}
 // tools log in the same pod's clock.
 type flipWatcher struct {
 	mu     sync.Mutex
-	win    routeconversion.Windows
+	win    lib.Windows
 	cancel context.CancelFunc
 	done   chan struct{}
 }
@@ -76,13 +77,13 @@ func (e *env) startFlipWatcher(ctx context.Context, domain string) *flipWatcher 
 	return w
 }
 
-func (w *flipWatcher) windows() routeconversion.Windows {
+func (w *flipWatcher) windows() lib.Windows {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.win
 }
 
-func (w *flipWatcher) stop() routeconversion.Windows {
+func (w *flipWatcher) stop() lib.Windows {
 	w.cancel()
 	<-w.done
 	return w.windows()
@@ -92,7 +93,7 @@ func (w *flipWatcher) stop() routeconversion.Windows {
 // clients running, checks the world it leaves and that the group is Stable on
 // to, lets the clients run on, and returns the watcher's windows. With decl's
 // pause set, kcp pauses the link's offset sync for each flip.
-func (e *env) runFlip(t *testing.T, ctx context.Context, name, to string, decl *offsetSyncDecl) routeconversion.Windows {
+func (e *env) runFlip(t *testing.T, ctx context.Context, name, to string, decl *offsetSyncDecl) lib.Windows {
 	t.Helper()
 	domain := e.domainOf(to)
 	mani, id := e.writeManifestWith(t, "continuous-"+name, domain, decl)
@@ -119,21 +120,21 @@ func (e *env) runFlip(t *testing.T, ctx context.Context, name, to string, decl *
 // windows classify the re-reads around its own fence and switch; re-reads are
 // never failed), and checks every producer had records acknowledged after each
 // switch and no send error.
-func (e *env) checkRoundTrip(t *testing.T, producers map[string]*e2ekit.Client, prefixes map[string]int, consumers []*e2ekit.Client, flips []routeconversion.Windows) {
+func (e *env) checkRoundTrip(t *testing.T, producers map[string]*e2ekit.Client, prefixes map[string]int, consumers []*e2ekit.Client, flips []lib.Windows) {
 	t.Helper()
-	parseProducer := func(p *e2ekit.Client) routeconversion.ProducerLog {
+	parseProducer := func(p *e2ekit.Client) lib.ProducerLog {
 		f, err := os.Open(p.LogPath)
 		require.NoError(t, err)
 		defer func() { _ = f.Close() }()
-		pl, err := routeconversion.ParseProducerLog(f)
+		pl, err := lib.ParseProducerLog(f)
 		require.NoError(t, err)
 		return pl
 	}
-	var cls []routeconversion.ConsumerLog
+	var cls []lib.ConsumerLog
 	for i, c := range consumers {
 		f, err := os.Open(c.LogPath)
 		require.NoError(t, err)
-		cl, err := routeconversion.ParseConsumerLog(continuousMembers[i], f)
+		cl, err := lib.ParseConsumerLog(continuousMembers[i], f)
 		_ = f.Close()
 		require.NoError(t, err)
 		cls = append(cls, cl)
@@ -141,12 +142,12 @@ func (e *env) checkRoundTrip(t *testing.T, producers map[string]*e2ekit.Client, 
 
 	topic := e.topic(1)
 	var report strings.Builder
-	var results []routeconversion.GroupResult
+	var results []lib.GroupResult
 	for _, win := range flips {
-		res := routeconversion.Check(routeconversion.CheckInput{
+		res := lib.Check(lib.CheckInput{
 			Group: continuousGroup, Topic: topic, ValuePrefix: fmt.Sprint(prefixes[topic]),
-			Producers: []routeconversion.ProducerLog{parseProducer(producers[topic])}, Consumers: cls,
-			Windows: win, Bounds: routeconversion.DefaultBounds(),
+			Producers: []lib.ProducerLog{parseProducer(producers[topic])}, Consumers: cls,
+			Windows: win, Bounds: lib.DefaultBounds(),
 		})
 		results = append(results, res)
 		report.WriteString(res.String())
@@ -234,6 +235,6 @@ func roundTrip(t *testing.T, prefix string, decl *offsetSyncDecl) {
 	for _, c := range consumers {
 		c.Stop(t)
 	}
-	e.checkRoundTrip(t, producers, prefixes, consumers, []routeconversion.Windows{forward, back})
+	e.checkRoundTrip(t, producers, prefixes, consumers, []lib.Windows{forward, back})
 	e.requireLinkAsBefore(t, before, "after the round trip")
 }

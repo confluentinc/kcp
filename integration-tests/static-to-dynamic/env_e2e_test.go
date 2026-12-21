@@ -217,12 +217,25 @@ func (e *env) dryRun(t *testing.T, report, manifest string) (string, error) {
 // full and saved as report in the test's folder, with the exit result.
 func (e *env) runKCP(t *testing.T, report string, args ...string) (string, error) {
 	t.Helper()
+	return e.runKCPWith(t, report, nil, nil, args...)
+}
+
+// runKCPWith is runKCP with s's test-only switches (killpoint) set on the run
+// (nil for none) and every output line streamed to onLine while kcp runs (nil
+// for none), so a test can act at a precise point of the run. onLine runs on
+// the output reader's goroutine.
+func (e *env) runKCPWith(t *testing.T, report string, s *seam, onLine func(string), args ...string) (string, error) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), executeTimeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, kcpBinary, args...)
 	cmd.Env = os.Environ()
 	desc := "kcp " + strings.Join(args, " ")
+	if s != nil {
+		cmd.Env = append(cmd.Env, s.env...)
+		desc += "    [" + strings.Join(s.env, " ") + " -> " + s.effect + "]"
+	}
 	pr, pw := io.Pipe()
 	cmd.Stdout, cmd.Stderr = pw, pw
 	var buf bytes.Buffer
@@ -233,7 +246,11 @@ func (e *env) runKCP(t *testing.T, report string, args ...string) (string, error
 		sc := bufio.NewScanner(pr)
 		sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 		for sc.Scan() {
-			buf.WriteString(sc.Text() + "\n")
+			line := sc.Text()
+			buf.WriteString(line + "\n")
+			if onLine != nil {
+				onLine(line)
+			}
 		}
 		_, _ = io.Copy(io.Discard, pr)
 	}()

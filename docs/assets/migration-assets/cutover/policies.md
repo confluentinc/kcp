@@ -18,8 +18,8 @@ command-line flags do accept a plain `0`). Negative values are rejected.
 | `rolloutTimeout`                  | yes | yes | yes | yes |
 | `detectUnroutedProducersDuration` | yes | yes | — | — |
 | `consumerOffsetSyncDrainDuration` | yes | — | — | — |
-| `detectUnroutedCommitsDuration`   | — | — | yes | — |
-| `offsetSyncConcurrency`           | — | — | yes | — |
+| `detectUnroutedCommitsDuration`   | — | — | yes | yes, with destination coordination |
+| `offsetSyncConcurrency`           | — | — | yes | yes, with destination coordination |
 | `hotReloadTimeout`                | yes | yes | yes | yes |
 | `gatewayConfigPort`               | yes | yes | yes | yes |
 
@@ -32,8 +32,8 @@ command-line flags do accept a plain `0`). Negative values are rejected.
 | `consumerOffsetSyncDrainDuration`{ #policies-consumeroffsetsyncdrainduration } | duration | `0s`    | `--consumer-offset-sync-drain-duration` | `staticMigration` only. Wait after fencing, before disabling the link's consumer offset sync, letting final offsets propagate. Has no effect unless `consumerOffsetSync.pause` is set. `0s` means no wait.                                           |
 | `hotReloadTimeout`{ #policies-hotreloadtimeout }                | duration | `0s`    | `--hot-reload-timeout`                  | Max wait for every Gateway pod to report the new configuration revision when the Gateway supports hot-reload (for example, `90s`). Unlike `rolloutTimeout`, this is never unbounded: a hot-reload moves no Kubernetes signal, so `0s` uses the built-in 90-second budget rather than waiting forever. |
 | `gatewayConfigPort`{ #policies-gatewayconfigport }               | int      | `0`     | `--gateway-config-port`                 | Port serving the Gateway's `/config` endpoint, polled per pod to confirm a configuration revision was applied. `0` uses the Gateway default (`9180`).                                                                                                                                 |
-| `detectUnroutedCommitsDuration`{ #policies-detectunroutedcommitsduration }   | duration | `0s`    | `--detect-unrouted-commits-duration`    | `dynamicToStaticConversion` only. Window between the two committed-offset snapshots taken after fencing, to catch a consumer committing to the source directly, bypassing the Gateway. `0s` skips the check. When set, the minimum is `10s`. |
-| `offsetSyncConcurrency`{ #policies-offsetsyncconcurrency }           | int      | `0`     | `--offset-sync-concurrency`             | `dynamicToStaticConversion` only. Number of workers, each with its own broker connection, reading and writing consumer-group offsets, and reading every source consumer group's committed topics when reconciling (also on `--dry-run`). `0` uses the built-in `8`. |
+| `detectUnroutedCommitsDuration`{ #policies-detectunroutedcommitsduration }   | duration | `0s`    | `--detect-unrouted-commits-duration`    | `dynamicToStaticConversion`, and `staticToDynamicConversion` when `consumerGroupCoordination` is `destination`. Window between the two committed-offset snapshots taken after fencing, to catch a consumer committing to the source directly, bypassing the Gateway. `0s` skips the check. When set, the minimum is `10s`. A `dynamicToStaticConversion` on a route that coordinates on the destination fences nothing and ignores it. |
+| `offsetSyncConcurrency`{ #policies-offsetsyncconcurrency }           | int      | `0`     | `--offset-sync-concurrency`             | `dynamicToStaticConversion`, and `staticToDynamicConversion` when `consumerGroupCoordination` is `destination`. Number of workers, each with its own broker connection, reading and writing consumer-group offsets. In a conversion that moves consumer groups, the workers also read every source consumer group's committed topics when kcp builds the plan, including on `--dry-run`. `0` uses the built-in `8`. A `dynamicToStaticConversion` on a route that coordinates on the destination copies no offsets and ignores it. |
 
 ## Related content
 

@@ -41,7 +41,7 @@ func (r *testRun) state() string { return r.orch.fsm.Current() }
 
 func stepFor(t *testing.T, event string) WorkflowStep {
 	t.Helper()
-	for _, s := range canonicalWorkflow {
+	for _, s := range workflowGroupsMove {
 		if s.Event == event {
 			return s
 		}

@@ -128,6 +128,8 @@ declared type (`g.Spec.MigrationType()`):
   topic stays mirrored back and the move can be undone.
   `internal/services/migration/rs`.
 
+Consumer group coordination on a dynamic route is selectable per route (`spec.staticToDynamicConversion.consumerGroupCoordination`: `source`|`destination`); d2s detects it from the live route. The s2d and d2s FSMs each have one union transition table and two workflows (fenced/offset-copy vs direct) chosen by the plan fact `GroupsMove`; group verify/sync lives in `internal/services/migration/groupsync`.
+
 `migplan.Result.Mode` (`static`, `dynamic`, `convert-to-static`, `convert-to-dynamic`, `reversible-static`; typed
 `reconcile.PlanMode`) is a cross-check against the declared type
 (`planModeFor`); a mismatch is an internal error, it does not choose the
