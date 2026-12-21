@@ -473,6 +473,61 @@ func TestCheckLinkScope_ManyOffendingGroupsAreCapped(t *testing.T) {
 	}
 }
 
+func TestCheckGroupScope_MatchesCheckLinkScopeTail(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		tweak func(in *LinkScopeInput)
+	}{
+		{"in scope", func(in *LinkScopeInput) {}},
+		{"off-link group", func(in *LinkScopeInput) {
+			in.SourceTopics = append(in.SourceTopics, "refunds")
+			in.CommittedTopics["refunds-app"] = []string{"orders", "refunds"}
+		}},
+		{"untracked off-link topic", func(in *LinkScopeInput) {
+			in.SourceTopics = append(in.SourceTopics, "audit")
+		}},
+		{"split-brain", func(in *LinkScopeInput) {
+			in.TargetStates = map[string]string{"orders-app": "Stable"}
+		}},
+		{"idle on destination warns", func(in *LinkScopeInput) {
+			in.TargetStates = map[string]string{"orders-app": "Empty"}
+		}},
+		{"share clash", func(in *LinkScopeInput) {
+			in.TargetStates = map[string]string{"orders-app": "Empty"}
+			in.TargetTypes = map[string]string{"orders-app": "share"}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := linkInput()
+			tc.tweak(&in)
+
+			want := CheckLinkScope(in)
+			got := CheckGroupScope(GroupScopeInput{
+				Mirrors:         in.Mirrors,
+				SourceTopics:    in.SourceTopics,
+				CommittedTopics: in.CommittedTopics,
+				TargetStates:    in.TargetStates,
+				TargetTypes:     in.TargetTypes,
+			})
+
+			// CheckLinkScope's first precondition is the promoted-topics rule,
+			// which belongs to the topic stage, not the group stage.
+			if !reflect.DeepEqual(got.Preconditions, want.Preconditions[1:]) {
+				t.Errorf("Preconditions = %+v, want %+v", got.Preconditions, want.Preconditions[1:])
+			}
+			if !reflect.DeepEqual(got.InScopeGroups, want.InScopeGroups) {
+				t.Errorf("InScopeGroups = %v, want %v", got.InScopeGroups, want.InScopeGroups)
+			}
+			if !reflect.DeepEqual(got.Warnings, want.Warnings) {
+				t.Errorf("Warnings = %v, want %v", got.Warnings, want.Warnings)
+			}
+			if got.UntrackedTopicsWarning != want.UntrackedTopicsWarning {
+				t.Errorf("UntrackedTopicsWarning = %q, want %q", got.UntrackedTopicsWarning, want.UntrackedTopicsWarning)
+			}
+		})
+	}
+}
+
 func TestCheckGroupScope_PinnedText(t *testing.T) {
 	res, _ := checkGroupScope(map[string]struct{}{"t1": {}}, map[string][]string{"g1": {"t1", "x"}, "g2": {"t1"}})
 	want := "consumer group(s) g1 (x) have committed offsets on topics that are not on the cluster link; after the switch those topics are not reachable on the destination, or the group belongs to a client outside this route. For each: migrate the topic (add it to the link and run a topic-based migration batch); or, if the commits are stale, delete the group's offsets on those topics (kafka-consumer-groups --delete-offsets) or delete the group; or, if a live app outside this route owns the group, stop or move it, then delete the group"
@@ -498,5 +553,58 @@ func TestUntrackedOffLinkWarning_PinnedText(t *testing.T) {
 				t.Errorf("got\n%q\nwant\n%q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestCheckLinkScope_SkipGroupChecksRunsOnlyTheTopicChecks(t *testing.T) {
+	in := linkInput()
+	in.SkipGroupChecks = true
+	in.CommittedTopics["stray-app"] = []string{"refunds"}
+	in.TargetStates = map[string]string{"orders-app": "Stable"}
+
+	s := CheckLinkScope(in)
+
+	if s.Refused() {
+		t.Fatalf("got %+v, want no refusal: the group rules are skipped", s)
+	}
+	for _, pc := range s.Preconditions {
+		switch pc.Name {
+		case GroupScopeCheckName, GroupSplitBrainCheckName, GroupShareClashCheckName:
+			t.Errorf("group check %q must not run, got %+v", pc.Name, pc)
+		}
+	}
+	if s.InScopeGroups != nil || len(s.Warnings) != 0 {
+		t.Errorf("got %+v, want no group output", s)
+	}
+	if len(s.Unchanged) != 2 {
+		t.Errorf("Unchanged = %v, want both link topics checked", s.Unchanged)
+	}
+
+	in.Mirrors[0].State, in.Mirrors[0].Status = MirrorActive, "ACTIVE"
+	if s := CheckLinkScope(in); !s.Refused() {
+		t.Error("an unpromoted link topic must still refuse with the group checks skipped")
+	}
+}
+
+// TestCheckGroupScope_ToDynamicPrefixedMirrorIsNotMirrored: under the s2d
+// rule a mirror renamed by cluster.link.prefix does not hold the topic under
+// the name clients commit on, so a group committing on it refuses; the
+// dynamic-to-static rule still counts it as a link topic.
+func TestCheckGroupScope_ToDynamicPrefixedMirrorIsNotMirrored(t *testing.T) {
+	in := GroupScopeInput{
+		Mirrors:         []LinkMirror{{SourceTopic: "orders", MirrorTopic: "src.orders", State: MirrorActive}},
+		SourceTopics:    []string{"orders"},
+		CommittedTopics: map[string][]string{"orders-app": {"orders"}},
+	}
+	if s := CheckGroupScope(in); s.Refused() {
+		t.Fatalf("dynamic-to-static rule refused: %+v", s.Preconditions)
+	}
+	in.ToDynamic = true
+	s := CheckGroupScope(in)
+	if !s.Refused() || len(s.Preconditions) != 1 || s.Preconditions[0].Name != GroupScopeCheckName {
+		t.Fatalf("s2d rule = %+v, want the group-scope refusal", s.Preconditions)
+	}
+	if !strings.Contains(s.Preconditions[0].Detail, "orders-app (orders)") {
+		t.Errorf("detail = %q", s.Preconditions[0].Detail)
 	}
 }

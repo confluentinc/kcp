@@ -15,6 +15,7 @@ import (
 	"github.com/confluentinc/kcp/internal/services/migplan"
 	"github.com/confluentinc/kcp/internal/services/migplan/reconcile"
 	"github.com/confluentinc/kcp/internal/services/migration/d2s"
+	"github.com/confluentinc/kcp/internal/services/migration/groupsync"
 	"github.com/confluentinc/kcp/internal/services/migration/rs"
 	"github.com/confluentinc/kcp/internal/services/offset"
 	"github.com/confluentinc/kcp/internal/types"
@@ -49,11 +50,15 @@ type executorDependencies struct {
 	// convert builds a route conversion's services besides the gateway. Only
 	// runConvertBranch calls it.
 	convert convertServicesFunc
+	// groupSync builds the group-sync services of a destination-mode
+	// static-to-dynamic conversion. Only runToDynamicBranch calls it, and only
+	// when the plan moves consumer groups.
+	groupSync groupSyncServicesFunc
 	// reversible builds a reversible static migration's services besides the
 	// gateway. Only runReversibleBranch calls it.
 	reversible reversibleServicesFunc
-	// sharedK8s is the shared gateway service handed to convert and
-	// reversible; set by shareGatewayService, nil otherwise.
+	// sharedK8s is the shared gateway service handed to convert,
+	// groupSync and reversible; set by shareGatewayService, nil otherwise.
 	sharedK8s *gateway.K8sService
 }
 
@@ -65,6 +70,7 @@ var liveExecutorDependencies = executorDependencies{
 	k8s:         buildK8sService,
 	clusterLink: buildClusterLinkService,
 	convert:     buildConvertServices,
+	groupSync:   buildGroupSyncServices,
 	reversible:  buildReversibleServices,
 }
 
@@ -266,13 +272,9 @@ func buildClusterLinkService(g *manifest.GatewayMigration) (clusterlink.Service,
 }
 
 // buildConvertServices builds a route conversion's services from the manifest
-// (spec "Command-layer wiring"): the post-fence facts through
-// migplan.GatherConvertFacts over providers built the way migplan.Reconcile
-// builds its own; the strict source and destination group listings and the
-// destination topic listing from those same providers; one consumer-group
-// client per worker on each cluster for the snapshots and the commits; and the
-// high-water-mark sweep over a destination client that never auto-creates a
-// topic. gw, when non-nil, is the run's shared gateway service.
+// (spec "Command-layer wiring"): the reconcile input the fence re-check runs
+// against, and the group-sync services (buildGroupSyncServices). gw, when
+// non-nil, is the run's shared gateway service.
 func buildConvertServices(g *manifest.GatewayMigration, gw *gateway.K8sService) (convertServices, error) {
 	if g.Spec.MigrationType() != manifest.MigrationTypeDynamicToStatic {
 		return convertServices{}, fmt.Errorf("spec.dynamicToStaticConversion is not set: this manifest is not a route conversion")
@@ -281,30 +283,78 @@ func buildConvertServices(g *manifest.GatewayMigration, gw *gateway.K8sService) 
 	if err != nil {
 		return convertServices{}, err
 	}
-	srcConn, err := sourceConn(g)
+	gs, err := buildGroupSyncServices(g, gw)
 	if err != nil {
 		return convertServices{}, err
+	}
+	return convertServicesFrom(in, gs), nil
+}
+
+// convertServicesFrom is a dynamic-to-static conversion's services over the
+// shared group-sync services gs, re-checking against in.
+func convertServicesFrom(in reconcile.ReconcileInput, gs groupSyncServices) convertServices {
+	return convertServices{
+		deps: d2s.Dependencies{
+			Input:             in,
+			Gather:            gs.gather,
+			SourceGroups:      gs.deps.SourceGroups,
+			DestinationGroups: gs.deps.DestinationGroups,
+			Fetchers:          gs.deps.Fetchers,
+			Wait:              gs.deps.Wait,
+			DestinationTopics: gs.deps.DestinationTopics,
+			HighWaterMarks:    gs.deps.HighWaterMarks,
+			Committers:        gs.deps.Committers,
+		},
+		close: gs.close,
+	}
+}
+
+// groupSyncServices is what a conversion that moves consumer groups reads and
+// writes besides the gateway: the shared verify and sync's dependencies, the
+// post-fence facts gatherer, and close, which releases every client they hold.
+type groupSyncServices struct {
+	deps   groupsync.Dependencies
+	gather func(ctx context.Context) (*migplan.ConvertFacts, error)
+	close  func() error
+}
+
+// groupSyncServicesFunc builds a conversion's group-sync services from the
+// manifest; gw, when non-nil, is the run's shared gateway service.
+type groupSyncServicesFunc func(g *manifest.GatewayMigration, gw *gateway.K8sService) (groupSyncServices, error)
+
+// buildGroupSyncServices builds the group-sync services of a conversion that
+// moves consumer groups (a dynamic-to-static conversion, or a static-to-dynamic
+// one with destination coordination): the post-fence facts through
+// migplan.GatherConvertFacts over providers built the way migplan.Reconcile
+// builds its own; the strict source and destination group listings and the
+// destination topic listing from those same providers; one consumer-group
+// client per worker on each cluster for the snapshots and the commits; and the
+// high-water-mark sweep over a destination client that never auto-creates a
+// topic. gw, when non-nil, is the run's shared gateway service.
+func buildGroupSyncServices(g *manifest.GatewayMigration, gw *gateway.K8sService) (groupSyncServices, error) {
+	if !movesGroups(g) {
+		return groupSyncServices{}, fmt.Errorf("this manifest moves no consumer groups: group sync needs dynamicToStaticConversion, or staticToDynamicConversion with consumerGroupCoordination: %s", manifest.CoordinationDestination)
+	}
+	srcConn, err := sourceConn(g)
+	if err != nil {
+		return groupSyncServices{}, err
 	}
 	dstConn, err := destinationConn(g)
 	if err != nil {
-		return convertServices{}, err
+		return groupSyncServices{}, err
 	}
 	providers, providersCloser, err := migplan.BuildConvertProviders(g, migplan.WithGatewayService(gw))
 	if err != nil {
-		return convertServices{}, err
+		return groupSyncServices{}, err
 	}
 	sweepClient, err := newKafkaClientForConn(dstConn, client.WithTopicAutoCreationDisabled())
 	if err != nil {
 		_ = providersCloser.Close()
-		return convertServices{}, fmt.Errorf("connecting to the destination cluster for the high-water-mark sweep: %w", err)
+		return groupSyncServices{}, fmt.Errorf("connecting to the destination cluster for the high-water-mark sweep: %w", err)
 	}
 
-	return convertServices{
-		deps: d2s.Dependencies{
-			Input: in,
-			Gather: func(ctx context.Context) (*migplan.ConvertFacts, error) {
-				return migplan.GatherConvertFacts(ctx, providers)
-			},
+	return groupSyncServices{
+		deps: groupsync.Dependencies{
 			SourceGroups:      groupIDs(providers.SourceGroups),
 			DestinationGroups: providers.TargetGroups.ListGroups,
 			Fetchers: func() (groupoffsets.GroupOffsetFetcher, func(), error) {
@@ -325,8 +375,22 @@ func buildConvertServices(g *manifest.GatewayMigration, gw *gateway.K8sService) 
 				return c, func() { _ = c.Close() }, nil
 			},
 		},
+		gather: func(ctx context.Context) (*migplan.ConvertFacts, error) {
+			return migplan.GatherConvertFacts(ctx, providers)
+		},
 		close: func() error { return errors.Join(sweepClient.Close(), providersCloser.Close()) },
 	}, nil
+}
+
+// movesGroups reports whether g's declared migration moves consumer groups.
+func movesGroups(g *manifest.GatewayMigration) bool {
+	switch g.Spec.MigrationType() {
+	case manifest.MigrationTypeDynamicToStatic:
+		return true
+	case manifest.MigrationTypeStaticToDynamic:
+		return g.Spec.StaticToDynamicConversion.EffectiveCoordination() == manifest.CoordinationDestination
+	}
+	return false
 }
 
 // buildReversibleServices builds a reversible static migration's services from

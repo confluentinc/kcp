@@ -21,3 +21,9 @@ func switchChange(config *migrun.MigrationConfig) gateway.RouteChange {
 func unfenceChange(config *migrun.MigrationConfig) gateway.RouteChange {
 	return gateway.RouteChange{Edit: gateway.EditRouteRules, Artifact: []byte(config.RollbackFenceYAML)}
 }
+
+// restoreDynamicChange replaces config.Route whole with reconcile's start-of-run dynamic route: the rollback
+// of a direct switch (one that moves no group), since the static route lacks the keys a field patch would add.
+func restoreDynamicChange(config *migrun.MigrationConfig) gateway.RouteChange {
+	return gateway.RouteChange{Edit: gateway.EditRoute, Artifact: []byte(config.RestoreRouteYAML)}
+}

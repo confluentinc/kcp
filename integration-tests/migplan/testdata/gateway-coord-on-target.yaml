@@ -1,7 +1,8 @@
 # Permutation fixture: coordination.group pinned to the TARGET domain (cc)
-# instead of the source (msk). Topic-unaware APIs must stay pinned on the source
-# during migration, so the "coordination.group pinned on source" precondition
-# must fail and refuse.
+# instead of the source (msk): the route a static-to-dynamic conversion with
+# consumerGroupCoordination: destination leaves. Coordination may sit on either
+# bound domain, so a topic-based migration batch passes the
+# "coordination.group pinned on a bound domain" precondition and is not refused.
 apiVersion: gateway.confluent.io/v1
 kind: Gateway
 metadata:

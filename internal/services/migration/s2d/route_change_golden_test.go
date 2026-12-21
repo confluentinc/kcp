@@ -6,13 +6,15 @@ import (
 	"testing"
 
 	"github.com/confluentinc/kcp/internal/services/gateway"
+	"github.com/confluentinc/kcp/internal/services/migplan/reconcile"
 	"github.com/confluentinc/kcp/internal/services/migration/migrun"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// The goldens are shared with the gateway package's RouteChange tests. s2d has no fence, so the convert change
-// (switch.yaml) stands where d2s uses fence.yaml; the restore is pinned by unfence_patch.golden.
+// The goldens are shared with the gateway package's RouteChange tests. A source-mode s2d has no fence, so the
+// convert change (switch.yaml) stands where d2s uses fence.yaml; the restore is pinned by unfence_patch.golden.
+// A destination-mode s2d fences the static route first (fence.yaml, fence_patch.golden), below.
 
 type patchGolden struct {
 	RouteName string `json:"route_name"`
@@ -89,4 +91,50 @@ func TestRouteChangeGoldens_ConvertPatchUnderEitherGatewayMode(t *testing.T) {
 			assert.Equal(t, capability.Mode, a.gw.Capability().Mode, "the convert ran under the %s mode", name)
 		})
 	}
+}
+
+// Destination coordination: the fence sets kcp's static fence on the route (fence.yaml, the fragment reconcile
+// builds); the unfence puts the start-of-run static route back whole, the same patch as the restore.
+func TestRouteChangeGoldens_FenceAndUnfencePatches(t *testing.T) {
+	config := testConfig(t)
+	config.FenceYAML = routeChangeGolden(t, "fence.yaml")
+	config.RollbackFenceYAML = routeChangeGolden(t, "rollback.yaml")
+	for _, tc := range []struct {
+		name   string
+		change func(*migrun.MigrationConfig) gateway.RouteChange
+		golden string
+	}{
+		{"fence", fenceChange, "fence_patch.golden"},
+		{"unfence", unfenceChange, "unfence_patch.golden"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rp, err := tc.change(config).Patch(config.Route)
+			require.NoError(t, err)
+			want := readPatchGolden(t, tc.golden)
+			assert.Equal(t, want.RouteName, rp.RouteName)
+			assert.Equal(t, want.Field, rp.Field)
+			assert.Equal(t, want.Value, rp.Value)
+		})
+	}
+}
+
+// fence.yaml is the fence reconcile builds, not a hand-written lookalike.
+func TestRouteChangeGoldens_FenceArtifactIsReconciles(t *testing.T) {
+	built, err := reconcile.BuildFenceFragment()
+	require.NoError(t, err)
+	want, err := gateway.FragmentValue(built, "fence")
+	require.NoError(t, err)
+	got, err := gateway.FragmentValue([]byte(routeChangeGolden(t, "fence.yaml")), "fence")
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
+}
+
+// In the fenced workflow the capability probe's fenced CR is the static route with kcp's fence on it.
+func TestRouteChangeGoldens_DestinationProbeCRs(t *testing.T) {
+	config := testConfig(t)
+	config.FenceYAML = routeChangeGolden(t, "fence.yaml")
+	fenced, switched, err := probeCRs(&S2DActions{groupsMove: true}, config)
+	require.NoError(t, err)
+	assert.Equal(t, routeChangeGolden(t, "fence_fenced_cr.yaml"), string(fenced))
+	assert.Equal(t, routeChangeGolden(t, "switched_cr.yaml"), string(switched))
 }
