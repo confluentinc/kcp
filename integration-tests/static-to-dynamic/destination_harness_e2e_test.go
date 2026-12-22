@@ -697,8 +697,54 @@ func transitionBounds(win lib.Windows, fenceConfirmedMs, switchConfirmedMs int64
 	return b
 }
 
+// rebalancedSince is the rebalance events (per member) in a group's clients'
+// logs from fromMs to the group's last acknowledged record. Events after the
+// last ack are the clients' shutdown, not the transition's. A member cut off by
+// a gateway change can rebalance well after the change, once its session
+// times out, so the end of the window is the run's end, not a fixed delay.
+func rebalancedSince(gl groupLogs, fromMs int64) map[string]int {
+	return lib.RebalanceEventsBetween(gl.consumers, fromMs, lib.LastAckedMs(gl.producers, gl.prefix)+1)
+}
+
+// rolling reports whether a route change in this run rolls the gateway pods
+// (a gateway without hot reload). Clients lose their connections while the old
+// pods drain, and a member kept away from its coordinator past its session
+// timeout is removed from its group and rejoins. That is accepted gateway
+// behaviour: what a rolling switch must still guarantee is no lost record and
+// a bounded re-read, not that no member rejoins.
+func (e *env) rolling() bool { return e.mode == "rollout" }
+
+// requireRollingReReadsBounded is the re-read check for a switch that must not
+// move coordination but may cut connections (a direct d2s switch on a rolling
+// gateway). A member that rejoined re-reads from its last commit: at most one
+// max.poll.records for a manual-commit group, and for an auto-commit group at
+// most the records acknowledged from one auto-commit interval before fromMs to
+// the group's last rebalance after it.
+func requireRollingReReadsBounded(t *testing.T, results []lib.GroupResult, logs []groupLogs, fromMs int64) {
+	t.Helper()
+	for i, res := range results {
+		gl := logs[i]
+		if gl.g.autoCommit {
+			until := lib.LastAckedMs(gl.producers, gl.prefix) + 1
+			end := max(lib.LastRebalanceBetween(gl.consumers, fromMs, until), fromMs)
+			backlog := lib.AckedBetween(gl.producers, gl.prefix, fromMs-autoCommitInterval.Milliseconds(), end)
+			require.LessOrEqualf(t, len(res.Duplicates), backlog,
+				"group %s (auto-commit): %d re-read(s), more than the %d record(s) acknowledged since its last commit", res.Group, len(res.Duplicates), backlog)
+			continue
+		}
+		for member, n := range lib.ReReadsByMember(res) {
+			require.LessOrEqualf(t, n, posMaxPollRecords,
+				"group %s (manual commit): member %s re-read %d record(s), more than one max.poll.records (%d)", res.Group, member, n, posMaxPollRecords)
+		}
+	}
+}
+
 // requireBoundedReReads asserts each group's re-reads are explained and
-// bounded: none unexplained; the manual-commit group's at most one
+// bounded. A group whose members did not rebalance after the fence began has
+// no unexplained re-read. A group that did rebalance re-reads from its last
+// commit, and the checker's windows cannot place that re-read (the member
+// stalled before the rebalance, so its first read can fall before them), so
+// only the size is bounded: the manual-commit group's at most one
 // max.poll.records per member; the auto-commit group's at most its fence
 // backlog (the records acknowledged from one auto-commit interval plus the
 // fence-onset lead before the fence to the fence's confirmation, or to the
@@ -707,8 +753,10 @@ func requireBoundedReReads(t *testing.T, results []lib.GroupResult, logs []group
 	t.Helper()
 	for i, res := range results {
 		gl := logs[i]
-		require.Zerof(t, res.ByClass[lib.DupUnexplained], "group %s: %d unexplained re-read(s); only fence-onset and switch re-reads are expected",
-			res.Group, res.ByClass[lib.DupUnexplained])
+		if len(rebalancedSince(gl, win.FenceOnsetMs)) == 0 {
+			require.Zerof(t, res.ByClass[lib.DupUnexplained], "group %s: %d unexplained re-read(s) with no member rebalance; only fence-onset and switch re-reads are expected",
+				res.Group, res.ByClass[lib.DupUnexplained])
+		}
 		if gl.g.autoCommit {
 			from := win.FenceOnsetMs - autoCommitInterval.Milliseconds() - b.FenceBefore.Milliseconds()
 			end := win.FenceOnsetMs + b.FenceAfter.Milliseconds()

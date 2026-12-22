@@ -84,7 +84,7 @@ A failure before the switch removes the fence and leaves the route as it was. Of
 If the route coordinates consumer groups on the destination, the conversion runs in direct mode. The destination already holds the groups' committed offsets, so kcp doesn't fence the route and doesn't copy offsets. It verifies the route and the cluster link, then makes a single switch to the static route and confirms it on every Gateway pod.
 
 - Clients see no pause from kcp. Without hot reload, the Gateway pods roll on the switch and clients reconnect to the same address.
-- Consumers don't rejoin their groups because of a coordinator change.
+- Consumers don't rejoin their groups because of a coordinator change. Without hot reload, a consumer that stays disconnected past its session timeout while the pods roll rejoins its group and re-reads the records it hadn't committed. No record is lost.
 - If kcp can't confirm the switch, it restores the dynamic route. If the switch never reached the Gateway CR, nothing changed.
 - The link topic checks still apply, including the refusal of a cluster link that uses `cluster.link.prefix`. The group checks and the group and offset-write credential checks don't; the topic describe credential check on each cluster does, because the link topic checks read partition counts.
 - Source topics that aren't on the link get a warning, without a refusal, because after the switch the route sends their traffic to the destination.

@@ -115,7 +115,7 @@ kcp doesn't fence the route, doesn't copy offsets, and doesn't run the group cre
 
 Source topics that are not on the cluster link get a warning, without a refusal: after the switch the route sends their traffic to the destination, which has no copy of them. Migrate them first if anything on the route still reads or writes them.
 
-Clients see no pause from kcp. A Gateway without hot reload still rolls its pods on the switch, so connections drop briefly and clients reconnect to the same address. Consumers don't rejoin their groups because of a coordinator change, because the coordinator is already the destination.
+Clients see no pause from kcp. A Gateway without hot reload still rolls its pods on the switch, so connections drop briefly and clients reconnect to the same address. Consumers don't rejoin their groups because of a coordinator change, because the coordinator is already the destination. Without hot reload, a consumer that stays disconnected past its session timeout while the pods roll rejoins its group and re-reads the records it hadn't committed. No record is lost.
 
 If kcp can't confirm the switch, it restores the dynamic route, because the dynamic and static routes behave the same on the data path when coordination is already on the destination. If the switch never reached the Gateway custom resource (CR), nothing changed and nothing is restored. If the restore also fails, the error says to inspect the Gateway. If the CR changed after the plan, kcp stops without writing to the Gateway.
 
