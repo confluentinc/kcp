@@ -470,15 +470,21 @@ type groupDescriber interface {
 // neither implies nor is needed for a complete listing, so a "cluster DESCRIBE" probe can pass while the
 // listing is empty.
 //
-// A connection error is retried (internal/retry) on a fresh connection; a denial is a result, never retried.
+// A connection error, or a coordinator that moved, is not available yet or is still loading (as on a freshly
+// built cluster), is retried (retryGroupOp) after looking the coordinator up again; a denial is a result,
+// never retried.
 func (c *ConsumerGroupClient) CanDescribeAnyGroup(ctx context.Context) (bool, error) {
-	group := fmt.Sprintf("__kcp_probe_group_%x", time.Now().UnixNano())
+	return c.canDescribeGroup(ctx, fmt.Sprintf("__kcp_probe_group_%x", time.Now().UnixNano()))
+}
+
+// canDescribeGroup is CanDescribeAnyGroup for a named probe group.
+func (c *ConsumerGroupClient) canDescribeGroup(ctx context.Context, group string) (bool, error) {
 	var ok bool
-	err := retry.Do(ctx, "kafka.probe_describe_group", func(context.Context) error {
+	err := retryGroupOp(ctx, "kafka.probe_describe_group", func() { c.resetCoordinator(group) }, func() error {
 		var err error
 		ok, err = canDescribeAnyGroup(c.admin, group)
 		return err
-	}, retry.WithBeforeRetry(func() { c.resetCoordinator(group) }))
+	})
 	return ok, err
 }
 

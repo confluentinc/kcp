@@ -94,6 +94,12 @@ func StaticOn(r map[string]any, domain, id string) bool {
 // every link topic routed to the destination, everything else to the source,
 // group coordination on the source, no fence.
 func PostTBMRules(d Domains, linkTopics []string) map[string]any {
+	return PostTBMRulesOn(d, linkTopics, d.Source)
+}
+
+// PostTBMRulesOn is PostTBMRules with group coordination on coord: d.Source,
+// or d.Dest for a route converted with consumerGroupCoordination: destination.
+func PostTBMRulesOn(d Domains, linkTopics []string, coord string) map[string]any {
 	topics := sortedCopy(linkTopics)
 	listed := make([]any, len(topics))
 	for i, t := range topics {
@@ -101,7 +107,7 @@ func PostTBMRules(d Domains, linkTopics []string) map[string]any {
 	}
 	return map[string]any{
 		"routing": map[string]any{
-			"coordination": map[string]any{"group": d.Source},
+			"coordination": map[string]any{"group": coord},
 			"conditions": []any{
 				map[string]any{"streamingDomain": d.Dest, "topics": listed},
 				map[string]any{"streamingDomain": d.Source, "topicPatterns": []any{".*"}},
@@ -118,6 +124,11 @@ func PostTBMRules(d Domains, linkTopics []string) map[string]any {
 // dynamic route anyway; it is written so a converted (static) route's binding
 // is replaced, not kept.
 func PostTBMRoute(live map[string]any, d Domains, linkTopics []string) map[string]any {
+	return PostTBMRouteOn(live, d, linkTopics, d.Source)
+}
+
+// PostTBMRouteOn is PostTBMRoute with group coordination on coord.
+func PostTBMRouteOn(live map[string]any, d Domains, linkTopics []string, coord string) map[string]any {
 	out := DeepCopy(live)
 	delete(out, "fence")
 	out["mode"] = "dynamic"
@@ -126,7 +137,7 @@ func PostTBMRoute(live map[string]any, d Domains, linkTopics []string) map[strin
 		map[string]any{"name": d.Dest, "bootstrapServerId": d.DestID},
 	}
 	out["streamingDomain"] = map[string]any{"name": "", "bootstrapServerId": ""}
-	out["rules"] = PostTBMRules(d, linkTopics)
+	out["rules"] = PostTBMRulesOn(d, linkTopics, coord)
 	return out
 }
 
@@ -298,4 +309,14 @@ func jsonEqual(a, b any) bool {
 	ra, errA := json.Marshal(a)
 	rb, errB := json.Marshal(b)
 	return errA == nil && errB == nil && string(ra) == string(rb)
+}
+
+// CoordinationGroup is the route's rules.routing.coordination.group, "" when
+// absent.
+func CoordinationGroup(r map[string]any) string {
+	rules, _ := r["rules"].(map[string]any)
+	routing, _ := rules["routing"].(map[string]any)
+	coord, _ := routing["coordination"].(map[string]any)
+	g, _ := coord["group"].(string)
+	return g
 }

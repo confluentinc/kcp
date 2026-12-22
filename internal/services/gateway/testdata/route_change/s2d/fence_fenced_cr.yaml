@@ -1,0 +1,72 @@
+apiVersion: platform.confluent.io/v1beta1
+kind: Gateway
+metadata:
+  name: gateway
+  namespace: confluent
+spec:
+  configId: rc-initial
+  hotReload:
+    enabled: true
+  image:
+    application: confluentinc/cpc-gateway:1.0.0
+    init: confluentinc/confluent-init-container:3.0.0
+    pullPolicy: IfNotPresent
+  replicas: 2
+  routes:
+  - brokerIdentificationStrategy:
+      pattern: broker$(nodeId).gw.local
+      type: host
+    endpoint: bootstrap.gw.local:9595
+    fence:
+      errorCode: BROKER_NOT_AVAILABLE
+      scope: ALL
+    mode: static
+    name: migration-route
+    security:
+      client:
+        authentication:
+          type: none
+        tls:
+          secretRef: client-tls
+      cluster:
+        destination-domain:
+          auth: swap
+          authentication:
+            jaasConfigPassThrough:
+              secretRef: plain-jaas
+            type: plain
+          secretStore: file-store
+        source-domain:
+          auth: passthrough
+    streamingDomain:
+      bootstrapServerId: SOURCE
+      name: source-domain
+  secretStores:
+  - name: file-store
+    provider:
+      clientCredentialsRef: file-store-noauth-credentials
+      configSecretRef: file-store-config
+      type: File
+  streamingDomains:
+  - kafkaCluster:
+      bootstrapServers:
+      - endpoint: PLAINTEXT://source-kafka:9092
+        id: SOURCE
+      nodeIdRanges:
+      - end: 5
+        name: pool-1
+        start: 0
+    name: source-domain
+    type: kafka
+  - kafkaCluster:
+      bootstrapServers:
+      - endpoint: SASL_SSL://destination-kafka:9093
+        id: DESTINATION
+        tls:
+          secretRef: destination-kafka-tls
+      nodeIdRanges:
+      - end: 5
+        name: pool-1
+        start: 0
+    name: destination-domain
+    type: kafka

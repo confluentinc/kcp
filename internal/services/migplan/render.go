@@ -65,6 +65,13 @@ func RenderReport(w io.Writer, r reconcile.Report, v RenderView) {
 		_, _ = fmt.Fprintln(w)
 	}
 
+	// Where the route coordinates consumer groups. Printed only for the
+	// destination: a source-coordinated report is left exactly as it was.
+	if r.Coordination == reconcile.CoordinationDestination {
+		_, _ = fmt.Fprintf(w, "Coordination: %s\n", r.Coordination)
+		_, _ = fmt.Fprintln(w)
+	}
+
 	// Route checks — always every line, pass or fail.
 	_, _ = fmt.Fprintln(w, "Route checks")
 	failedGates := 0
@@ -326,6 +333,9 @@ func unattachedWarnings(r reconcile.Report) []string {
 // route to convert, or nothing (a refusal names no outcome).
 func toDynamicFooterParts(r reconcile.Report) []string {
 	switch {
+	case r.ConvertToDynamic && r.Coordination == reconcile.CoordinationDestination:
+		// Destination coordination fences the route and copies group offsets first.
+		return []string{"fence", "group offsets to the destination", "route to dynamic on its source"}
 	case r.ConvertToDynamic:
 		return []string{"route to dynamic on its source"}
 	case r.Refused():

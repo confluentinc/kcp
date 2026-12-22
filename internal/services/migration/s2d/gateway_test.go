@@ -179,7 +179,7 @@ func TestRestoreStaticRoute_SkipsThePodsCapturedAtConvert(t *testing.T) {
 		"the restore must not wait on the pre-convert pods, only on those carrying the dynamic route")
 }
 
-// s2d has no fence: the target carries the convert change as both its fence and its switch, so the capability
+// A source-mode s2d has no fence: the target carries the convert change as both its fence and its switch, so the capability
 // probe sees the converted route either way.
 func TestTarget_CarriesTheConvertChangeAsFenceAndSwitch(t *testing.T) {
 	config := testConfig(t)

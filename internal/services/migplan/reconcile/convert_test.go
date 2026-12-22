@@ -2,6 +2,7 @@ package reconcile
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -724,10 +725,277 @@ func TestReconcileConvert_NonConversionTypeIsRefused(t *testing.T) {
 	}
 }
 
+// destinationConvertGateway is convertGateway with coordination.group on the
+// destination domain (cc).
+func destinationConvertGateway() *GatewayConfig {
+	gw := convertGateway()
+	gw.Route.Rules["routing"].(map[string]any)["coordination"].(map[string]any)["group"] = "cc"
+	return gw
+}
+
+func TestReconcileConvert_DestinationCoordination_DirectPlan(t *testing.T) {
+	gw := destinationConvertGateway()
+	// Group facts that would refuse a full conversion three times over: a
+	// partial source listing, a group committing off the link and an in-scope
+	// group active on the destination. Direct mode moves no group, so none of
+	// them is checked.
+	groups := GroupFacts{
+		TrackedTopics:           map[string][]string{"orders-app": {"orders", "payments"}, "stray-app": {"refunds"}},
+		TargetStates:            map[string]string{"orders-app": "Stable"},
+		TargetTypes:             map[string]string{"orders-app": "share"},
+		SourceListingIncomplete: "the source credential cannot describe arbitrary consumer groups",
+		TargetCommitDenied:      "the destination credential cannot write offsets",
+	}
+
+	p := reconcileConverged(gw, groups)
+
+	if p.Report.Refused() || p.Artifacts == nil || p.NothingToDo {
+		t.Fatalf("want a feasible direct plan, got %+v", p)
+	}
+	if p.GroupsMove {
+		t.Error("Plan.GroupsMove must be false when coordination is on the destination")
+	}
+	if !p.Report.ConvertToStatic {
+		t.Error("Report.ConvertToStatic must be set: the route still converts")
+	}
+	if p.Report.Coordination != CoordinationDestination {
+		t.Errorf("Report.Coordination = %q, want %q", p.Report.Coordination, CoordinationDestination)
+	}
+	a := p.Artifacts
+	if len(a.SwitchoverRules) == 0 {
+		t.Error("SwitchoverRules must be set")
+	}
+	route := switchedRoute(t, a.SwitchoverRules)
+	if sd, _ := route["streamingDomain"].(map[string]any); sd["name"] != "cc" || sd["bootstrapServerId"] != "CC" {
+		t.Errorf("switched streamingDomain = %v, want cc/CC", route["streamingDomain"])
+	}
+	want, err := BuildRestoreDynamicRoute(gw.Route.Raw)
+	if err != nil {
+		t.Fatalf("BuildRestoreDynamicRoute: %v", err)
+	}
+	if len(a.RestoreRoute) == 0 || string(a.RestoreRoute) != string(want) {
+		t.Errorf("RestoreRoute = %q, want %q", a.RestoreRoute, want)
+	}
+	if len(a.FenceRules) != 0 || len(a.RollbackFenceRules) != 0 {
+		t.Errorf("direct mode has no fence: FenceRules = %q, RollbackFenceRules = %q", a.FenceRules, a.RollbackFenceRules)
+	}
+	if a.FencedAtStart {
+		t.Error("FencedAtStart must be false in direct mode")
+	}
+	// The link-topic checks read partition counts, so the topic credentials
+	// are checked; nothing about a group is.
+	for _, name := range []string{SourceTopicVisibilityCheckName, TargetTopicVisibilityCheckName} {
+		if pc := convertPrecondition(t, p.Report, name); !pc.OK {
+			t.Errorf("%s = %+v, want a pass", name, pc)
+		}
+	}
+	for _, name := range []string{
+		SourceGroupVisibilityCheckName, TargetGroupVisibilityCheckName, TargetOffsetCommitCheckName,
+		GroupScopeCheckName, GroupSplitBrainCheckName, GroupShareClashCheckName,
+	} {
+		for _, pc := range p.Report.Preconditions {
+			if pc.Name == name {
+				t.Errorf("direct mode must not run %q, got %+v", name, pc)
+			}
+		}
+	}
+	if pc := convertPrecondition(t, p.Report, PromotedTopicsCheckName); !pc.OK {
+		t.Errorf("%s = %+v, want a pass", PromotedTopicsCheckName, pc)
+	}
+	if len(p.Report.Unchanged) != 2 {
+		t.Errorf("Unchanged = %v, want both link topics checked", p.Report.Unchanged)
+	}
+}
+
+func TestReconcileConvert_DestinationCoordination_LinkTopicChecksStillRefuse(t *testing.T) {
+	mirrors := linkMirrors()
+	mirrors[0].State, mirrors[0].Status = MirrorActive, "ACTIVE"
+	p := ReconcileConvert(convertInput(), destinationConvertGateway(), convergedTopics, convergedTopics, mirrors,
+		convergedPartitions(), LinkFacts{}, ClusterIDs{}, GroupFacts{})
+	if !p.Report.Refused() || p.Artifacts != nil {
+		t.Fatalf("an unpromoted link topic must refuse a direct conversion too, got %+v", p)
+	}
+}
+
+func TestReconcileConvert_SourceCoordination_GroupsMove(t *testing.T) {
+	p := reconcileConverged(convertGateway(), trackedGroups())
+
+	if p.Report.Refused() || p.Artifacts == nil {
+		t.Fatalf("want a feasible plan, got %+v", p)
+	}
+	if !p.GroupsMove {
+		t.Error("Plan.GroupsMove must be true when coordination is on the source")
+	}
+	if p.Report.Coordination != CoordinationSource {
+		t.Errorf("Report.Coordination = %q, want %q", p.Report.Coordination, CoordinationSource)
+	}
+	if len(p.Artifacts.FenceRules) == 0 || len(p.Artifacts.RollbackFenceRules) == 0 {
+		t.Error("the full conversion keeps its fence and rollback artifacts")
+	}
+	if len(p.Artifacts.RestoreRoute) != 0 {
+		t.Errorf("RestoreRoute = %q, want none on the full conversion", p.Artifacts.RestoreRoute)
+	}
+	for _, name := range []string{TargetOffsetCommitCheckName, GroupScopeCheckName, GroupSplitBrainCheckName, GroupShareClashCheckName} {
+		if pc := convertPrecondition(t, p.Report, name); !pc.OK {
+			t.Errorf("%s = %+v, want a pass", name, pc)
+		}
+	}
+}
+
+// A destination-coordinated route that still carries kcp's convert fence from
+// an earlier run is refused: the direct plan has no fence step, and its
+// restore would put the fence back.
+func TestReconcileConvert_DestinationCoordination_RefusesKcpConvertFence(t *testing.T) {
+	gw := fencedConvertGateway()
+	gw.Route.Rules["routing"].(map[string]any)["coordination"].(map[string]any)["group"] = "cc"
+
+	p := reconcileConverged(gw, trackedGroups())
+
+	if !p.Report.Refused() {
+		t.Fatalf("want a refusal, got %+v", p.Report)
+	}
+	if p.Artifacts != nil {
+		t.Errorf("a refusal has no artifacts, got %+v", p.Artifacts)
+	}
+	if p.GroupsMove {
+		t.Error("GroupsMove must be false on a destination-coordinated route")
+	}
+	pc := convertPrecondition(t, p.Report, DirectNoConvertFenceCheckName)
+	if pc.OK {
+		t.Fatalf("%s = %+v, want a failure", DirectNoConvertFenceCheckName, pc)
+	}
+	want := `route "migration-route" coordinates consumer groups on the destination already, but still carries kcp's conversion fence (rules.fencing topicPatterns ['.*']) from an earlier run, so it is blocking every topic on the route; remove kcp's entry from the route's rules.fencing, or restore the route to the unfenced dynamic route, then re-run`
+	if pc.Detail != want {
+		t.Errorf("detail =\n%s\nwant\n%s", pc.Detail, want)
+	}
+}
+
+func TestReconcileConvert_DestinationCoordination_NoFencePassesTheFenceCheck(t *testing.T) {
+	p := reconcileConverged(destinationConvertGateway(), GroupFacts{})
+
+	if p.Report.Refused() || p.Artifacts == nil || len(p.Artifacts.RestoreRoute) == 0 {
+		t.Fatalf("want a feasible direct plan, got %+v", p.Report)
+	}
+	if pc := convertPrecondition(t, p.Report, DirectNoConvertFenceCheckName); !pc.OK {
+		t.Errorf("%s = %+v, want a pass", DirectNoConvertFenceCheckName, pc)
+	}
+}
+
+// The groups-move path never runs the direct-mode fence check: it resumes from
+// kcp's own fence.
+func TestReconcileConvert_SourceCoordination_HasNoDirectFenceCheck(t *testing.T) {
+	p := reconcileConverged(fencedConvertGateway(), trackedGroups())
+	for _, pc := range p.Report.Preconditions {
+		if pc.Name == DirectNoConvertFenceCheckName {
+			t.Errorf("source mode must not run %q", pc.Name)
+		}
+	}
+}
+
+// A direct conversion warns about source topics off the cluster link: after the switch their traffic goes to
+// the destination, which has no copy of them. It is a warning, never a refusal.
+func TestReconcileConvert_DestinationCoordination_WarnsAboutSourceTopicsOffTheLink(t *testing.T) {
+	const want = "topic(s) audit, refunds are on the source but not on the cluster link; after the switch the route sends their traffic to the destination, which has no copy of them: migrate them first if anything on this route still reads or writes them"
+	source := []string{"orders", "payments", "refunds", "audit"}
+
+	p := ReconcileConvert(convertInput(), destinationConvertGateway(), source, convergedTopics, linkMirrors(),
+		convergedPartitions(), LinkFacts{}, ClusterIDs{}, GroupFacts{})
+
+	if p.Report.Refused() || p.Artifacts == nil {
+		t.Fatalf("source topics off the link must not refuse a direct conversion, got %+v", p.Report)
+	}
+	if !slices.Contains(p.Report.Warnings, want) {
+		t.Errorf("warnings = %q, want %q", p.Report.Warnings, want)
+	}
+}
+
+func TestReconcileConvert_DestinationCoordination_NoOffLinkWarningWhenEverySourceTopicIsOnTheLink(t *testing.T) {
+	p := reconcileConverged(destinationConvertGateway(), GroupFacts{})
+
+	if p.Report.Refused() || p.Artifacts == nil {
+		t.Fatalf("want a feasible direct plan, got %+v", p.Report)
+	}
+	for _, w := range p.Report.Warnings {
+		if strings.Contains(w, "not on the cluster link") {
+			t.Errorf("unexpected off-link warning %q", w)
+		}
+	}
+}
+
+// Topics whose names start with '_' are listed in a separate clause, as in the source-mode warning.
+func TestReconcileConvert_DestinationCoordination_OffLinkWarningSplitsInternalTopics(t *testing.T) {
+	const want = "topic(s) audit are on the source but not on the cluster link; after the switch the route sends their traffic to the destination, which has no copy of them: migrate them first if anything on this route still reads or writes them. Also not on the link, and probably internal (name starts with '_'): _schemas"
+	source := []string{"orders", "payments", "audit", "_schemas"}
+
+	p := ReconcileConvert(convertInput(), destinationConvertGateway(), source, convergedTopics, linkMirrors(),
+		convergedPartitions(), LinkFacts{}, ClusterIDs{}, GroupFacts{})
+
+	if !slices.Contains(p.Report.Warnings, want) {
+		t.Errorf("warnings = %q, want %q", p.Report.Warnings, want)
+	}
+}
+
 func TestReconcileConvert_RefusesBidirectionalLink(t *testing.T) {
 	p := ReconcileConvert(convertInput(), convertGateway(), convergedTopics, convergedTopics, linkMirrors(), convergedPartitions(),
 		LinkFacts{Mode: "BIDIRECTIONAL"}, ClusterIDs{}, trackedGroups())
 	if !p.Report.Refused() || !hasFailedCheck(p.Report.Preconditions, LinkOneWayCheckName) {
 		t.Fatalf("want refused on %q, got %+v", LinkOneWayCheckName, p.Report.Preconditions)
+	}
+}
+
+func TestCoordinatesOnDestination(t *testing.T) {
+	onTarget := destinationConvertGateway()
+	staticGw := convertGateway()
+	staticGw.Route.Mode = RouteModeStatic
+	oneDomain := destinationConvertGateway()
+	oneDomain.Route.BoundDomains = []string{"cc"}
+	neither := convertGateway()
+	neither.Route.Rules["routing"].(map[string]any)["coordination"].(map[string]any)["group"] = "gcp"
+
+	for name, tc := range map[string]struct {
+		gw   *GatewayConfig
+		want bool
+	}{
+		"coordination on the target":    {onTarget, true},
+		"coordination on the source":    {convertGateway(), false},
+		"coordination on neither":       {neither, false},
+		"target not bound with another": {oneDomain, false},
+		"static route":                  {staticGw, false},
+		"no route":                      {&GatewayConfig{}, false},
+		"no gateway":                    {nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := CoordinatesOnDestination(tc.gw, "cc"); got != tc.want {
+				t.Errorf("CoordinatesOnDestination = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A direct conversion reads partition counts, so it needs topic DESCRIBE on
+// both clusters: a denied topic probe refuses on the visibility check instead
+// of surfacing as "partition count could not be read; rerun". Group gaps stay
+// irrelevant.
+func TestReconcileConvert_DestinationCoordination_RefusesOnTopicVisibility(t *testing.T) {
+	for name, tc := range map[string]struct {
+		groups GroupFacts
+		check  string
+	}{
+		"source": {GroupFacts{SourceTopicsIncomplete: "the source credential cannot describe arbitrary topics"}, SourceTopicVisibilityCheckName},
+		"target": {GroupFacts{TargetTopicsIncomplete: "the destination credential cannot describe arbitrary topics"}, TargetTopicVisibilityCheckName},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := ReconcileConvert(convertInput(), destinationConvertGateway(), convergedTopics, convergedTopics, linkMirrors(),
+				PartitionCounts{}, LinkFacts{}, ClusterIDs{}, tc.groups)
+			if !p.Report.Refused() || p.Artifacts != nil {
+				t.Fatalf("want a refusal, got %+v", p.Report)
+			}
+			if pc := convertPrecondition(t, p.Report, tc.check); pc.OK {
+				t.Fatalf("%s = %+v, want a failure", tc.check, pc)
+			}
+			if len(p.Report.FailFast) != 0 {
+				t.Errorf("the link-scope checks must not run on partition counts that were never read: %+v", p.Report.FailFast)
+			}
+		})
 	}
 }

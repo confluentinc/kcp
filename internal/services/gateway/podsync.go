@@ -128,6 +128,19 @@ func checkPodSync(ctx context.Context, clientset kubernetes.Interface, probe pod
 	return checkPodsReportConfigID(ctx, clientset, probe, namespace, gatewayName, crConfigID, r)
 }
 
+// observeExited records and reports a pod in a terminal phase (isTerminalPod):
+// its containers have stopped, so it serves nothing and is not a sign of a
+// rollout still in flight, though it can stay listed, terminating, for a while.
+// The replaced-pod wait (oldPodNames) and the config probe skip it the same way;
+// counting it here refused a run that started right after a confirmed roll.
+func observeExited(pod *corev1.Pod, r *podSyncReport) bool {
+	if !isTerminalPod(pod) {
+		return false
+	}
+	r.observe("pod %s: exited (%s), serves nothing", pod.Name, pod.Status.Phase)
+	return true
+}
+
 // checkRolledOut is step 2, hot reload off: CFK bumps observedGeneration as
 // soon as it has written the Deployment, so the pods are in sync only once
 // the rollout is complete and no replaced pod is still terminating.
@@ -145,6 +158,9 @@ func checkRolledOut(ctx context.Context, clientset kubernetes.Interface, namespa
 	r.observe("Deployment %s: %d replicas, %d updated, %d available", dep.Name, s.Replicas, s.UpdatedReplicas, s.AvailableReplicas)
 	var terminatingPods []string
 	for _, pod := range pods {
+		if observeExited(&pod, r) {
+			continue
+		}
 		if pod.DeletionTimestamp != nil {
 			terminatingPods = append(terminatingPods, pod.Name)
 			r.observe("pod %s: terminating", pod.Name)
@@ -197,6 +213,9 @@ func checkPodsReportConfigID(ctx context.Context, clientset kubernetes.Interface
 	var results []probed
 	var terminatingNotReady []string
 	for _, pod := range pods {
+		if observeExited(&pod, r) {
+			continue
+		}
 		if !isPodReady(&pod) {
 			if pod.DeletionTimestamp != nil {
 				terminatingNotReady = append(terminatingNotReady, pod.Name)

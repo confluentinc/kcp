@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -15,6 +16,9 @@ import (
 	"github.com/confluentinc/kcp/internal/services/clusterlink"
 	"github.com/confluentinc/kcp/internal/services/gateway"
 	"github.com/confluentinc/kcp/internal/services/gateway/gatewaytest"
+	"github.com/confluentinc/kcp/internal/services/groupoffsets"
+	"github.com/confluentinc/kcp/internal/services/migplan"
+	"github.com/confluentinc/kcp/internal/services/migration/groupsync"
 	"github.com/confluentinc/kcp/internal/services/offset"
 	"github.com/confluentinc/kcp/internal/types"
 )
@@ -229,4 +233,76 @@ func TestSourceConn_CACertReachesEveryTLSPath(t *testing.T) {
 func TestBuildConvertServices_RequiresConversionType(t *testing.T) {
 	_, err := buildConvertServices(gatewayOf(t, manifest.MigrationTypeDynamic), nil)
 	require.ErrorContains(t, err, "not a route conversion")
+}
+
+// The d2s builder and the s2d destination branch build their group-sync services through the one
+// buildGroupSyncServices: each maps the same shared services into its own Dependencies, field for field, over
+// the reconcile input migplan builds for the manifest.
+func TestBuildGroupSyncServices_SharedByD2S(t *testing.T) {
+	var calls []string
+	mark := func(name string) { calls = append(calls, name) }
+	hwm := zeroLagOffsetProvider{}
+	gs := groupSyncServices{
+		deps: groupsync.Dependencies{
+			SourceGroups:      func(context.Context) ([]string, error) { mark("source-groups"); return nil, nil },
+			DestinationGroups: func(context.Context) ([]types.ConsumerGroupListing, error) { mark("dest-groups"); return nil, nil },
+			Fetchers:          func() (groupoffsets.GroupOffsetFetcher, func(), error) { mark("fetchers"); return nil, nil, nil },
+			Wait:              func(context.Context, time.Duration) error { mark("wait"); return nil },
+			DestinationTopics: func(context.Context) ([]string, error) { mark("dest-topics"); return nil, nil },
+			HighWaterMarks:    hwm,
+			Committers:        func() (groupoffsets.GroupCommitter, func(), error) { mark("committers"); return nil, nil, nil },
+		},
+		gather: func(context.Context) (*migplan.ConvertFacts, error) { mark("gather"); return nil, nil },
+	}
+	exercise := func(gather func(context.Context) (*migplan.ConvertFacts, error), d groupsync.Dependencies) []string {
+		calls = nil
+		ctx := context.Background()
+		_, _ = gather(ctx)
+		_, _ = d.SourceGroups(ctx)
+		_, _ = d.DestinationGroups(ctx)
+		_, _, _ = d.Fetchers()
+		_ = d.Wait(ctx, 0)
+		_, _ = d.DestinationTopics(ctx)
+		_, _, _ = d.Committers()
+		assert.Equal(t, hwm, d.HighWaterMarks)
+		return calls
+	}
+	want := []string{"gather", "source-groups", "dest-groups", "fetchers", "wait", "dest-topics", "committers"}
+
+	d2sGateway := gatewayOf(t, manifest.MigrationTypeDynamicToStatic)
+	wantIn, err := migplan.BuildReconcileInput(d2sGateway)
+	require.NoError(t, err)
+	dd := convertServicesFrom(wantIn, gs).deps
+	assert.Equal(t, want, exercise(dd.Gather, groupsync.Dependencies{
+		SourceGroups: dd.SourceGroups, DestinationGroups: dd.DestinationGroups, Fetchers: dd.Fetchers, Wait: dd.Wait,
+		DestinationTopics: dd.DestinationTopics, HighWaterMarks: dd.HighWaterMarks, Committers: dd.Committers,
+	}), "d2s")
+	assert.Equal(t, wantIn, dd.Input)
+
+	s2dGateway := gatewayOf(t, manifest.MigrationTypeStaticToDynamic)
+	s2dGateway.Spec.StaticToDynamicConversion.ConsumerGroupCoordination = manifest.CoordinationDestination
+	sd, err := toDynamicDependencies(s2dGateway, gs)
+	require.NoError(t, err)
+	assert.Equal(t, want, exercise(sd.Gather, groupsync.Dependencies{
+		SourceGroups: sd.SourceGroups, DestinationGroups: sd.DestinationGroups, Fetchers: sd.Fetchers, Wait: sd.Wait,
+		DestinationTopics: sd.DestinationTopics, HighWaterMarks: sd.HighWaterMarks, Committers: sd.Committers,
+	}), "s2d")
+}
+
+// buildGroupSyncServices serves only a run that moves consumer groups: a dynamic-to-static conversion or a
+// destination-mode static-to-dynamic one. Anything else is refused before any client is built.
+func TestBuildGroupSyncServices_RefusesARunThatMovesNoGroups(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		g    *manifest.GatewayMigration
+	}{
+		{"dynamic migration", gatewayOf(t, manifest.MigrationTypeDynamic)},
+		{"static migration", gatewayOf(t, manifest.MigrationTypeStatic)},
+		{"source-mode static-to-dynamic", gatewayOf(t, manifest.MigrationTypeStaticToDynamic)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := buildGroupSyncServices(tc.g, nil)
+			require.ErrorContains(t, err, "moves no consumer groups")
+		})
+	}
 }

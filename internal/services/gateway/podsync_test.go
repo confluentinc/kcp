@@ -64,6 +64,18 @@ func terminating(pod *corev1.Pod) *corev1.Pod {
 	return pod
 }
 
+// exited marks a terminating pod as finished: its containers have stopped (the
+// gateway exits non-zero on SIGTERM, so Failed), while the object is still listed.
+func exited(pod *corev1.Pod, phase corev1.PodPhase) *corev1.Pod {
+	pod.Status.Phase = phase
+	for i := range pod.Status.Conditions {
+		if pod.Status.Conditions[i].Type == corev1.PodReady {
+			pod.Status.Conditions[i].Status = corev1.ConditionFalse
+		}
+	}
+	return pod
+}
+
 func TestCheckPodSync(t *testing.T) {
 	const (
 		ns = "kcp"
@@ -201,6 +213,16 @@ func TestCheckPodSync(t *testing.T) {
 			},
 		},
 		{
+			// The replaced-pod wait (oldPodNames) already counts such a pod as gone:
+			// it runs no containers, so it serves nothing.
+			name:         "hot reload off: a terminating pod that has exited is ignored",
+			cr:           newGatewayCR(gw, ns, 3, 3, true),
+			objects:      []runtime.Object{settled(), pod("gw-1", true), pod("gw-2", true), exited(terminating(pod("gw-0", false)), corev1.PodFailed)},
+			wantVerdict:  PodsInSync,
+			wantDetail:   "the gateway Deployment has finished rolling out and no gateway pod is terminating",
+			wantEvidence: []string{"pod gw-0: exited (Failed), serves nothing"},
+		},
+		{
 			name:        "hot reload on: every Ready pod matches is in sync",
 			cr:          hotReloadOn("kcp-a"),
 			objects:     []runtime.Object{pod("gw-1", true), pod("gw-2", true)},
@@ -334,6 +356,14 @@ func TestCheckPodSync(t *testing.T) {
 				"pod gw-1: configId kcp-a",
 				"A replaced gateway pod is still terminating (1 pod(s)). If it completes, re-run.",
 			},
+		},
+		{
+			name:         "hot reload on: a terminating pod that has exited is ignored",
+			cr:           hotReloadOn("kcp-a"),
+			objects:      []runtime.Object{pod("gw-1", true), pod("gw-2", true), exited(terminating(pod("gw-0", false)), corev1.PodSucceeded)},
+			probe:        perPodProber(map[string]string{"gw-1": "kcp-a", "gw-2": "kcp-a"}, "kcp-old"),
+			wantVerdict:  PodsInSync,
+			wantEvidence: []string{"pod gw-0: exited (Succeeded), serves nothing"},
 		},
 		{
 			name:         "no Ready pod is out of sync",
